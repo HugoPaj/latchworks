@@ -23,7 +23,8 @@ import { flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateL
 import { flipRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { listPdkIds, loadPdk, techDir } from "../core/pdk-node.ts";
 import { runSignoffJob, toolPath } from "../core/physical-tools.ts";
-import { buildSignoffJob, lvsBlackBoxDecls, readSignoffRun, signoffChecks, type SignoffCheckInfo } from "../core/signoff.ts";
+import { buildSignoffJob, cellTopBox, lvsBlackBoxDecls, readSignoffRun, signoffChecks, type SignoffCheckInfo } from "../core/signoff.ts";
+import { foundryCellGeometry } from "../core/gds-import.ts";
 import { densityRules } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
@@ -611,6 +612,11 @@ for (const id of ids) {
       const job = buildSignoffJob(c.check, { pdk, layout: chip, circuit });
       const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
       assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      // Magic DRC of a library whose hierarchy Magic misreads: the ring cells read flat, and said.
+      if (c.check === "drc-magic" && pdk.layout!.lvsBlackBox?.magicFlatten) {
+        assert.ok(job.flattenedCells?.structures.length, "the ring cells read flat");
+        assert.match(rep.summary, /\(foundry ring cells read flat\)\.$/);
+      } else assert.equal(job.flattenedCells, undefined);
       // Findings the package records inside the foundry's cells pass only as recorded, and only there.
       const recorded = rep.findings.filter((f) => f.foundryRecorded);
       if (recorded.length) {
@@ -668,6 +674,53 @@ for (const id of ids) {
         assert.match(rep.note ?? "", /left out: this run checked your own wiring, with the pads' own diodes counted/);
       });
     }
+  }
+
+  // A library whose hierarchy Magic misreads (`lvsBlackBox.magicFlatten`): Magic DRC reads the ring
+  // cells flat and checks their real geometry. With the digital pads too (their guard ring is split
+  // across the pads and the cells inside them), the chip passes; a shape of ours wholly inside a
+  // pad fails, as the user's.
+  if (pdk.layout.lvsBlackBox?.magicFlatten) {
+    const pr = pdk.layout.padRing;
+    const skipMagic = notInstalled.length ? (required ? false : `${notInstalled.join(", ")} not installed (npm run setup ${id})`) : !toolPath("magic") && !required ? "magic not installed" : false;
+    const kindLike = (re: RegExp) => Object.entries(pr.kinds).find(([, k]) => k.role === "signal" && re.test(k.label))?.[0];
+    const input = kindLike(/input/i), output = kindLike(/output/i);
+    const digital = generatePadRing(core, pdk, { pads: suggestPads(core, pdk).map((p) => (p.net === "in" && input ? { ...p, kind: input } : p.net === "out" && output ? { ...p, kind: output } : p)) }).layout;
+    const runMagic = (layout: LayoutCell) => {
+      const job = buildSignoffJob("drc-magic", { pdk, layout, circuit });
+      return { job, rep: readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 })) };
+    };
+    test(`[${id}] DRC with Magic, ring cells read flat: the inverter with digital pads in its pad ring is clean; a shape of ours inside a pad fails`, { skip: skipMagic, timeout: 3_600_000 }, () => {
+      assert.ok(input && output && digital.chip!.pads.some((p) => p.kind === input) && digital.chip!.pads.some((p) => p.kind === output), "digital input and output pads");
+      const { job, rep } = runMagic(digital);
+      console.log(`# ${id} Magic DRC, digital pads: ${rep.summary}`);
+      assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+      assert.ok(job.flattenedCells!.structures.includes(pdk.layout!.cells![pr.kinds[input!].cell].structure));
+      assert.equal(rep.clean, true, `${rep.summary}\n${rep.note}\n${rep.findings.slice(0, 5).map((f) => `${f.rule}: ${f.message}`).join("\n")}`);
+      assert.match(rep.summary, /\(foundry ring cells read flat\)\.$/);
+      assert.ok(rep.findings.every((f) => f.foundryRecorded), JSON.stringify(rep.findings.slice(0, 3)));
+      // A Metal2 sliver of ours, half the least width, where the input pad has no Metal2 within 2 µm.
+      const padCell = job.foundryCells!.find((c) => c.structure === pdk.layout!.cells![pr.kinds[input!].cell].structure)!;
+      const geo = foundryCellGeometry(pdk, { file: pdk.layout!.cells![pr.kinds[input!].cell].file, structure: padCell.structure })!;
+      const m2 = geo.shapes.filter((s) => s.layer === "MET2");
+      const w = Math.max(10, Math.floor((digital.rules.minWidth.MET2 ?? 200) / 2 / 10) * 10);
+      let spot: { x1: number; y1: number; x2: number; y2: number } | undefined;
+      for (let y = 20000; !spot && y < 170000; y += 1000)
+        for (let x = 5000; !spot && x < 75000; x += 1000) {
+          const b = { x1: x, y1: y, x2: x + w, y2: y + 3000 };
+          if (!m2.some((s) => s.x1 < b.x2 + 2000 && b.x1 - 2000 < s.x2 && s.y1 < b.y2 + 2000 && b.y1 - 2000 < s.y2)) spot = b;
+        }
+      assert.ok(spot, "a spot in the pad clear of its Metal2");
+      const at = cellTopBox(padCell.place!, spot!);
+      const sliver = { id: "in-pad", layer: "MET2" as const, ...at, role: "route" as const };
+      const bad = runMagic({ ...digital, shapes: [...digital.shapes, sliver] }).rep;
+      console.log(`# ${id} Magic DRC, a sliver of ours inside ${padCell.id}: ${bad.summary}`);
+      assert.equal(bad.status, "ran", `${bad.summary} ${bad.fix ?? ""}\n${bad.log.slice(-3000)}`);
+      assert.equal(bad.clean, false, bad.summary);
+      const near = (f: (typeof bad.findings)[number]) => !!f.bbox && f.bbox.x1 < at.x2 + 1000 && f.bbox.x2 > at.x1 - 1000 && f.bbox.y1 < at.y2 + 1000 && f.bbox.y2 > at.y1 - 1000;
+      assert.ok(bad.findings.some((f) => near(f) && !f.foundryCell), JSON.stringify(bad.findings.filter(near).slice(0, 4)));
+      assert.match(bad.summary, /^DRC with Magic: 1 violation \(foundry ring cells read flat\)\.$/);
+    });
   }
 
   // A library that wants filler beside every pad (`padGap`): without it the pads' own geometry

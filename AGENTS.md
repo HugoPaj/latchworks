@@ -363,8 +363,7 @@ when every placement matches it exactly (count and rules, `foundryRecord`; findi
 code and the MCP results follow `clean` (the engine tests hold every run to it). A fixed cell
 whose findings depend on its neighbours records them on the cell itself
 (`layout.cells.<id>.foundryFindings.<check>`): `findings` by rule and box in the cell's own
-coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC, kept for a
-run that reads them in full: a cell read as its abstract view expects none) and
+coordinates (`cellLocalBox` turns a run's box back; a cell read as its abstract view expects none) and
 `devices`, KLayout LVS device differences by class with the layout's and the schematic's values
 (`klayoutLvsDeviceDifferences` reads them from the lvsdb, `lvsDeviceRecord` matches the layout
 side inside the placement and the schematic side from the records, each exactly; IHP's ground
@@ -499,8 +498,18 @@ says where it comes from and every chip carries the note); GF180MCU refuses with
   the metal joining them, and is left out and said, unless it touches a shape of the layout's own
   there (`abstractCells.ours`: a ring wire landing on a pad's pin), which is kept as the user's) and Magic's antenna check, which reads them in full for their
   diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so. SKY130
-  and IHP SG13G2 (Magic flags every seam where an IHP input, output or I/O ground pad meets its
-  neighbour, which IHP's KLayout deck passes) declare it.
+  declares it.
+- `lvsBlackBox.magicFlatten` (Magic misreads the cells' hierarchy): Magic DRC reads the ring cells
+  flattened into the top cell (`magicDrcFlattened`; `gds flatglob` of each placed one and every
+  structure under it, before `gds read`; `SignoffJob.flattenedCells`), so it checks their real
+  geometry with the layout's own and holds what it finds inside them to the package's record; a
+  finding there that touches a shape of the layout's own (`flattenedCells.ours`) is the user's.
+  The report says "(foundry ring cells read flat)". IHP SG13G2 declares it: read hierarchically,
+  the substrate contact ring that runs across every sg13g2_io pad is split between the pad, the
+  cells inside it and its neighbours, and Magic's `exact_overlap` rule on contacts flags it
+  ("This layer can't abut or partially overlap between subcells", over a hundred per seam where
+  an input, output or I/O ground pad meets its neighbour), as IHP's own `read_sram_gds.tcl`
+  flattens cells for.
 A hierarchical KLayout deck reports a finding in the cell it lies in, in that cell's coordinates:
 `parseKlayoutReport` keeps the cell (`SignoffFinding.inCell`) and `inFoundryCells` places it
 (`cellTopBox`); one in a structure inside the foundry's cells always fails the run.
@@ -528,7 +537,9 @@ MCP `pad_ring` test in `test/track5-mcp-agent.test.ts`, the "pad ring" tests in
 `test/signoff-engine.test.ts` (real decks, IHP and SKY130: the chip through every DRC and LVS
 deck, and a pad on the wrong net, a pad missing and a pad of the wrong kind that black-box LVS
 must fail; on SKY130 also a too-narrow wire of ours failing Magic DRC beside the abstract views,
-Magic's antenna check, and pads abutting without their filler failing KLayout DRC), and
+Magic's antenna check, and pads abutting without their filler failing KLayout DRC; on IHP Magic
+DRC with the ring cells read flat, clean also with digital input and output pads, and a Metal2
+sliver of ours inside an input pad failing as the user's), and
 `app/test/pad-ring.e2e.ts` (IHP and SKY130; GF180MCU for the refusal and the harness).
 
 Shuttle harness: `core/harness.ts` (pure) places a core in a shuttle's user area the package

@@ -963,6 +963,16 @@ export interface PdkLayout {
      * their geometry.
      */
     magicOpaque?: string;
+    /**
+     * Why Magic DRC reads the `cells` flattened into the top cell: for a library whose hierarchy
+     * Magic misreads (a contact area split between two cells that abut or overlap breaks Magic's
+     * rule that a contact may not abut or partly overlap another cell's, though the geometry is
+     * whole). Each placed one, with every structure under it, is flattened as Magic reads the GDS
+     * (`gds flatglob`), so the check sees the cells' real geometry in one piece and holds what it
+     * finds inside them to what the package records (`cells.<id>.foundryFindings`). Each report
+     * says so with this sentence. Not used with `magicOpaque`.
+     */
+    magicFlatten?: string;
   };
   /** The foundry's I/O pad library, for a pad ring around a core (`core/pad-ring.ts`). */
   padRing?: PdkPadRing;

@@ -407,7 +407,7 @@ test("findings recorded with their box in a foundry cell: matched exactly in the
     id: "PAD_W1", structure: "pad", box, place,
     expected: { count: 2, rules: [rule], findings: [{ rule, box: { x1: 0, y1: 65000, x2: 340, y2: 87330 } }, { rule, box: { x1: 79665, y1: 65000, x2: 80000, y2: 87330 } }] },
   });
-  // A pad 80 × 180 µm turned 270° (the west side of a ring), as IHP's IOPadVdd in the test ring.
+  // A pad 80 × 180 µm turned 270° (the west side of a ring).
   const c = cell({ x: 125000, y: 385000, rot: 270 }, { x1: 125000, y1: 305000, x2: 305000, y2: 385000 });
   assert.deepEqual(cellLocalBox(c.place, { x1: 190000, y1: 384660, x2: 212330, y2: 385000 }), { x1: 0, y1: 65000, x2: 340, y2: 87330 });
   const f = (bbox: { x1: number; y1: number; x2: number; y2: number }) => ({ id: "f", check: "drc-magic" as const, tool: "magic" as const, rule, message: rule, fix: "", bbox, foundryCell: "pad", foundryPlacement: "PAD_W1" });

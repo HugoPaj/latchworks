@@ -19,6 +19,7 @@ import {
   type SignoffRun,
 } from "./signoff-checks.ts";
 import { parsePexStats } from "./pex.ts";
+import type { Box } from "./layout-types.ts";
 
 /** Reads the antenna script's file: one finding per violation, with its place. */
 export function parseMagicAntenna(text: string, check: SignoffCheck = "antenna-magic"): { findings: SignoffFinding[]; done: boolean } {
@@ -378,6 +379,18 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   if (job.check === "drc-magic") {
     const { findings, done } = parseMagicDrc(run.outputs[MAGIC_DRC_OUT] ?? "", job.check);
     if (!done) return failedStep("stopped before the check finished");
+    const touches = (ours: Box[]) => (f: SignoffFinding) => !!f.bbox && ours.some((b) => b.x1 <= f.bbox!.x2 && f.bbox!.x1 <= b.x2 && b.y1 <= f.bbox!.y2 && f.bbox!.y1 <= b.y2);
+    if (job.flattenedCells?.structures.length) {
+      // The cells were read flat, so a finding inside one is the foundry's (held to the record)
+      // unless it touches a shape of yours there, which makes it yours.
+      const flat = new Set(job.flattenedCells.structures);
+      const where = inFoundryCells(findings, job.foundryCells);
+      const mine = touches(job.flattenedCells.ours ?? []);
+      const report = drcReport(findings, new Set(findings.filter((f, i) => flat.has(where[i].foundryCell ?? "") && mine(f))));
+      if (report.status !== "ran") return report;
+      const said = `The foundry's ring cells (${job.flattenedCells.structures.join(", ")}) were flattened into the top cell as Magic read them, so this run checked their real geometry together with yours. ${job.flattenedCells.why}`;
+      return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells read flat).`, note: report.note ? `${report.note} ${said}` : said };
+    }
     if (!job.abstractCells?.structures.length) return drcReport(findings);
     // A finding wholly inside a cell read as its abstract view is of the view's own pins (an
     // abstract leaves out the metal that joins them: IHP's corner rails meet only at a point),
@@ -385,7 +398,7 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
     const abstract = new Set(job.abstractCells.structures);
     const ours = job.abstractCells.ours ?? [];
     const where = inFoundryCells(findings, job.foundryCells);
-    const mine = (f: SignoffFinding) => !!f.bbox && ours.some((b) => b.x1 <= f.bbox!.x2 && f.bbox!.x1 <= b.x2 && b.y1 <= f.bbox!.y2 && f.bbox!.y1 <= b.y2);
+    const mine = touches(ours);
     const inAbstract = findings.map((_, i) => abstract.has(where[i].foundryCell ?? ""));
     const yours = new Set(findings.filter((f, i) => inAbstract[i] && mine(f)));
     const kept = findings.filter((f, i) => !inAbstract[i] || yours.has(f));

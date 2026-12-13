@@ -15,7 +15,7 @@ import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, 
 import { addPin, addRectangle } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
-import { abstractLef, buildSignoffJob, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { abstractLef, buildSignoffJob, cellTopBox, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { buildTapeoutBundle, padRingChipSpice } from "../core/tapeout.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -595,10 +595,72 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
   assert.match(badCore.note!, /^The core alone does not match its schematic/);
 });
 
-test("Magic DRC reads IHP's I/O cells as abstract views (its rules do not describe them from the inside), with nothing recorded inside them expected", () => {
+// The record mechanics, on the package as it would be with Magic findings recorded inside its
+// supply pads (read flat, Magic finds none in the real ones: test/signoff-engine.test.ts).
+const sliver = { "drc-magic": { findings: [{ rule: "Can't overlap those layers", box: [0, 65000, 340, 87330] as [number, number, number, number] }, { rule: "Can't overlap those layers", box: [79660, 65000, 80000, 87330] as [number, number, number, number] }], note: "Recorded for the test." } };
+const ihpRecorded: Pdk = { ...ihp, layout: { ...ihp.layout!, cells: { ...ihp.layout!.cells!, io_vdd: { ...ihp.layout!.cells!.io_vdd, foundryFindings: sliver }, io_iovdd: { ...ihp.layout!.cells!.io_iovdd, foundryFindings: sliver } } } };
+
+test("Magic DRC reads IHP's I/O cells flattened into the top cell (Magic misreads their hierarchy), holding what it finds inside them to the record", () => {
+  // Read flat, nothing is recorded inside the real ring cells.
+  const real = buildSignoffJob("drc-magic", { pdk: ihp, layout: generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout });
+  assert.ok(real.foundryCells!.length && real.foundryCells!.every((c) => !c.expected), "no Magic findings recorded in the ring cells");
+  const clean = readSignoffRun(real, ranWith(real, { "drc.txt": ["style\tdrc(full)", "done", ""].join("\n") }));
+  assert.equal(clean.clean, true, clean.summary);
+  assert.equal(clean.summary, "DRC with Magic: clean (foundry ring cells read flat).");
+  const pdk = ihpRecorded;
+  const chip = generatePadRing(core, pdk, { pads: suggestPads(core, pdk) }).layout;
+  const job = buildSignoffJob("drc-magic", { pdk, layout: chip });
+  assert.match(ihp.layout!.lvsBlackBox!.magicFlatten!, /can't abut or partially overlap between subcells/);
+  assert.equal(ihp.layout!.lvsBlackBox!.magicOpaque, undefined);
+  assert.equal(job.abstractCells, undefined);
+  const placed = [...new Set(job.foundryCells!.map((c) => c.structure))].sort();
+  assert.deepEqual([...job.flattenedCells!.structures].sort(), placed, "every ring cell the chip places");
+  // The script flattens each of them (and every structure under it: none in the stand-ins) as Magic reads the GDS, before it reads it.
+  const tcl = job.files.find((f) => f.name === "drc.tcl")!.text!;
+  assert.deepEqual(tcl.split("\n").filter((l) => l.startsWith("gds flatglob")).map((l) => l.slice(14, -1)).sort(), placed);
+  assert.ok(tcl.indexOf("gds flatglob") < tcl.indexOf("gds read"));
+  assert.doesNotMatch(tcl, /lef read|noduplicates/);
+  // The GDS holds the cells' real geometry, as KLayout DRC gets it.
+  const gdsOf = (j: SignoffJob) => j.files.find((f) => f.name.endsWith(".gds"))!.base64;
+  assert.equal(gdsOf(job), gdsOf(buildSignoffJob("drc-klayout", { pdk, layout: chip })));
+  // What the package records inside the supply pads is expected, and a run that matches it passes.
+  const recorded = job.foundryCells!.filter((c) => c.expected?.findings?.length);
+  assert.ok(recorded.length, "the supply pads record theirs");
+  const um = (v: number) => (v / 1000).toString();
+  const line = (rule: string, b: Box) => ["rule", rule, um(b.x1), um(b.y1), um(b.x2), um(b.y2)].join("\t");
+  const atTop = (c: (typeof recorded)[number], b: Box) => cellTopBox(c.place!, b);
+  const expected = recorded.flatMap((c) => c.expected!.findings!.map((w) => line(w.rule, atTop(c, w.box))));
+  const read = (lines: string[]) => readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", ...lines, "done", ""].join("\n") }));
+  const ok = read(expected);
+  assert.equal(ok.clean, true, `${ok.summary}\n${ok.note}`);
+  assert.match(ok.summary, /, as the package records \(foundry ring cells read flat\)\.$/);
+  assert.match(ok.note!, /flattened into the top cell as Magic read them, so this run checked their real geometry together with yours\./);
+  assert.ok(ok.findings.every((f) => f.foundryRecorded));
+  // Missing one, or one more inside a pad: the run fails, the finding the foundry's.
+  assert.equal(read(expected.slice(1)).clean, false);
+  const pad = job.foundryCells!.find((c) => /IOPad/.test(c.structure) && !c.expected)!;
+  const more = read([...expected, line("Can't overlap those layers", cellTopBox(pad.place!, { x1: 1000, y1: 65000, x2: 1340, y2: 87330 }))]);
+  assert.equal(more.clean, false);
+  assert.match(more.summary, /nothing in your own layout; \d+ inside the foundry's cells, not what the package records/);
+  // Inside a pad on a wire of the user's landing on its pin: the user's, and the run fails.
+  const boxes = job.foundryCells!.filter((c) => /IOPad/.test(c.structure)).map((c) => c.box);
+  const landing = job.flattenedCells!.ours!.map((o) => ({ o, b: boxes.find((b) => o.x1 < b.x2 && b.x1 < o.x2 && o.y1 < b.y2 && b.y1 < o.y2) })).find((x) => x.b)!;
+  const ix1 = Math.max(landing.o.x1, landing.b!.x1), iy1 = Math.max(landing.o.y1, landing.b!.y1);
+  const wire = read([...expected, line("Metal3 spacing < 0.21um (M3.b)", { x1: ix1, y1: iy1, x2: ix1 + 10, y2: iy1 + 10 })]);
+  assert.equal(wire.clean, false, wire.summary);
+  assert.deepEqual(wire.findings.filter((f) => !f.foundryCell).map((f) => f.rule), ["M3.b"]);
+  assert.match(wire.summary, /1 violation in your own layout/);
+});
+
+// The abstract-view reading (`magicOpaque`, as SKY130 declares), on the package as it would be with it.
+const ihpOpaque: Pdk = { ...ihp, layout: { ...ihp.layout!, lvsBlackBox: { ...ihp.layout!.lvsBlackBox!, magicFlatten: undefined, magicOpaque: "Magic's rules do not describe these cells from the inside." } } };
+
+test("Magic DRC of ring cells read as abstract views (magicOpaque), with nothing recorded inside them expected", () => {
+  const ihp = ihpOpaque;
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
   const job = buildSignoffJob("drc-magic", { pdk: ihp, layout: chip });
-  assert.match(ihp.layout!.lvsBlackBox!.magicOpaque!, /can't abut or partially overlap between subcells/);
+  assert.equal(job.flattenedCells, undefined);
+  assert.doesNotMatch(job.files.find((f) => f.name === "drc.tcl")!.text!, /flatglob/);
   assert.ok(job.abstractCells!.structures.includes("sg13g2_IOPadIOVdd"), JSON.stringify(job.abstractCells));
   assert.ok(job.foundryCells!.length && job.foundryCells!.every((c) => !c.expected), "the supply pads' full-geometry records are not expected of an abstract view");
   const rep = readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", "done", ""].join("\n") }));
@@ -633,15 +695,12 @@ test("Magic DRC reads IHP's I/O cells as abstract views (its rules do not descri
   assert.match(wire.summary, /1 violation/);
 });
 
-// The record mechanics, on the package as it would be with Magic reading the I/O cells in full.
-const ihpFull: Pdk = { ...ihp, layout: { ...ihp.layout!, lvsBlackBox: { ...ihp.layout!.lvsBlackBox!, magicOpaque: undefined } } };
-
 test("DRC findings inside the foundry's cells are labelled as the foundry's, apart from the user's own; inside pad cells the package records none for, the check fails", () => {
-  const ihp = ihpFull;
+  const ihp = ihpRecorded;
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
   const cells = signoffFoundryCells(chip, { pdk: ihp, check: "drc-magic" });
   assert.equal(cells.length, chip.refs!.filter((r) => chip.library![r.cell].foundry && !chip.library![r.cell].foundry!.drawn).length);
-  // A pad the package records no Magic findings for (the core supply pads record theirs, by box).
+  // A pad the package records no Magic findings for (the supply pads record theirs here, by box).
   const pad = cells.find((c) => /IOPad/.test(c.structure) && !c.expected && c.box.y2 - c.box.y1 > 100000)!;
   assert.ok(cells.some((c) => c.expected?.findings?.length), "the supply pads record theirs");
   const job = buildSignoffJob("drc-magic", { pdk: ihp, layout: chip });
@@ -655,16 +714,16 @@ test("DRC findings inside the foundry's cells are labelled as the foundry's, apa
   assert.equal(theirs.clean, false);
   assert.equal(theirs.findings[0].foundryCell, pad.structure);
   assert.match(theirs.findings[0].message, new RegExp(`^Inside the foundry's cell ${pad.structure} \\(${pad.id}\\): Can't overlap`));
-  assert.equal(theirs.summary, "DRC with Magic: nothing in your own layout; 1 inside the foundry's cells, not what the package records.");
+  assert.equal(theirs.summary, "DRC with Magic: nothing in your own layout; 1 inside the foundry's cells, not what the package records (foundry ring cells read flat).");
   // The package records none inside this pad, so any is a difference; the supply pads, which record theirs, now miss them.
-  assert.match(theirs.note!, new RegExp(`^Nothing in your own layout was flagged, but the findings inside the foundry's own cells are not what the package records \\(.*${pad.id} \\(${pad.structure}\\): the package records none, the run found 1 finding \\("Can't overlap those layers"\\).*\\)\\. .*npm run setup ihp-sg13g2.* Until then the check does not pass\\.$`));
+  assert.match(theirs.note!, new RegExp(`^Nothing in your own layout was flagged, but the findings inside the foundry's own cells are not what the package records \\(.*${pad.id} \\(${pad.structure}\\): the package records none, the run found 1 finding \\("Can't overlap those layers"\\).*\\)\\. .*npm run setup ihp-sg13g2.* Until then the check does not pass\\. The foundry.s ring cells \\(.*\\) were flattened into the top cell as Magic read them.*$`));
   const both = read([inPad, inCore]);
   assert.equal(both.findings.filter((f) => f.foundryCell).length, 1);
-  assert.equal(both.summary, "DRC with Magic: 1 violation in your own layout; 1 inside the foundry's cells.");
+  assert.equal(both.summary, "DRC with Magic: 1 violation in your own layout; 1 inside the foundry's cells (foundry ring cells read flat).");
   const ours = read([inCore]);
   // The supply pads' recorded findings are missing from this run: said after the user's own.
   assert.match(ours.note!, /^1 violation is in your own layout: fix it first\. Also, the findings inside the foundry's own cells are not what the package records \(PAD_S1 \(sg13g2_IOPadIOVdd\): the package records "Can't overlap those layers" at \(0, 65, 0\.34, 87\.33\) µm, .* which the run did not find/);
-  assert.equal(ours.summary, "DRC with Magic: 1 violation.");
+  assert.equal(ours.summary, "DRC with Magic: 1 violation (foundry ring cells read flat).");
 });
 
 // ---------- what black-box LVS does not see: a wire through a ring cell ----------

@@ -46,10 +46,12 @@ function toBase64(bytes: Uint8Array): string {
 
 const LVS_ABSTRACTS = "abstracts.lef";
 
-function magicDrcScript(cell: string, style: string | undefined, abstracts = false): string {
+function magicDrcScript(cell: string, style: string | undefined, abstracts = false, flatten: string[] = []): string {
   return [
     // Foundry cells read as abstract views: the same-named (empty) structures of the GDS are not read over them.
     ...(abstracts ? [`lef read ${LVS_ABSTRACTS}`, "gds noduplicates true"] : []),
+    // Structures flattened into the cell that places them as the GDS is read.
+    ...flatten.map((s) => `gds flatglob {${s}}`),
     `gds read ${cell}.gds`,
     `load ${cell}`,
     "select top cell",
@@ -362,6 +364,25 @@ export function magicDrcAbstracts(pdk: Pdk, layout: LayoutCell): string[] {
   if (!bb?.magicOpaque || !bb.lef) return [];
   const decls = lvsBlackBoxDecls(pdk);
   return lvsBlackBoxes(pdk, layout).filter((s) => !decls.get(s)?.fromPins);
+}
+
+/**
+ * The foundry cells of a layout that Magic DRC reads flattened into the top cell
+ * (`lvsBlackBox.magicFlatten`): those of `lvsBlackBox.cells` the layout places. Empty when the
+ * package does not ask for it, or reads them as abstract views (`magicOpaque`).
+ */
+export function magicDrcFlattened(pdk: Pdk, layout: LayoutCell): string[] {
+  const bb = pdk.layout?.lvsBlackBox;
+  if (!bb?.magicFlatten || bb.magicOpaque) return [];
+  const want = new Set(bb.cells.map((id) => pdk.layout?.cells?.[id]?.structure).filter((s): s is string => !!s));
+  return [...new Set(foundryCellsOf(layout).filter((f) => !f.drawn && want.has(f.structure)).map((f) => f.structure))];
+}
+
+/** The structures Magic flattens for `magicDrcFlattened`: each of those cells and every structure under it, from the foundry's GDS. */
+function magicFlatStructures(pdk: Pdk, layout: LayoutCell, cells: string[]): string[] {
+  const want = new Set(cells), out = new Set<string>();
+  for (const f of foundryCellsOf(layout)) if (!f.drawn && want.has(f.structure)) for (const c of foundryStructures(pdk.id, f)) out.add(c.name);
+  return [...out];
 }
 
 /** The foundry LEF the given checks of this layout need: black-box LVS, and Magic DRC of cells it reads as abstract views. */
@@ -856,7 +877,10 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
         outputs: [MAGIC_DRC_OUT],
       };
     }
-    return { ...base, files: [gds, { name: "drc.tcl", text: magicDrcScript(cell, t.style) }], steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }], outputs: [MAGIC_DRC_OUT] };
+    // Cells whose hierarchy Magic misreads are flattened into the top cell as it reads them (the package says so); what it finds inside them is held to the record.
+    const flat = magicDrcFlattened(pdk, layout);
+    const flattenedCells = flat.length ? { flattenedCells: { structures: flat, why: pdk.layout!.lvsBlackBox!.magicFlatten!, ours: ownShapesIn(layout, cells.filter((c) => flat.includes(c.structure)).map((c) => c.box)) } } : {};
+    return { ...base, ...flattenedCells, files: [gds, { name: "drc.tcl", text: magicDrcScript(cell, t.style, false, flat.length ? magicFlatStructures(pdk, layout, flat) : []) }], steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }], outputs: [MAGIC_DRC_OUT] };
   }
   if (check === "antenna-magic") {
     const t = so.magic!;
