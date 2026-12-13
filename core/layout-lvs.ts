@@ -620,6 +620,16 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   const schNets = new Set(sch.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
   const layNets = new Set(lay.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
   for (const n of schNets) if (!layNets.has(n) && !ex.nets.some((x) => x.labels.includes(n))) netMis.push({ kind: "missing", nets: [n], message: `Net ${n} does not appear in the layout.` });
+  // The cell's pins: a port that its laid-out devices or placed cells use needs a pin in the
+  // layout, or a parent, the pad ring or a harness has nothing to wire it to. Supplies and
+  // ground are left to addSupplyPins.
+  const rails = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map((n) => n.toLowerCase()));
+  const pinNets = new Set(layout.pins.flatMap((p) => [p.net, p.name]));
+  const placedNets = new Set((layout.refs ?? []).flatMap((r) => Object.values(r.nets ?? {})));
+  for (const p of circuit.ports ?? []) {
+    if (rails.has(p.toLowerCase()) || pinNets.has(p) || !(schNets.has(p) || placedNets.has(p))) continue;
+    netMis.push({ kind: "missing", nets: [p], message: `Port ${p} has no pin in the layout, so a parent, the pad ring or a harness cannot connect to it. Generate the layout again, or add a pin for ${p} on its metal.` });
+  }
 
   const missing = [...freeS];
   const extra = [...freeL];

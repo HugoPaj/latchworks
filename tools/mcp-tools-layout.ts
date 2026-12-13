@@ -20,6 +20,7 @@ import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { cellPorts } from "../core/model/symbols.ts";
 import { joinProbeNets } from "../core/chip-parts.ts";
+import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles } from "./mcp-core.ts";
@@ -32,9 +33,10 @@ export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
   for (const g of circuit.globals ?? []) names.add(g);
   const devNets = new Set<string>();
   for (const i of circuit.instances) if ("device" in i) for (const n of Object.values(i.conn)) devNets.add(n);
-  // A block's nets reach the layout through its placed sub-cell.
+  // A block's nets reach the layout through its placed sub-cell: a schematic block, or one on a
+  // SPICE, extracted or macro view (a raw .subckt), whose saved layout or macro is placed.
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
-  for (const i of circuit.instances) if ("block" in i && defined.has(i.block)) for (const n of i.nets) devNets.add(n);
+  for (const i of circuit.instances) if ("block" in i && (defined.has(i.block) || rawSubcktPorts(circuit.rawSubckts ?? [], i.block))) for (const n of i.nets) devNets.add(n);
   // Nets that reach non-device parts (sources, ideal passives) must be ports too.
   for (const i of circuit.instances) if (!("device" in i) && "conn" in i) for (const n of Object.values((i as { conn: Record<string, string> }).conn)) if (devNets.has(n)) names.add(n);
   names.add("0");

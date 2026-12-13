@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeRatsnest, exportGds, generateLayoutFromCell, runDrc, runLvs, type Box, type LayoutCell } from "../core/layout.ts";
 import { checkChipRing } from "../core/chip-ring.ts";
+import { checkRouteWires, pinApproaches } from "../core/pad-ring-route.ts";
+import { spacingBetween } from "../core/layout-types.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds, type GdsCell } from "../core/gds.ts";
 import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
@@ -104,6 +106,54 @@ test("a suggested pad plan gives every signal port a pad and the ring its suppli
   const signals = pads.filter((p) => pr.kinds[p.kind].role === "signal").map((p) => p.net).sort();
   assert.deepEqual(signals, core.ports.filter((p) => p !== "vdd" && p !== "0").sort());
   for (const req of pr.required!) assert.ok(pads.some((p) => p.kind === req), req);
+});
+
+test("a suggested pad plan puts a port on a macro's input on a digital input pad and one on its output on a digital output pad", () => {
+  // The inverter's core with a stand-in macro placed on its nets: in drives the macro's a, out is the macro's y.
+  const macro: LayoutCell = { ...core, name: "m", shapes: [], pins: [], refs: [], library: {}, devices: [], terminals: [], foundry: { cell: "m", file: "macros/m/m.gds", structure: "m", label: "m", macro: { contentHash: "0", cdl: "macros/m/m.cdl", powerNet: "VDD", groundNet: "VSS", pinDirections: { a: "input", y: "output" } } } } as LayoutCell;
+  const withMacro = (nets: Record<string, string>): LayoutCell => ({ ...core, refs: [{ id: "XM", cell: "m", x: 0, y: 0, nets }], library: { m: macro } });
+  const kinds = (c: LayoutCell) => Object.fromEntries(suggestPads(c, ihp).filter((p) => p.net).map((p) => [p.net, p.kind]));
+  assert.deepEqual(kinds(core), { in: "analog", out: "analog" }, "no macro: analog pads");
+  const k = kinds(withMacro({ a: "in", y: "out" }));
+  assert.equal(pr.kinds[k.in].label, "Digital input");
+  assert.equal(pr.kinds[k.out].label, "Digital output 4 mA");
+  // A net the macro drives is an output, even where it also feeds another macro input.
+  assert.deepEqual(kinds(withMacro({ a: "out", y: "out" })), { in: "analog", out: k.out });
+});
+
+test("a core pin between two wide risers gets out when they run beside its way out for less than the wide-metal rule's run length (IHP Mn.e)", () => {
+  const rules = core.rules;
+  const ws = rules.wideSpacing!.find((r) => r.layer === "MET2" && r.runLength)!;
+  assert.ok(ws && ws.value > rules.minSpacing.MET2!, "IHP's Mn.e: wider spacing past 1 µm of parallel run");
+  // A pin at the north edge, 395 nm wide (a wide wire as the ring draws it), with a riser of
+  // another net (400 nm, wide) at the plain minimum spacing beside it, ending 195 nm below the edge.
+  const top = 20000, space = rules.minSpacing.MET2!;
+  const cell = (riserTop: number, pinBottom: number): LayoutCell => ({
+    ...core,
+    shapes: [
+      { id: "a", layer: "MET2", net: "a", x1: 10000, y1: 0, x2: 10395, y2: top },
+      { id: "b", layer: "MET2", net: "b", x1: 10395 + space, y1: 0, x2: 10395 + space + 400, y2: riserTop },
+      { id: "B", layer: "BOUNDARY", x1: 0, y1: 0, x2: 30000, y2: top, role: "cell" },
+    ],
+    pins: [{ name: "a", net: "a", layer: "MET2", x1: 10000, y1: pinBottom, x2: 10395, y2: top }],
+    refs: [],
+    library: {},
+    devices: [],
+    terminals: [],
+    bbox: { x1: 0, y1: 0, x2: 30000, y2: top },
+  });
+  const short = cell(top - 195, top - 395);
+  assert.deepEqual(spacingBetween(rules, "MET2", short.shapes[0], short.shapes[1]), ws.value, "a halo keeps the wide spacing");
+  assert.equal(spacingBetween(rules, "MET2", short.pins[0], short.shapes[1], { parallelRun: true }), space, "side by side for 0.2 µm: the plain minimum");
+  assert.ok(pinApproaches(short, pr.route.width).get("a")!.includes("N"));
+  // The ring's last piece, from the pin out past the edge.
+  const stub = (c: LayoutCell) => [{ layer: "MET2" as const, net: "a", box: { x1: 10000, x2: 10395, y1: c.pins[0].y1, y2: top + 10000 } }];
+  const at = { x: 0, y: 0 };
+  assert.doesNotThrow(() => checkRouteWires(stub(short), short, at, short.bbox, rules, "the pad ring"));
+  // Beside it for 2 µm: the wide spacing applies, and the way out is refused.
+  const long = cell(top, top - 2000);
+  assert.ok(!pinApproaches(long, pr.route.width).get("a")!.includes("N"));
+  assert.throws(() => checkRouteWires(stub(long), long, at, long.bbox, rules, "the pad ring"), /would touch the core's Metal 2 of net b/);
 });
 
 test("a core with a second supply domain gets its own pad for it; one domain stays as it was", () => {

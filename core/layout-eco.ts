@@ -24,7 +24,7 @@ import {
   type LayoutTerminal,
   type MatchedGroupConstraint,
 } from "./layout-types.ts";
-import { bboxOf, ceil5, contains, grow, overlaps, refBounds, SpatialIndex, touches } from "./layout-spatial.ts";
+import { bboxOf, ceil5, contains, flattenLayout, grow, overlaps, refBounds, SpatialIndex, touches } from "./layout-spatial.ts";
 import {
   blockNets,
   blockUnit,
@@ -473,7 +473,8 @@ function mainAccessY(layout: LayoutCell): number {
 /** Pins that no longer sit on their net's metal go to a riser of the net; labels that sit on nothing go. */
 function repairPinsAndLabels(layout: LayoutCell, ports: string[]): LayoutCell {
   const lam = layout.lambda;
-  const idx = new SpatialIndex(layout.shapes.filter((s) => s.layer !== "BOUNDARY"));
+  // A pin may stand on a placed block's metal (the generator pins a port a block brings out there).
+  const idx = new SpatialIndex(flattenLayout(layout).shapes.filter((s) => s.layer !== "BOUNDARY"));
   const onMetal = (b: Box, layer: LayoutRect["layer"], net?: string) => idx.query(b).some((s) => s.layer === layer && overlaps(s, b) && (!net || !s.net || s.net === net));
   const atRiser = (net: string): LayoutPin | null => {
     const t = layout.terminals.find((x) => x.net === net);

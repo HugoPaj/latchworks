@@ -7,6 +7,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { layoutPorts } from "../tools/mcp-tools-layout.ts";
+import type { Cell } from "../core/model/types.ts";
 import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
 import { faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
@@ -104,6 +106,8 @@ for (const pdk of PDKS) {
   test(`[${pdk.id}] a placed macro: keep-out opened at its edge pins, access outside it, DRC clean`, () => {
     const cell = macroLayoutCell(pdk, abstractFor(pdk));
     assert.equal(cell.foundry?.macro?.cdl, macroCdlFile("mac"));
+    // The signal pins' directions, for the pad plan; the supplies are not signals.
+    assert.deepEqual(cell.foundry?.macro?.pinDirections, { a: "input", en: "input", "y[0]": "output", "y[1]": "output" });
     assert.equal(cell.foundry?.file, macroGdsFile("mac"));
     assert.ok(cell.shapes.some((s) => s.role === "keepout" && s.layer === "NWELL" && s.x1 === -1300), "the N-well keeps the halo");
     const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: cell.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: cell.rules };
@@ -191,11 +195,23 @@ for (const pdk of PDKS) {
     const swapped = runLvs(parent(pdk, true), layout, { pdk });
     assert.equal(swapped.verdict, "mismatch");
     assert.ok(swapped.netMismatches.some((m) => m.device === "XM" && /XM\.a \(the macro mac\) is on en/.test(m.message)), swapped.summary);
+    // A port only the macro uses (en, y0, y1) needs its pin too: without it nothing can reach it.
+    const noPin = runLvs(parent(pdk), { ...layout, pins: layout.pins.filter((p) => p.net !== "en") }, { pdk });
+    assert.equal(noPin.verdict, "mismatch");
+    assert.deepEqual(noPin.netMismatches.map((m) => m.message), ["Port en has no pin in the layout, so a parent, the pad ring or a harness cannot connect to it. Generate the layout again, or add a pin for en on its metal."]);
     // Without the macro's layout the block is left out, and LVS says so.
     const bare = generateLayoutFromCell(parent(pdk), { pdk });
     assert.equal(runLvs(parent(pdk), bare, { pdk }).verdict, "incomplete");
   });
 }
+
+test("MCP layout ports: a net only a macro block (a raw .subckt) uses is a port of the layout", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const pins = ["in", "en", "y0", "y1"].map((name, i) => ({ id: name, kind: "pin", name, dir: "in", x: 0, y: i * 10 }));
+  const cell = { id: "c", name: "top", parts: pins, wires: [] } as unknown as Cell;
+  // en, y0 and y1 reach the layout only through the macro.
+  assert.deepEqual(layoutPorts(parent(pdk), cell).sort(), ["0", "en", "in", "vdd", "y0", "y1"]);
+});
 
 test("the tapeout precheck holds each placed macro to its files, its placement's hash and its own sign-off", () => {
   const pdk = sky;

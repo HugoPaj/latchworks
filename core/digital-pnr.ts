@@ -56,7 +56,7 @@ export {
   type BinDensity,
   type PlacementResult,
 } from "./digital-pnr-place.ts";
-export { synthesizeClockTree, type ClockTreeOptions, type ClockTreeSink, type ClockTreeResult } from "./digital-pnr-cts.ts";
+export { synthesizeClockTree, clockBufferFanoutLimit, type ClockTreeOptions, type ClockTreeSink, type ClockTreeResult } from "./digital-pnr-cts.ts";
 export { wireRcModel, estimateNetRcs, timePlacedDesign, type WireRcModel, type PnrTiming } from "./digital-pnr-timing.ts";
 export {
   repairPreRoute,

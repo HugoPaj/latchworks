@@ -113,7 +113,13 @@ export function macroLayoutCell(pdk: Pdk, a: MacroPlacementAbstract): LayoutCell
     structure: a.structure,
     label: `${a.cellName}, hardened macro (${a.contentHash.slice(0, 12)}…)`,
     hierarchicalLvs: true,
-    macro: { contentHash: a.contentHash, cdl: macroCdlFile(a.cellName), powerNet: a.powerNet, groundNet: a.groundNet },
+    macro: {
+      contentHash: a.contentHash,
+      cdl: macroCdlFile(a.cellName),
+      powerNet: a.powerNet,
+      groundNet: a.groundNet,
+      pinDirections: Object.fromEntries(a.pins.filter((p) => p.use !== "POWER" && p.use !== "GROUND").map((p) => [p.name, p.direction.toLowerCase() as "input" | "output" | "inout"])),
+    },
   };
   return {
     name: a.structure,

@@ -118,6 +118,17 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
   const domainRole = (net: string) => (net !== supply && supplies.includes(net) ? "core-supply" : net !== ground && grounds.includes(net) ? "core-ground" : null);
   const kindOf = (role: PdkPadKind["role"]) => Object.entries(pr.kinds).find(([, k]) => k.role === role)?.[0];
   const signal = Object.entries(pr.kinds).find(([, k]) => k.role === "signal" && /analog/i.test(k.label))?.[0] ?? kindOf("signal");
+  // A port on a hardened macro's pins is digital: its input on the library's digital input pad, its
+  // output on the digital output pad (when the library has them; else the analog pad).
+  const digital = (dir: "input" | "output") => Object.entries(pr.kinds).find(([, k]) => k.role === "signal" && !/analog/i.test(k.label) && new RegExp(`\\b${dir}\\b`, "i").test(k.label))?.[0];
+  const macroDirection = (net: string): "input" | "output" | undefined => {
+    const dirs = (core.refs ?? []).flatMap((r) => {
+      const known = core.library?.[r.cell]?.foundry?.macro?.pinDirections ?? {};
+      return Object.entries(r.nets ?? {}).filter(([pin, n]) => n === net && known[pin]).map(([pin]) => known[pin]);
+    });
+    if (!dirs.length || dirs.includes("inout")) return undefined;
+    return dirs.includes("output") ? "output" : "input";
+  };
   const b = core.bbox, mx = (b.x1 + b.x2) / 2, my = (b.y1 + b.y2) / 2;
   const out: (PadRequest & { at: number })[] = [];
   const approaches = pinApproaches(core, pr.route.width);
@@ -137,7 +148,9 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
     const e = edgeOf(net);
     const dr = domainRole(net);
     const dk = dr ? kindOf(dr) : undefined;
-    if (e) out.push({ kind: dk && domainPadKind(pdk) ? dk : signal, net, ...e });
+    const md = macroDirection(net);
+    const dg = md ? digital(md) : undefined;
+    if (e) out.push({ kind: dk && domainPadKind(pdk) ? dk : (dg ?? signal), net, ...e });
   }
   // The core's supply and ground pads go on the side their core pin faces (their tie runs there).
   for (const role of ["core-supply", "core-ground"] as const) {

@@ -5,7 +5,7 @@
 import type { PdkStdCellRouteLayer } from "./pdk.ts";
 import { METAL_STACK, spacingBetween, type Box, type LayerName } from "./layout-types.ts";
 import { orientBox } from "./digital-stdcell.ts";
-import { parseSdc } from "./digital-sta.ts";
+import { parseSdc, type SdcConstraints } from "./digital-sta.ts";
 import { cmp, cutsBetween, enclosure, metalIndex, r6 } from "./digital-util.ts";
 import {
   prep,
@@ -36,7 +36,7 @@ import { timeDesign, wireRcModel, type PnrTiming } from "./digital-pnr-timing.ts
 export interface ClockTreeOptions {
   /** The clock's input port (default: the SDC's only clock source). */
   clockPort?: string;
-  /** Most sinks or child buffers per buffer (default 16). */
+  /** Most sinks or child buffers per buffer (default 16, or less when the buffer's Liberty or the SDC allows less fanout). */
   maxFanout?: number;
   /** Layers of the fixed trunks (horizontal) and branches (vertical); default the highest of each direction at or below maxRouteLayer that carries no power straps. */
   clockLayers?: { h?: LayerName; v?: LayerName };
@@ -256,6 +256,20 @@ function clockWiring(design: PnrDesign, ctx: Ctx, hL: PdkStdCellRouteLayer, vL: 
   };
 }
 
+/** The most loads the timing allows `cell`'s output `pin`: its max_fanout, else its library's default_max_fanout, and the SDC's set_max_fanout, the least over the corners. */
+export function clockBufferFanoutLimit(cell: string, pin: string, timing?: PnrTiming, sdc?: SdcConstraints): number | undefined {
+  const lims: number[] = [];
+  for (const c of timing?.corners ?? [])
+    for (const lib of c.libraries) {
+      const lc = lib.cells.find((x) => x.name === cell);
+      if (!lc) continue;
+      const v = lc.pins.find((p) => p.name === pin)?.maxFanout ?? lib.defaultMaxFanout;
+      if (v !== undefined && v > 0) lims.push(v);
+    }
+  if (sdc?.maxFanout !== undefined && sdc.maxFanout > 0) lims.push(sdc.maxFanout);
+  return lims.length ? Math.floor(Math.min(...lims)) : undefined;
+}
+
 /**
  * A balanced buffer tree for one clock: the sinks are cut by median bisection into groups of at
  * most `maxFanout` level by level, so every sink sits behind the same number of buffers; each
@@ -267,11 +281,10 @@ export function synthesizeClockTree(design: PnrDesign, context: PnrContext, opts
   const ctx = prep(context);
   const { cfg } = ctx;
   const fp = design.floorplan;
-  const F = opts.maxFanout ?? 16;
-  if (!(F >= 2)) throw new Error(`maxFanout ${F} is too small for a clock tree. Give 2 or more.`);
+  if (opts.maxFanout !== undefined && !(opts.maxFanout >= 2)) throw new Error(`maxFanout ${opts.maxFanout} is too small for a clock tree. Give 2 or more.`);
   let port = opts.clockPort;
-  if (!port && opts.timing) {
-    const sdc = typeof opts.timing.sdc === "string" ? parseSdc(opts.timing.sdc, { ports: design.netlist.ports, design: design.netlist.name }) : opts.timing.sdc;
+  const sdc = opts.timing ? (typeof opts.timing.sdc === "string" ? parseSdc(opts.timing.sdc, { ports: design.netlist.ports, design: design.netlist.name }) : opts.timing.sdc) : undefined;
+  if (!port && sdc) {
     const srcs = sdc.clocks.flatMap((c) => c.sources);
     if (srcs.length === 1) port = srcs[0];
   }
@@ -301,6 +314,9 @@ export function synthesizeClockTree(design: PnrDesign, context: PnrContext, opts
   if (!bufName) throw new Error("The package lists no clock buffer or buffer cell its library has. Add one to layout.stdCells.clockBufferCells.");
   const bm = master(ctx, bufName);
   const bp = bufferPins(bm);
+  // A tree buffer drives no more than the sign-off STA allows it (the Liberty's max_fanout or
+  // default_max_fanout, the SDC's set_max_fanout): IHP's library allows 8.
+  const F = opts.maxFanout ?? Math.max(2, Math.min(16, clockBufferFanoutLimit(bufName, bp.output, opts.timing, sdc) ?? 16));
 
   const out = cloneDesign(design);
   const ioPin = fp.pins.find((q) => q.name === port);

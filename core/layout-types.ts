@@ -203,9 +203,10 @@ export interface LayoutFoundry {
   /**
    * A hardened digital macro of the project (`core/layout-macro.ts`): its content hash (the files
    * handed to the exporter must match it), the file key of its powered CDL for the LVS decks, and
-   * its one supply and ground.
+   * its one supply and ground, and its signal pins' directions from the LEF (a pad plan gives a
+   * port on a macro input a digital input pad).
    */
-  macro?: { contentHash: string; cdl: string; powerNet: string; groundNet: string };
+  macro?: { contentHash: string; cdl: string; powerNet: string; groundNet: string; pinDirections?: Record<string, "input" | "output" | "inout"> };
 }
 
 /** One box on a GDS layer the layout model does not draw (see `LayoutCell.extraGds`). */
@@ -598,12 +599,19 @@ export function wideWireThreshold(rules: Pick<DrcRules, "wideSpacing" | "grid">,
 
 /**
  * The spacing two shapes of a layer need: the layer's minimum, or a wide-wire spacing
- * (`wideSpacing`) when either of them is wider than its threshold both ways.
+ * (`wideSpacing`) when either of them is wider than its threshold both ways. With `parallelRun`,
+ * a rule with a `runLength` applies only where the two run side by side for more than it, as the
+ * built-in DRC checks it (otherwise every wide-wire rule applies, the safe side for a halo).
  */
-export function spacingBetween(rules: Pick<DrcRules, "minSpacing" | "wideSpacing">, layer: LayerName, a: Box, b: Box): number {
+export function spacingBetween(rules: Pick<DrcRules, "minSpacing" | "wideSpacing">, layer: LayerName, a: Box, b: Box, opts: { parallelRun?: boolean } = {}): number {
   let v = rules.minSpacing[layer] ?? 0;
   const wide = (x: Box, w: number) => x.x2 - x.x1 > w && x.y2 - x.y1 > w;
-  for (const r of rules.wideSpacing ?? []) if (r.layer === layer && (wide(a, r.width) || wide(b, r.width))) v = Math.max(v, r.value);
+  const run = Math.max(Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1), Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+  for (const r of rules.wideSpacing ?? []) {
+    if (r.layer !== layer || !(wide(a, r.width) || wide(b, r.width))) continue;
+    if (opts.parallelRun && r.runLength && run <= r.runLength) continue;
+    v = Math.max(v, r.value);
+  }
   return v;
 }
 
