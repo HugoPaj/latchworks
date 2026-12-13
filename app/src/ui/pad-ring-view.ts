@@ -5,7 +5,7 @@
 
 import { harnessesOf, type HarnessInfo } from "../../../core/harness.ts";
 import type { Box, LayoutCell } from "../../../core/layout-types.ts";
-import { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, coreSupplies, domainPadKind, padRingDieProblem, padRingSizing, spreadOnSide, type PadRequest, type PadRingSizing, type PadSide } from "../../../core/pad-ring.ts";
+import { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, coreSupplies, domainPadKind, padRingCoreBox, padRingDieProblem, padRingSizing, spreadOnSide, type PadRequest, type PadRingSizing, type PadSide } from "../../../core/pad-ring.ts";
 import type { Pdk, PdkPadKind } from "../../../core/pdk.ts";
 
 export type ChipMode = "io" | "rf" | "harness";
@@ -186,7 +186,7 @@ export function padPlan(input: PadPlanInput): PadPlan {
   let sizing: PadRingSizing | null = null;
   if (plan.every((p) => pr.kinds[p.kind])) {
     try {
-      sizing = padRingSizing(core, pdk, plan);
+      sizing = padRingSizing(core, pdk, plan, { ...(domains.supply ? { supply: domains.supply } : {}), ...(domains.ground ? { ground: domains.ground } : {}), ...(approaches ? { approaches } : {}) });
     } catch (e) {
       issues.push({ id: "package", level: "error", text: e instanceof Error ? e.message : String(e) });
     }
@@ -272,9 +272,8 @@ function ringPreview(input: PadPlanInput, sizing: PadRingSizing, issues: PadIssu
   const die = input.die ? { width: Math.max(input.die.width, floor), height: Math.max(input.die.height, floor) } : { ...sizing.minDie };
   const edge = pr.edge, lo = sizing.lo;
   const cb = core.bbox;
-  const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
-  const cx = (die.width - coreW) / 2, cy = (die.height - coreH) / 2;
-  const coreBox: Box = { x1: cx, y1: cy, x2: cx + coreW, y2: cy + coreH };
+  // Where the generator puts it: each side keeps its routing channel, the rest is shared evenly.
+  const coreBox: Box = padRingCoreBox(sizing, die, cb);
   // The corner cell's width lies along the side that starts at it, its height along the side that ends at it.
   const cw = lo.S, ch = lo.N;
   const corners: Box[] = [
@@ -325,7 +324,7 @@ function ringPreview(input: PadPlanInput, sizing: PadRingSizing, issues: PadIssu
         title: `Pad ${x.index + 1} · ${shown.label}${net ? ` · ${net}` : ""} · ${PAD_SIDE_NAMES[side]}${level ? `\n${level.text}` : ""}`,
         ...(net ? { net } : {}),
         ...(level ? { level: level.level } : {}),
-        ...(pin ? { wire: { x1: from.x, y1: from.y, x2: cx + (pin.x1 + pin.x2) / 2 - cb.x1, y2: cy + (pin.y1 + pin.y2) / 2 - cb.y1 } } : {}),
+        ...(pin ? { wire: { x1: from.x, y1: from.y, x2: coreBox.x1 + (pin.x1 + pin.x2) / 2 - cb.x1, y2: coreBox.y1 + (pin.y1 + pin.y2) / 2 - cb.y1 } } : {}),
       });
     });
   }

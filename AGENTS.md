@@ -452,7 +452,16 @@ abutment, each signal pad wired to its core pin on the `route` layers from outsi
 the supply pads tied to the core's rails, bond pads drawn from `bondpad`) and draws the seal
 ring from `layout.sealRing` (a drawn foundry cell, `LayoutFoundry.drawn`). The result is the
 cell's layout, with `LayoutCell.chip` (die, core placement, pads, rails); `removePadRing` gives
-the core back. `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
+the core back. The smallest die (`padRingSizing`) is the larger of each side's pads and the core
+with its four routing channels; each channel holds what that side carries (`tracks`: one track per
+connection from that side's pads, one more beside the edge a corner-turning connection reaches its
+core pin across), at the track pitch with wide-wire spacing, the vias' metal and the pads' landings
+(`channel`), and the core sits so each side keeps its channel (`padRingCoreBox`, which the preview
+uses too). `routeHookups` draws every landing first, then gives each connection the nearest tracks
+on which none of its wires comes within spacing of another net's (or a cut within cut spacing of
+its own net's), so connections that do not overlap share a track and a pad level with another
+side's tracks is passed by; a connection with no free track before the ring is refused with what
+to do. `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
 chip compares the core and adds the ring's opens and shorts), extraction joins a foundry cell's
 same-named pins (bond pad to core-side pin), `padRingCircuit` makes every ring cell an
 instance of the foundry's CDL subcircuit for the decks (`buildSignoffJob`), and the tapeout
@@ -501,8 +510,8 @@ actions `generatePadRing`/`removePadRing` (one undo step each). What the dialog 
 is, else the harness on a package with harnesses and no pad library), the plan's problems before
 Generate (`padPlan`: each of the generator's refusals with what to do, per pad and per side, never
 blocking Generate), the ring preview drawn to scale (`RingPreview`, from the generator's own
-`padRingSizing`, `padRingDieProblem` and `spreadOnSide` in `core/pad-ring.ts`, so a pad is drawn
-where it will be placed) and a harness's pin list (`harnessPinList`: Analog / Connected / All with
+`padRingSizing`, `padRingCoreBox`, `padRingDieProblem` and `spreadOnSide` in `core/pad-ring.ts`, so a
+pad and the core are drawn where they will be placed) and a harness's pin list (`harnessPinList`: Analog / Connected / All with
 counts and a search over pin names and wired nets; 60 rows at a time). Tests:
 `app/test/pad-ring-view.test.ts`. Every generated layout
 brings the supply and ground nets its devices use (`supplyNets`: the circuit's globals and

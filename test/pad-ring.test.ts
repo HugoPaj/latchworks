@@ -11,7 +11,7 @@ import { checkRouteWires, pinApproaches } from "../core/pad-ring-route.ts";
 import { spacingBetween } from "../core/layout-types.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds, type GdsCell } from "../core/gds.ts";
-import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
+import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, padRingCoreBox, padRingDieProblem, padRingSizing, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
 import { addPin, addRectangle } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -25,6 +25,7 @@ import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
+import { circuitOf, mos } from "./layout-fixtures.ts";
 
 const ihp = loadPdk("ihp-sg13g2");
 const pr = ihp.layout!.padRing!;
@@ -242,6 +243,52 @@ test("the ring closes around the core: corners, pads and fillers abut on every s
   // The pad cells join their bond pad to their core-side pin: nothing is left unrouted.
   assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], "ratsnest");
   assert.equal(removePadRing(layout).name, core.name);
+});
+
+test("a long, thin core gets a die no wider than its routing needs: each side's channel holds that side's tracks, and the chip routes and checks clean", () => {
+  // Five transistors in a row, eight signal ports on the north edge, in a block 400 × 60 µm with room around them.
+  const row = circuitOf(ihp, "longrow", [0, 1, 2, 3, 4].map((i) => mos(ihp, `M${i}`, "nmos", { d: `d${i}`, g: i % 2 ? `d${i - 1}` : `g${i}`, s: "0", b: "0" }, 2)).concat([mos(ihp, "MP", "pmos", { d: "d0", g: "g0", s: "vdd", b: "vdd" }, 2)]), ["g0", "d0", "d1", "g2", "d2", "d3", "g4", "d4", "vdd", "0"]);
+  const drawn = generateLayoutFromCell(row, { pdk: ihp });
+  const b = drawn.bbox, cx = (b.x1 + b.x2) / 2;
+  const outline = { x1: cx - 200_000, y1: b.y2 - 60_000, x2: cx + 200_000, y2: b.y2 };
+  const long: LayoutCell = { ...drawn, bbox: outline, shapes: drawn.shapes.map((s) => (s.layer === "BOUNDARY" ? { ...s, ...outline } : s)) };
+  // The signal pads spread over the sides their pins can be reached from (no pin faces south); the supplies on the south side.
+  const approaches = pinApproaches(long, pr.route.width);
+  const order: PadRequest["side"][] = ["N", "E", "W"];
+  const pads = suggestPads(long, ihp).map((p, i): PadRequest => (pr.kinds[p.kind].role === "signal" ? { ...p, side: order[i % 3] } : { ...p, side: "S" }));
+  for (const p of pads.filter((x) => x.net)) assert.ok(approaches.get(p.net!)!.includes("N"), `${p.net} leaves the core northward`);
+  const sizing = padRingSizing(long, ihp, pads);
+  // Tracks: one beside its pads' side for every connection, and one beside the north edge for each that turns the corner to
+  // it; the supply pads' ties reach their rails from the south.
+  const signals = pads.filter((p) => pr.kinds[p.kind].role === "signal");
+  const ties = pads.filter((p) => pr.kinds[p.kind].tie).length;
+  assert.deepEqual(sizing.tracks, { S: ties, E: signals.filter((p) => p.side === "E").length, N: signals.length, W: signals.filter((p) => p.side === "W").length });
+  for (const s of ["S", "E", "N", "W"] as const) assert.ok(sizing.channel[s] >= pr.route.margin + sizing.tracks[s] * sizing.pitch, `${s}: room for its tracks`);
+  assert.ok(sizing.channel.N > sizing.channel.E && sizing.channel.E > sizing.channel.S, "a side's channel follows what it carries");
+  // The die: the core and its own channels decide the width (the pads would fit a narrower one), and the blanket channel
+  // the ring used to keep on every side (every connection's track, twice the margin) would make it wider.
+  const coreW = outline.x2 - outline.x1, inside = 2 * pr.depth - sizing.lo.S - sizing.lo.N;
+  const roundUp = (v: number) => Math.ceil(v / pr.site) * pr.site;
+  assert.equal(sizing.minDie.width, roundUp(coreW + sizing.channel.W + sizing.channel.E + inside) + sizing.frame);
+  assert.ok(sizing.minDie.width - sizing.frame > Math.max(sizing.need.S, sizing.need.N), "the width is the core's, not the pads'");
+  const hooks = pads.reduce((a, p) => a + (pr.kinds[p.kind].core?.length ?? 0) + (pr.kinds[p.kind].tie ? 1 : 0), 0);
+  const blanket = 2 * pr.route.margin + (hooks + 1) * sizing.pitch;
+  assert.ok(sizing.minDie.width + 40_000 <= roundUp(coreW + 2 * blanket + inside) + sizing.frame, `${sizing.minDie.width} against ${roundUp(coreW + 2 * blanket + inside) + sizing.frame}`);
+  assert.match(padRingDieProblem(ihp, sizing, { width: sizing.minDie.width - pr.site, height: sizing.minDie.height })!, /too small.*at least/);
+
+  const { layout, die } = generatePadRing(long, ihp, { pads });
+  assert.deepEqual({ width: die.x2, height: die.y2 }, sizing.minDie);
+  // Each side of the core keeps its channel to the ring.
+  const coreRef = layout.refs!.find((r) => r.id === "CORE")!;
+  const at = { x1: outline.x1 + coreRef.x, y1: outline.y1 + coreRef.y, x2: outline.x2 + coreRef.x, y2: outline.y2 + coreRef.y };
+  assert.deepEqual(at, padRingCoreBox(sizing, sizing.minDie, outline));
+  const ring = pr.edge + pr.depth;
+  assert.ok(at.x1 - ring >= sizing.channel.W && die.x2 - ring - at.x2 >= sizing.channel.E && at.y1 - ring >= sizing.channel.S && die.y2 - ring - at.y2 >= sizing.channel.N);
+  assert.deepEqual(runDrc(layout).map((v) => v.message), [], "built-in DRC");
+  const lvs = runLvs(row, layout, { pdk: ihp });
+  assert.equal(lvs.clean, true, lvs.summary);
+  assert.deepEqual(checkChipRing(layout), []);
+  assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], "ratsnest");
 });
 
 test("the ring check finds a pad left unwired and two nets joined", () => {

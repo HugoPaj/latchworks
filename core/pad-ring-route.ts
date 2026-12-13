@@ -68,12 +68,20 @@ export interface RouteEnv {
  * side), then a via down to the core pin's layer outside the core and a short stub on that layer
  * into the pin. Wires along x run on `H` and along y on `V`, so connections cross only on
  * different layers; nothing of the ring is drawn above the core.
+ *
+ * Tracks are counted outward from the core, one `pitch` apart. Every landing is drawn first;
+ * then each connection takes the first tracks (nearest the core) on which none of its wires
+ * comes within spacing of another net's: two connections that do not overlap along a side share
+ * a track, and a landing beside another side's channel (an east pad level with the north
+ * tracks) is passed by. Throws, saying what to do, when a connection finds no free track before
+ * the ring.
  */
 export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
   const { die, edge, depth, coreBox, H, V, w, pitch, margin, rules, grid } = env;
   const snap = (v: number) => Math.round(v / grid) * grid;
   const half = Math.floor(w / 2 / grid) * grid;
-  const out: Wire[] = [];
+  /** Where the wires being built go: `drawn`, or one connection's trial. */
+  let out: Wire[] = [];
   const seg = (layer: LayerName, x1: number, y1: number, x2: number, y2: number, net: string) => {
     out.push({ layer, net, box: { x1: Math.min(x1, x2) - half, y1: Math.min(y1, y2) - half, x2: Math.max(x1, x2) + w - half, y2: Math.max(y1, y2) + w - half } });
   };
@@ -97,81 +105,132 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
     }
   };
   const inner = { S: die.y1 + edge + depth, N: die.y2 - edge - depth, W: die.x1 + edge + depth, E: die.x2 - edge - depth };
-  // Tracks: per band, counted outward from the core.
-  const used: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
-  const track = (band: PadSide) => {
-    const k = used[band]++;
+  // Tracks: per band, counted outward from the core, as far as the ring's core side leaves room for a wire.
+  const trackAt = (band: PadSide, k: number) => {
     if (band === "S") return snap(coreBox.y1 - margin - k * pitch);
     if (band === "N") return snap(coreBox.y2 + margin + k * pitch);
     if (band === "W") return snap(coreBox.x1 - margin - k * pitch);
     return snap(coreBox.x2 + margin + k * pitch);
   };
+  const space = Math.max(rules.minSpacing[H] ?? 0, rules.minSpacing[V] ?? 0);
+  const fits = (band: PadSide, t: number) =>
+    band === "S" ? t - half - space >= inner.S : band === "N" ? t + w - half + space <= inner.N : band === "W" ? t - half - space >= inner.W : t + w - half + space <= inner.E;
+  const tracksOf = (band: PadSide) => {
+    let k = 0;
+    while (fits(band, trackAt(band, k))) k++;
+    return Math.max(k, 1);
+  };
+  const capacity: Record<PadSide, number> = { S: tracksOf("S"), E: tracksOf("E"), N: tracksOf("N"), W: tracksOf("W") };
   const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
   const order = [...hooks].sort((a, b) => PAD_SIDES.indexOf(a.side) - PAD_SIDES.indexOf(b.side) || centreDist(b, coreBox) - centreDist(a, coreBox));
   const reach = 3 * w;
+  for (const h of order) if (h.band === opposite[h.side]) throw new Error(`${h.what} is on the ${PAD_SIDE_NAMES[h.side]} side and the core's ${h.net} pin faces the ${PAD_SIDE_NAMES[h.band]} side. Put that pad on the ${PAD_SIDE_NAMES[h.band]} side (or a side next to it), then generate again.`);
+  // Each connection's pad end, at the pin's centre line (on the grid, inside the pin).
+  const padAt = (h: Hookup) => (isVertical(h.side) ? snap(Math.min(Math.max((h.pin.x1 + h.pin.x2) / 2, h.pin.x1 + half), h.pin.x2 - (w - half))) : snap(Math.min(Math.max((h.pin.y1 + h.pin.y2) / 2, h.pin.y1 + half), h.pin.y2 - (w - half))));
+  const drawn: Wire[] = [];
+  // The landings: on the pad pin's layer from the pin out past the ring, and the via up to the routing layer of the side.
   for (const h of order) {
-    const n = h.net;
-    if (h.band === opposite[h.side]) throw new Error(`${h.what} is on the ${PAD_SIDE_NAMES[h.side]} side and the core's ${n} pin faces the ${PAD_SIDE_NAMES[h.band]} side. Put that pad on the ${PAD_SIDE_NAMES[h.band]} side (or a side next to it), then generate again.`);
-    const cxp = snap((h.core.x1 + h.core.x2) / 2), cyp = snap((h.core.y1 + h.core.y2) / 2);
-    const coreLayer = h.core.layer;
+    if (h.direct) continue;
+    out = drawn;
+    const p = padAt(h), n = h.net;
     if (isVertical(h.side)) {
-      // Landing: over the pin, then out from its core-side edge to a via.
-      const px = snap(Math.min(Math.max((h.pin.x1 + h.pin.x2) / 2, h.pin.x1 + half), h.pin.x2 - (w - half)));
-      const dir = h.side === "S" ? 1 : -1;
-      if (!h.direct) {
-        const over = { x1: Math.max(h.pin.x1, px - half), x2: Math.min(h.pin.x2, px + w - half), y1: h.pin.y1, y2: h.pin.y2 };
-        out.push({ layer: h.layer, net: n, box: over });
-        const vy = snap(inner[h.side as "S" | "N"] + dir * reach);
-        out.push({ layer: h.layer, net: n, box: h.side === "S" ? { x1: over.x1, x2: over.x2, y1: h.pin.y2, y2: vy + w - half } : { x1: over.x1, x2: over.x2, y1: vy - half, y2: h.pin.y1 } });
-        via(px, vy, h.layer, V, n);
-        const t0 = track(h.side);
-        seg(V, px, vy, px, t0, n);
-        via(px, t0, V, H, n);
-        h.track = t0;
-      } else {
+      const over = { x1: Math.max(h.pin.x1, p - half), x2: Math.min(h.pin.x2, p + w - half), y1: h.pin.y1, y2: h.pin.y2 };
+      out.push({ layer: h.layer, net: n, box: over });
+      const vy = snap(inner[h.side as "S" | "N"] + (h.side === "S" ? 1 : -1) * reach);
+      out.push({ layer: h.layer, net: n, box: h.side === "S" ? { x1: over.x1, x2: over.x2, y1: h.pin.y2, y2: vy + w - half } : { x1: over.x1, x2: over.x2, y1: vy - half, y2: h.pin.y1 } });
+      via(p, vy, h.layer, V, n);
+    } else {
+      const over = { y1: Math.max(h.pin.y1, p - half), y2: Math.min(h.pin.y2, p + w - half), x1: h.pin.x1, x2: h.pin.x2 };
+      out.push({ layer: h.layer, net: n, box: over });
+      const vx = snap(inner[h.side as "E" | "W"] + (h.side === "W" ? 1 : -1) * reach);
+      out.push({ layer: h.layer, net: n, box: h.side === "W" ? { y1: over.y1, y2: over.y2, x1: h.pin.x2, x2: vx + w - half } : { y1: over.y1, y2: over.y2, x1: vx - half, x2: h.pin.x1 } });
+      via(vx, p, h.layer, H, n);
+    }
+  }
+  // One connection's wires from its landing on, with `k1` its track beside its own side and `k2` the one beside its pin's edge.
+  const wiresOf = (h: Hookup, k1: number, k2: number): { wires: Wire[]; track: number } => {
+    out = [];
+    const n = h.net, p = padAt(h), coreLayer = h.core.layer;
+    const cxp = snap((h.core.x1 + h.core.x2) / 2), cyp = snap((h.core.y1 + h.core.y2) / 2);
+    const t1 = trackAt(h.side, k1);
+    if (isVertical(h.side)) {
+      if (h.direct) {
         // A stripe on the vertical layer: it crosses the track itself; only the via is needed.
-        h.track = track(h.side);
-        via(px, h.track, h.layer, H, n);
-      }
-      const t = h.track;
-      if (h.band === h.side) {
-        seg(H, px, t, cxp, t, n);
-        via(cxp, t, H, coreLayer, n);
-        stub(h, cxp, t);
+        via(p, t1, h.layer, H, n);
       } else {
-        const tv = track(h.band);
-        seg(H, px, t, tv, t, n);
-        via(tv, t, H, V, n);
-        seg(V, tv, t, tv, cyp, n);
+        const vy = snap(inner[h.side as "S" | "N"] + (h.side === "S" ? 1 : -1) * reach);
+        seg(V, p, vy, p, t1, n);
+        via(p, t1, V, H, n);
+      }
+      if (h.band === h.side) {
+        seg(H, p, t1, cxp, t1, n);
+        via(cxp, t1, H, coreLayer, n);
+        stub(h, cxp, t1);
+      } else {
+        const tv = trackAt(h.band, k2);
+        seg(H, p, t1, tv, t1, n);
+        via(tv, t1, H, V, n);
+        seg(V, tv, t1, tv, cyp, n);
         via(tv, cyp, V, coreLayer, n);
         stub(h, tv, cyp);
       }
     } else {
       if (h.direct) throw new Error(`${h.what} runs along the ${PAD_SIDE_NAMES[h.side]} side; a stripe can only be joined from the north or south side. Fix the stripe's side, then place it again.`);
-      const py = snap(Math.min(Math.max((h.pin.y1 + h.pin.y2) / 2, h.pin.y1 + half), h.pin.y2 - (w - half)));
-      const dir = h.side === "W" ? 1 : -1;
-      const over = { y1: Math.max(h.pin.y1, py - half), y2: Math.min(h.pin.y2, py + w - half), x1: h.pin.x1, x2: h.pin.x2 };
-      out.push({ layer: h.layer, net: n, box: over });
-      const vx = snap(inner[h.side as "E" | "W"] + dir * reach);
-      out.push({ layer: h.layer, net: n, box: h.side === "W" ? { y1: over.y1, y2: over.y2, x1: h.pin.x2, x2: vx + w - half } : { y1: over.y1, y2: over.y2, x1: vx - half, x2: h.pin.x1 } });
-      via(vx, py, h.layer, H, n);
-      const tv = track(h.side);
-      seg(H, vx, py, tv, py, n);
-      via(tv, py, H, V, n);
+      const vx = snap(inner[h.side as "E" | "W"] + (h.side === "W" ? 1 : -1) * reach);
+      seg(H, vx, p, t1, p, n);
+      via(t1, p, H, V, n);
       if (h.band === h.side) {
-        seg(V, tv, py, tv, cyp, n);
-        via(tv, cyp, V, coreLayer, n);
-        stub(h, tv, cyp);
+        seg(V, t1, p, t1, cyp, n);
+        via(t1, cyp, V, coreLayer, n);
+        stub(h, t1, cyp);
       } else {
-        const t = track(h.band);
-        seg(V, tv, py, tv, t, n);
-        via(tv, t, V, H, n);
-        seg(H, tv, t, cxp, t, n);
+        const t = trackAt(h.band, k2);
+        seg(V, t1, p, t1, t, n);
+        via(t1, t, V, H, n);
+        seg(H, t1, t, cxp, t, n);
         via(cxp, t, H, coreLayer, n);
         stub(h, cxp, t);
       }
     }
+    return { wires: out, track: t1 };
+  };
+  // Another net's wire within spacing; or, of the same net, two cuts near but apart (overlapping ones merge below).
+  const tooClose = (a: Wire, b: Wire, net: string) =>
+    b.layer === a.layer &&
+    (b.net !== net ? overlaps(a.box, b.box) || gap(a.box, b.box) < spacingBetween(rules, a.layer, a.box, b.box) : LAYER[a.layer].kind === "cut" && !overlaps(a.box, b.box) && gap(a.box, b.box) < (rules.minSpacing[a.layer] ?? 0));
+  const clashes = (wires: Wire[], net: string) => {
+    for (const [i, a] of wires.entries()) {
+      const space = Math.max(rules.minSpacing[a.layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === a.layer).map((r) => r.value));
+      for (const o of index.query(grow(a.box, space))) if (tooClose(a, drawn[o.i], net)) return true;
+      if (LAYER[a.layer].kind === "cut" && wires.slice(i + 1).some((b) => tooClose(a, b, net))) return true;
+    }
+    return false;
+  };
+  let index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
+  for (const h of order) {
+    const turns = h.band !== h.side;
+    let found: { wires: Wire[]; track: number } | null = null;
+    // The nearest free tracks: the fewest steps out from the core in all.
+    for (let sum = 0; !found && sum < capacity[h.side] + (turns ? capacity[h.band] : 0); sum++) {
+      for (let k1 = Math.max(0, sum - (turns ? capacity[h.band] - 1 : 0)); k1 <= Math.min(sum, capacity[h.side] - 1); k1++) {
+        const k2 = sum - k1;
+        if (!turns && k2) continue;
+        const trial = wiresOf(h, k1, k2);
+        if (!clashes(trial.wires, h.net)) {
+          found = trial;
+          break;
+        }
+      }
+    }
+    if (!found) {
+      const where = turns ? `the ${PAD_SIDE_NAMES[h.side]} and ${PAD_SIDE_NAMES[h.band]} sides` : `the ${PAD_SIDE_NAMES[h.side]} side`;
+      throw new Error(`The connection of ${h.what} to the core's ${h.net} pin finds no free track between the core and the ring on ${where}. Make the die larger, or move pads to the emptier sides, then generate again.`);
+    }
+    h.track = found.track;
+    drawn.push(...found.wires);
+    index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
   }
+  out = drawn;
   // Two via stacks of a connection close together (a pad level with its core pin) would draw
   // overlapping cuts, which no cut rule allows: keep the first, whose metal pads the second's overlap.
   const cuts: Wire[] = [];
