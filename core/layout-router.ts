@@ -198,6 +198,14 @@ export interface AssistRouteOptions {
    * (at least 2 µm) of each end. The result lists the tapers (`tapers`).
    */
   taper?: boolean;
+  /**
+   * How much longer than the Manhattan distance between its ends a route may be when it has to go
+   * round what blocks the direct way (nm). The router searches a window around the two ends
+   * first; only when nothing routes there does it widen the window to the obstacles in the way,
+   * then to this bound, so the shortest legal path within it is found. Default: twice the
+   * distance, and at least 96 routing pitches. 0 keeps to the window around the ends.
+   */
+  maxDetour?: number;
 }
 
 /** Where a tapered route changes width (`AssistRouteOptions.taper`). */
@@ -224,6 +232,11 @@ export interface AssistRouteResult {
   pitch: number;
   /** Where the route narrows to reach a terminal and widens again (with `taper`); empty when it runs at its width throughout. */
   tapers?: RouteTaper[];
+  /**
+   * Set when the route had to leave the window around its ends to go round what blocks the
+   * direct way: how much longer it is than the Manhattan distance between them (nm).
+   */
+  detourNm?: number;
 }
 
 class MinHeap {
@@ -296,19 +309,46 @@ const metalOrMet1 = (stack: LayerName[], l: LayerName): LayerName => (stack.incl
  * a wide wire). The result is the `addRouteSegment` calls that draw it, checked with the
  * built-in DRC: `ok` is false, with the reason, when no route was found or it would add a
  * violation.
+ *
+ * The search keeps to a window around the two ends. Only when no path is found there (not when
+ * one is found that the DRC refuses) does it search again in a window grown to the obstacles
+ * between the ends, then to `maxDetour`: a route that has to go round a large block is found
+ * that way, with `detourNm`, and one longer than the bound is refused with what to do.
  */
 export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): AssistRouteResult {
-  if (!opts.taper || opts.width === undefined) return routeOnLattice(layout, opts, false);
-  const plain = routeOnLattice(layout, opts, false);
-  if (plain.ok) return { ...plain, tapers: [] };
-  const tapered = routeOnLattice(layout, opts, true);
-  return tapered.ok ? tapered : { ...plain, tapers: [] };
+  const near = routeTapered(layout, opts, false);
+  if (near.res.ok || near.found || near.far || opts.maxDetour === 0) return near.res;
+  const wide = routeTapered(layout, opts, true);
+  return wide.skipped ? near.res : wide.res;
 }
 
-function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boolean): AssistRouteResult {
+/** One search, with `found` when A* reached the end (whether or not the DRC then accepts the route) and `over` when only routes longer than the detour bound were found. */
+interface LatticeAttempt {
+  res: AssistRouteResult;
+  found: boolean;
+  over?: boolean;
+  /** Going round: nothing wider than the first window to search (the detour bound is within it). */
+  skipped?: boolean;
+  /** The ends are too far apart for the lattice. */
+  far?: boolean;
+}
+
+function routeTapered(layout: LayoutCell, opts: AssistRouteOptions, wide: boolean): LatticeAttempt {
+  if (!opts.taper || opts.width === undefined) return routeOnLattice(layout, opts, false, wide);
+  const plain = routeOnLattice(layout, opts, false, wide);
+  if (plain.res.ok) return { ...plain, res: { ...plain.res, tapers: [] } };
+  const tapered = routeOnLattice(layout, opts, true, wide);
+  if (tapered.res.ok) return tapered;
+  // Neither routes: the plain search's reason, unless (going round) only the tapered one got further.
+  const rank = (a: LatticeAttempt) => (a.found ? 2 : a.over ? 1 : 0);
+  const pick = wide && rank(tapered) > rank(plain) ? tapered : plain;
+  return { res: { ...pick.res, tapers: [] }, found: plain.found || tapered.found, ...(pick.over ? { over: true } : {}), ...(plain.skipped ? { skipped: true } : {}), ...(plain.far ? { far: true } : {}) };
+}
+
+function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boolean, wide: boolean): LatticeAttempt {
   const g = gridOf(layout);
   const stack = routingStack(layout);
-  const fail = (message: string, pitch = 0): AssistRouteResult => ({ ok: false, segments: [], message, lengthNm: 0, vias: 0, layers: [], problems: [], pitch });
+  const fail = (message: string, pitch = 0): LatticeAttempt => ({ res: { ok: false, segments: [], message, lengthNm: 0, vias: 0, layers: [], problems: [], pitch }, found: false });
   if (!stack.length) return fail("This layout's rules define no metal layers to route on. Pick a PDK package with a layout section.");
   const startMetal = metalOrMet1(stack, opts.startLayer);
   const endMetal = metalOrMet1(stack, opts.endLayer);
@@ -369,172 +409,213 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     return true;
   };
 
-  // The lattice: tracks every `pitch` from the start, with the end's own track.
+  // The lattice: tracks every `pitch` from the start, with the end's own track, over a window:
+  // first the ends' box grown by `margin`; going round (`wide`), that box grown to take in the
+  // obstacles between the ends, then the box every path within the detour bound stays inside.
   const span = Math.hypot(to.x - from.x, to.y - from.y);
   const margin = Math.max(8 * pitch, ceilTo(span * 0.25, pitch));
   const maxNodes = opts.maxNodes ?? 300_000;
-  let step = pitch;
-  const axis = (a: number, b: number) => {
-    const lo = Math.min(a, b) - margin, hi = Math.max(a, b) + margin;
-    const out: number[] = [];
-    for (let v = a - Math.floor((a - lo) / step) * step; v <= hi; v += step) if (v === a || Math.abs(v - b) >= pitch) out.push(v);
-    if (!out.includes(b)) out.push(b);
-    return out.sort((p, q) => p - q);
-  };
-  let xs = axis(from.x, to.x), ys = axis(from.y, to.y);
-  while (xs.length * ys.length * nl > maxNodes && step < 64 * pitch) {
-    step *= 2;
-    xs = axis(from.x, to.x);
-    ys = axis(from.y, to.y);
-  }
-  const nx = xs.length, ny = ys.length;
-  const N = nx * ny * nl;
-  if (N > maxNodes * 4) return fail(`The two points are too far apart for the assisted router (${um(span)}). Route the long stretch by hand, then use the assisted router for the ends.`, pitch);
-  const node = (ix: number, iy: number, il: number) => (ix * ny + iy) * nl + il;
-  const sx = xs.indexOf(from.x), sy = ys.indexOf(from.y), ex = xs.indexOf(to.x), ey = ys.indexOf(to.y);
-  const startNode = node(sx, sy, startIdx), endNode = node(ex, ey, endIdx);
-
-  const half = (w: number) => [Math.floor(w / 2 / g) * g, w - Math.floor(w / 2 / g) * g] as const;
-  // Free-space caches per width class: wide (the route's width) and, for a taper, narrow.
-  const nodeState = new Int8Array(N); // 0 unknown, 1 free, 2 blocked
-  const nodeStateN = taper ? new Int8Array(N) : nodeState;
-  // In a taper the ends are free only to a narrow wire: the wide one must find room.
-  const nodeFree = (id: number, ix: number, iy: number, il: number, narrow = false) => {
-    if ((narrow || !taper) && (id === startNode || id === endNode)) return true;
-    const cache = narrow ? nodeStateN : nodeState;
-    let st = cache[id];
-    if (!st) {
-      const [lo, hi] = half(narrow ? nOf[il] : wOf[il]);
-      const b = { x1: xs[ix] - lo, y1: ys[iy] - lo, x2: xs[ix] + hi, y2: ys[iy] + hi };
-      st = clearOn(layers[il], b, sOf[il]) ? 1 : 2;
-      cache[id] = st;
+  const ends: Box = { x1: Math.min(from.x, to.x), y1: Math.min(from.y, to.y), x2: Math.max(from.x, to.x), y2: Math.max(from.y, to.y) };
+  const direct = ends.x2 - ends.x1 + ends.y2 - ends.y1;
+  const maxDetour = Math.max(0, opts.maxDetour ?? Math.max(2 * direct, 96 * pitch));
+  const near = grow(ends, margin);
+  const windows: Box[] = wide ? detourWindows(near, ends, maxDetour, pitch, layers.map((l) => layerObs.get(l))) : [near];
+  if (!windows.length) return { ...fail(""), skipped: true };
+  const P = taper ? 3 : 1;
+  type Search = { found: number; xs: number[]; ys: number[]; ny: number; came: Int32Array };
+  const search = (win: Box): Search | null => {
+    let step = pitch;
+    const axis = (a: number, b: number, lo: number, hi: number) => {
+      const out: number[] = [];
+      for (let v = a - Math.floor((a - lo) / step) * step; v <= hi; v += step) if (v === a || Math.abs(v - b) >= pitch) out.push(v);
+      if (!out.includes(b)) out.push(b);
+      return out.sort((p, q) => p - q);
+    };
+    let xs = axis(from.x, to.x, win.x1, win.x2), ys = axis(from.y, to.y, win.y1, win.y2);
+    while (xs.length * ys.length * nl > maxNodes && step < 64 * pitch) {
+      step *= 2;
+      xs = axis(from.x, to.x, win.x1, win.x2);
+      ys = axis(from.y, to.y, win.y1, win.y2);
     }
-    return st === 1;
-  };
-  const edgeFree = (ax: number, ay: number, bx: number, by: number, il: number, narrow = false) => {
-    const [lo, hi] = half(narrow ? nOf[il] : wOf[il]);
-    const b = { x1: Math.min(ax, bx) - lo, y1: Math.min(ay, by) - lo, x2: Math.max(ax, bx) + hi, y2: Math.max(ay, by) + hi };
-    return clearOn(layers[il], b, sOf[il]);
-  };
-  const viaState = new Int8Array(N);
-  const viaStateN = taper ? new Int8Array(N) : viaState;
-  const viaFree = (id: number, ix: number, iy: number, k: number, narrow = false) => {
-    const cache = narrow ? viaStateN : viaState;
-    const fp = narrow ? viasN : vias;
-    let st = cache[id];
-    if (!st) {
-      const x = xs[ix], y = ys[iy];
-      let ok = true;
-      for (const [layer, p] of fp[k].pads) {
-        const il = layers.indexOf(layer);
-        const space = il >= 0 ? sOf[il] : layout.rules.minSpacing[layer] ?? 0;
-        if (!clearOn(layer, { x1: x + p.x1, y1: y + p.y1, x2: x + p.x2, y2: y + p.y2 }, space)) {
-          ok = false;
-          break;
-        }
+    const nx = xs.length, ny = ys.length;
+    const N = nx * ny * nl;
+    if (N > maxNodes * 4) return null;
+    const node = (ix: number, iy: number, il: number) => (ix * ny + iy) * nl + il;
+    const sx = xs.indexOf(from.x), sy = ys.indexOf(from.y), ex = xs.indexOf(to.x), ey = ys.indexOf(to.y);
+    const startNode = node(sx, sy, startIdx), endNode = node(ex, ey, endIdx);
+
+    const half = (w: number) => [Math.floor(w / 2 / g) * g, w - Math.floor(w / 2 / g) * g] as const;
+    // Free-space caches per width class: wide (the route's width) and, for a taper, narrow.
+    const nodeState = new Int8Array(N); // 0 unknown, 1 free, 2 blocked
+    const nodeStateN = taper ? new Int8Array(N) : nodeState;
+    // In a taper the ends are free only to a narrow wire: the wide one must find room.
+    const nodeFree = (id: number, ix: number, iy: number, il: number, narrow = false) => {
+      if ((narrow || !taper) && (id === startNode || id === endNode)) return true;
+      const cache = narrow ? nodeStateN : nodeState;
+      let st = cache[id];
+      if (!st) {
+        const [lo, hi] = half(narrow ? nOf[il] : wOf[il]);
+        const b = { x1: xs[ix] - lo, y1: ys[iy] - lo, x2: xs[ix] + hi, y2: ys[iy] + hi };
+        st = clearOn(layers[il], b, sOf[il]) ? 1 : 2;
+        cache[id] = st;
       }
-      if (ok)
-        for (const c of fp[k].cuts)
-          if (!clearOn(c.layer, { x1: x + c.box.x1, y1: y + c.box.y1, x2: x + c.box.x2, y2: y + c.box.y2 }, layout.rules.minSpacing[c.layer] ?? 0)) {
+      return st === 1;
+    };
+    const edgeFree = (ax: number, ay: number, bx: number, by: number, il: number, narrow = false) => {
+      const [lo, hi] = half(narrow ? nOf[il] : wOf[il]);
+      const b = { x1: Math.min(ax, bx) - lo, y1: Math.min(ay, by) - lo, x2: Math.max(ax, bx) + hi, y2: Math.max(ay, by) + hi };
+      return clearOn(layers[il], b, sOf[il]);
+    };
+    const viaState = new Int8Array(N);
+    const viaStateN = taper ? new Int8Array(N) : viaState;
+    const viaFree = (id: number, ix: number, iy: number, k: number, narrow = false) => {
+      const cache = narrow ? viaStateN : viaState;
+      const fp = narrow ? viasN : vias;
+      let st = cache[id];
+      if (!st) {
+        const x = xs[ix], y = ys[iy];
+        let ok = true;
+        for (const [layer, p] of fp[k].pads) {
+          const il = layers.indexOf(layer);
+          const space = il >= 0 ? sOf[il] : layout.rules.minSpacing[layer] ?? 0;
+          if (!clearOn(layer, { x1: x + p.x1, y1: y + p.y1, x2: x + p.x2, y2: y + p.y2 }, space)) {
             ok = false;
             break;
           }
-      st = ok ? 1 : 2;
-      cache[id] = st;
+        }
+        if (ok)
+          for (const c of fp[k].cuts)
+            if (!clearOn(c.layer, { x1: x + c.box.x1, y1: y + c.box.y1, x2: x + c.box.x2, y2: y + c.box.y2 }, layout.rules.minSpacing[c.layer] ?? 0)) {
+              ok = false;
+              break;
+            }
+        st = ok ? 1 : 2;
+        cache[id] = st;
+      }
+      return st === 1;
+    };
+
+    // A*: states are (node, how it was entered: 0 start/via, 1 horizontal, 2 vertical, and with a
+    // taper its phase: 0 narrow from the start, 1 at the width, 2 narrow into the end).
+    const viaCost = 3 * pitch;
+    const bendCost = pitch;
+    const prefHorizontal = (il: number) => stack.indexOf(layers[il]) % 2 === 0;
+    const S = N * 3 * P;
+    const gScore = new Float64Array(S).fill(Infinity);
+    const came = new Int32Array(S).fill(-1);
+    const closed = new Uint8Array(S);
+    const h = (ix: number, iy: number, il: number) => Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) + Math.abs(il - endIdx) * viaCost;
+    // A narrow piece stays within `reach` of its end, and costs more, so the wire widens as soon as it can.
+    const nearStart = (ix: number, iy: number) => Math.abs(xs[ix] - from.x) + Math.abs(ys[iy] - from.y) <= reach;
+    const nearEnd = (ix: number, iy: number) => Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) <= reach;
+    const inPhase = (ph: number, ix: number, iy: number) => ph === 1 || (ph === 0 ? nearStart(ix, iy) : nearEnd(ix, iy));
+    const narrowCost = 2;
+    const heap = new MinHeap();
+    const s0 = startNode * 3 * P;
+    gScore[s0] = 0;
+    heap.push(h(sx, sy, startIdx), s0);
+    let found = -1;
+    let expanded = 0;
+    while (heap.size) {
+      const st = heap.pop();
+      if (closed[st]) continue;
+      closed[st] = 1;
+      const ph = st % P, sd = (st - ph) / P;
+      const id = Math.floor(sd / 3), dir = sd % 3;
+      const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
+      const narrow = taper && ph !== 1;
+      if (id === endNode && (!taper || ph !== 1 || nodeFree(id, ix, iy, il))) {
+        found = st;
+        break;
+      }
+      if (++expanded > 4 * maxNodes) break;
+      const gHere = gScore[st];
+      const relax = (nid: number, ndir: number, nph: number, cost: number, nix: number, niy: number, nil: number) => {
+        const ns = (nid * 3 + ndir) * P + nph;
+        if (closed[ns]) return;
+        const gN = gHere + cost;
+        if (gN >= gScore[ns]) return;
+        gScore[ns] = gN;
+        came[ns] = st;
+        heap.push(gN + h(nix, niy, nil), ns);
+      };
+      // Same-layer steps
+      const steps: [number, number, number][] = [[1, 0, 1], [-1, 0, 1], [0, 1, 2], [0, -1, 2]];
+      for (const [ddx, ddy, ndir] of steps) {
+        const nix = ix + ddx, niy = iy + ddy;
+        if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) continue;
+        if (taper && !inPhase(ph, nix, niy)) continue;
+        const nid = node(nix, niy, il);
+        if (!nodeFree(nid, nix, niy, il, narrow)) continue;
+        if (!edgeFree(xs[ix], ys[iy], xs[nix], ys[niy], il, narrow)) continue;
+        const len = Math.abs(xs[nix] - xs[ix]) + Math.abs(ys[niy] - ys[iy]);
+        const wrong = (ndir === 1) !== prefHorizontal(il);
+        const cost = len * (wrong ? 1.5 : 1) * (narrow ? narrowCost : 1) + (dir && dir !== ndir ? bendCost : 0);
+        relax(nid, ndir, ph, cost, nix, niy, il);
+      }
+      // Layer changes
+      for (const dl of [1, -1]) {
+        const nil = il + dl;
+        if (nil < 0 || nil >= nl) continue;
+        const k = Math.min(il, nil);
+        const nid = node(ix, iy, nil);
+        if (!nodeFree(nid, ix, iy, nil, narrow)) continue;
+        if (!viaFree(node(ix, iy, k), ix, iy, k, narrow)) continue;
+        relax(nid, 0, ph, viaCost, ix, iy, nil);
+      }
+      // Width changes, in place: widen once the wire fits (0 -> 1), narrow into the end (1 -> 2), or
+      // stay narrow from one end to the other when they are that close (0 -> 2).
+      if (taper) {
+        if (ph === 0 && nodeFree(id, ix, iy, il)) relax(id, dir, 1, 0, ix, iy, il);
+        if (ph === 1 && nearEnd(ix, iy)) relax(id, dir, 2, 0, ix, iy, il);
+        if (ph === 0 && nearEnd(ix, iy)) relax(id, dir, 2, 0, ix, iy, il);
+      }
     }
-    return st === 1;
+    return { found, xs, ys, ny, came };
   };
 
-  // A*: states are (node, how it was entered: 0 start/via, 1 horizontal, 2 vertical, and with a
-  // taper its phase: 0 narrow from the start, 1 at the width, 2 narrow into the end).
-  const viaCost = 3 * pitch;
-  const bendCost = pitch;
-  const prefHorizontal = (il: number) => stack.indexOf(layers[il]) % 2 === 0;
-  const P = taper ? 3 : 1;
-  const S = N * 3 * P;
-  const gScore = new Float64Array(S).fill(Infinity);
-  const came = new Int32Array(S).fill(-1);
-  const closed = new Uint8Array(S);
-  const h = (ix: number, iy: number, il: number) => Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) + Math.abs(il - endIdx) * viaCost;
-  // A narrow piece stays within `reach` of its end, and costs more, so the wire widens as soon as it can.
-  const nearStart = (ix: number, iy: number) => Math.abs(xs[ix] - from.x) + Math.abs(ys[iy] - from.y) <= reach;
-  const nearEnd = (ix: number, iy: number) => Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) <= reach;
-  const inPhase = (ph: number, ix: number, iy: number) => ph === 1 || (ph === 0 ? nearStart(ix, iy) : nearEnd(ix, iy));
-  const narrowCost = 2;
-  const heap = new MinHeap();
-  const s0 = startNode * 3 * P;
-  gScore[s0] = 0;
-  heap.push(h(sx, sy, startIdx), s0);
-  let found = -1;
-  let expanded = 0;
-  while (heap.size) {
-    const st = heap.pop();
-    if (closed[st]) continue;
-    closed[st] = 1;
-    const ph = st % P, sd = (st - ph) / P;
-    const id = Math.floor(sd / 3), dir = sd % 3;
-    const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
-    const narrow = taper && ph !== 1;
-    if (id === endNode && (!taper || ph !== 1 || nodeFree(id, ix, iy, il))) {
-      found = st;
-      break;
+  // Search each window in turn; going round, a route longer than the bound is not taken.
+  let hit: Search | null = null;
+  let path: { x: number; y: number; il: number; narrow: boolean; end: boolean }[] = [];
+  let lengthNm = 0;
+  let over = Infinity;
+  for (const win of windows) {
+    const s = search(win);
+    if (!s) {
+      if (!wide) return { ...fail(`The two points are too far apart for the assisted router (${um(span)}). Route the long stretch by hand, then use the assisted router for the ends.`, pitch), far: true };
+      continue;
     }
-    if (++expanded > 4 * maxNodes) break;
-    const gHere = gScore[st];
-    const relax = (nid: number, ndir: number, nph: number, cost: number, nix: number, niy: number, nil: number) => {
-      const ns = (nid * 3 + ndir) * P + nph;
-      if (closed[ns]) return;
-      const gN = gHere + cost;
-      if (gN >= gScore[ns]) return;
-      gScore[ns] = gN;
-      came[ns] = st;
-      heap.push(gN + h(nix, niy, nil), ns);
-    };
-    // Same-layer steps
-    const steps: [number, number, number][] = [[1, 0, 1], [-1, 0, 1], [0, 1, 2], [0, -1, 2]];
-    for (const [ddx, ddy, ndir] of steps) {
-      const nix = ix + ddx, niy = iy + ddy;
-      if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) continue;
-      if (taper && !inPhase(ph, nix, niy)) continue;
-      const nid = node(nix, niy, il);
-      if (!nodeFree(nid, nix, niy, il, narrow)) continue;
-      if (!edgeFree(xs[ix], ys[iy], xs[nix], ys[niy], il, narrow)) continue;
-      const len = Math.abs(xs[nix] - xs[ix]) + Math.abs(ys[niy] - ys[iy]);
-      const wrong = (ndir === 1) !== prefHorizontal(il);
-      const cost = len * (wrong ? 1.5 : 1) * (narrow ? narrowCost : 1) + (dir && dir !== ndir ? bendCost : 0);
-      relax(nid, ndir, ph, cost, nix, niy, il);
+    if (s.found < 0) continue;
+    // Walk back, then group into runs on one layer at one width.
+    const { xs, ys, ny, came } = s;
+    const walked: typeof path = [];
+    for (let st = s.found; st >= 0; st = came[st]) {
+      const ph = st % P, sd = (st - ph) / P;
+      const id = Math.floor(sd / 3);
+      const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
+      walked.push({ x: xs[ix], y: ys[iy], il, narrow: taper && ph !== 1, end: ph === 2 });
     }
-    // Layer changes
-    for (const dl of [1, -1]) {
-      const nil = il + dl;
-      if (nil < 0 || nil >= nl) continue;
-      const k = Math.min(il, nil);
-      const nid = node(ix, iy, nil);
-      if (!nodeFree(nid, ix, iy, nil, narrow)) continue;
-      if (!viaFree(node(ix, iy, k), ix, iy, k, narrow)) continue;
-      relax(nid, 0, ph, viaCost, ix, iy, nil);
+    walked.reverse();
+    let len = 0;
+    for (let i = 1; i < walked.length; i++) len += Math.abs(walked[i].x - walked[i - 1].x) + Math.abs(walked[i].y - walked[i - 1].y);
+    if (wide && len - direct > maxDetour) {
+      over = Math.min(over, len);
+      continue;
     }
-    // Width changes, in place: widen once the wire fits (0 -> 1), narrow into the end (1 -> 2), or
-    // stay narrow from one end to the other when they are that close (0 -> 2).
-    if (taper) {
-      if (ph === 0 && nodeFree(id, ix, iy, il)) relax(id, dir, 1, 0, ix, iy, il);
-      if (ph === 1 && nearEnd(ix, iy)) relax(id, dir, 2, 0, ix, iy, il);
-      if (ph === 0 && nearEnd(ix, iy)) relax(id, dir, 2, 0, ix, iy, il);
-    }
+    hit = s;
+    path = walked;
+    lengthNm = len;
+    break;
   }
-  if (found < 0) {
+  if (!hit) {
+    if (wide)
+      return {
+        ...fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}): other nets block the direct way, and no way round is within ${um(maxDetour)} longer than the ${um(direct)} between its ends${over < Infinity ? ` (the shortest found is ${um(over)} long)` : ""}. Place the blocks so its ends face each other with nothing between them, allow more metal layers, or route it by hand.`, pitch),
+        ...(over < Infinity ? { over: true } : {}),
+      };
     return fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}) on ${layers.map((l) => LAYER[l].label).join(", ")}${taper ? `, even narrowing to the routing width within ${um(reach)} of each end` : ""}: other nets block every way. Allow more metal layers, move the blocking shapes, or route the crowded end by hand.`, pitch);
   }
-
-  // Walk back, then group into runs on one layer at one width.
-  const path: { x: number; y: number; il: number; narrow: boolean; end: boolean }[] = [];
-  for (let st = found; st >= 0; st = came[st]) {
-    const ph = st % P, sd = (st - ph) / P;
-    const id = Math.floor(sd / 3);
-    const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
-    path.push({ x: xs[ix], y: ys[iy], il, narrow: taper && ph !== 1, end: ph === 2 });
-  }
-  path.reverse();
+  const detourNm = wide ? lengthNm - direct : undefined;
   const runs: { layer: LayerName; points: Pt[]; startLayer?: LayerName; narrow: boolean; end: boolean }[] = [];
   for (const p of path) {
     const layer = layers[p.il];
@@ -571,8 +652,6 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
       gridUm: g / 1000,
     };
   });
-  let lengthNm = 0;
-  for (let i = 1; i < path.length; i++) lengthNm += Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y);
   const viaCount = segments.reduce((a, s) => a + (s.startLayer ? Math.abs(layerIndexInStack(s.layer) - layerIndexInStack(s.startLayer)) : 0) + (s.endLayer ? Math.abs(layerIndexInStack(s.endLayer) - layerIndexInStack(s.layer)) : 0), 0);
   let problems = newViolations(layout, segments);
   // A route that stops just short of its own net's metal leaves a notch: fill the gap, as one would by hand.
@@ -596,19 +675,52 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   const tapered = tapers.length
     ? ` Tapered ${tapers.map((t) => `${um(t.fromWidthNm)} to ${um(t.toWidthNm)} at (${um(t.at.x)}, ${um(t.at.y)}) on ${LAYER[t.layer].label}`).join("; ")}, where the ${tapers.length > 1 ? "ends leave their terminals" : `${tapers[0].end} leaves its terminal`}.`
     : taper && folded.every((r) => r.narrow) ? ` Too close to its ends to widen: routed at ${um(nOf[layers.indexOf(folded[0].layer)])} throughout.` : "";
-  return {
+  const round = detourNm !== undefined ? ` It goes round what blocks the direct way, ${um(detourNm)} longer than the ${um(direct)} between its ends; move the blocks so its ends face each other to shorten it.` : "";
+  const res: AssistRouteResult = {
     ok: problems.length === 0,
     segments,
     message: problems.length
       ? `The route would add ${problems.length} DRC violation${problems.length > 1 ? "s" : ""} near its ends: ${problems[0].message} ${problems[0].fix}`
-      : `Routed ${opts.net || "the net"}: ${um(lengthNm)} on ${used.map((l) => LAYER[l].label).join(", ")} with ${viaCount} via${viaCount === 1 ? "" : "s"}.${tapered}`,
+      : `Routed ${opts.net || "the net"}: ${um(lengthNm)} on ${used.map((l) => LAYER[l].label).join(", ")} with ${viaCount} via${viaCount === 1 ? "" : "s"}.${tapered}${round}`,
     lengthNm,
     vias: viaCount,
     layers: used,
     problems,
     pitch,
     ...(taper ? { tapers } : {}),
+    ...(detourNm !== undefined ? { detourNm } : {}),
   };
+  return { res, found: true };
+}
+
+/**
+ * The windows a search that goes round tries, after `near` (the ends' box grown by the first
+ * margin) found no path: `near` grown, up to three times, to take in every obstacle it touches
+ * (a block or keep-out between the ends) with 8 pitches to pass it, then the box every path
+ * at most `maxDetour` longer than the Manhattan distance between the ends stays inside. Each is
+ * clamped to that box, and a window no larger than the one before is left out.
+ */
+function detourWindows(near: Box, ends: Box, maxDetour: number, pitch: number, obstacles: (SpatialIndex<LayoutRect> | undefined)[]): Box[] {
+  const reach = grow(ends, ceilTo(maxDetour / 2, pitch) + pitch);
+  const clamp = (b: Box): Box => ({ x1: Math.max(b.x1, reach.x1), y1: Math.max(b.y1, reach.y1), x2: Math.min(b.x2, reach.x2), y2: Math.min(b.y2, reach.y2) });
+  const union = (a: Box, b: Box): Box => ({ x1: Math.min(a.x1, b.x1), y1: Math.min(a.y1, b.y1), x2: Math.max(a.x2, b.x2), y2: Math.max(a.y2, b.y2) });
+  const inside = (a: Box, b: Box) => a.x1 >= b.x1 && a.y1 >= b.y1 && a.x2 <= b.x2 && a.y2 <= b.y2;
+  if (inside(reach, near)) return [];
+  let win = near;
+  for (let i = 0; i < 3; i++) {
+    let around = ends;
+    for (const ix of obstacles) {
+      if (!ix) continue;
+      for (const o of ix.query(win)) if (overlaps(o, win)) around = union(around, o);
+    }
+    const next = clamp(union(win, grow(around, 8 * pitch)));
+    if (inside(next, win)) break;
+    win = next;
+  }
+  const out: Box[] = [];
+  if (!inside(win, near)) out.push(win);
+  if (!inside(reach, win)) out.push(reach);
+  return out;
 }
 
 /**

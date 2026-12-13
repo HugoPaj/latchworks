@@ -202,7 +202,8 @@ macro (`blockLayouts`, from `projectMacroCells` in `core/digital-macro-node.ts`,
 the shortest nets (`shortestBlockOrder`); a cell that also has devices of its own gets them as a
 block of their own, `<cell>_devices` (`devicesBesideMacros`), so it is made of blocks; it turns a macro so its pins face their blocks (`faceMacros`)
 and routes from the access points; `routeOpenNets` retries a failed connection once after the
-others. `placeMacro` (`layout-hierarchy.ts`) places one by hand, its nets from the schematic's
+others, and on that pass lets it go round a block (a net between a wide macro's two faces).
+`placeMacro` (`layout-hierarchy.ts`) places one by hand, its nets from the schematic's
 first unplaced block of it, then the hookups: the app's Insert → Cell (`layoutActions.placeMacro`, one
 undo step) and the Macro tab's Place in layout (`macroPlaceTargets` in `app/src/model/macros.ts`: the
 cells whose schematic has a block of it, placed, generated or shown; else the open cell's layout), MCP `patch_layout`'s `place_cell` and `cli place --child`. For sign-off, export and the
@@ -395,8 +396,11 @@ point, since a macro's own pins are not the cell's) (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
 `useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). Rows the composer makes itself
 (from `maxWidth`) that leave a connection open are tried in the rows' other orders, top to bottom
-(every order up to four rows, else reversed: `rowOrders`), and the one with the fewest open nets,
-then the shortest wiring, is kept with a note naming both orders; `blockRows` is kept as given. A saved layout's pin the block
+(every order up to four rows, else reversed: `rowOrders`), and so are rows that route a connection
+round a block; the one with the fewest open nets, then the fewest detours, then the shortest wiring,
+is kept with a note naming both orders; `blockRows` is kept as given, and a net that has to go round
+a block there is routed round it with a note (`Routing <net>: it goes round a block, …`).
+The port pins' own routes do not go round (a pin moves along the edge instead: `maxDetour: 0`). A saved layout's pin the block
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
 `blockUnit`), and the built-in LVS takes a modgen inside a placed cell as drawn in more fingers.
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
@@ -411,7 +415,11 @@ shapes and devices. By hand: the app (Insert → Cell, Edit → Array on a selec
 Shift+click or a box to select several, `selectedRefIds` in `layout-store.ts`), the CLI's `place`
 and `route`, and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_placement`,
 `array_placement`, `align`, `distribute` and `route_open` (`routeOpenNets` in
-`core/layout-compose.ts`: every open connection, shortest first, with the assisted router);
+`core/layout-compose.ts`: every open connection, shortest first, with the assisted router kept to
+the window around each connection's ends; the connections left open get one more pass once the
+others are in, in which a route may go round a block within the router's detour bound, so direct
+routes are drawn before any detour takes their room; each detour is in `RouteOpenResult.notes`,
+which the composer, the CLI's `route`, MCP `route_open` and Insert → Route open nets show);
 `test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
 sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
 `app/test/hierarchy.e2e.ts` drives place, descend and return in the UI.
@@ -847,7 +855,17 @@ N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout
 - `drdSnapAndHalos`: the other nets' spacing halos around a moving box, and the box snapped to
   exactly the minimum spacing.
 - `assistRoute`: A* on the track lattice of the package's metal stack (`routingStack`), with via
-  footprints from `pushViaStack`, checked with the built-in DRC.
+  footprints from `pushViaStack`, checked with the built-in DRC. It searches a window around the
+  two ends (8 pitches, or a quarter of their distance, past them). Only when A* finds no path there
+  (not when the DRC refuses the one it found) does it search again, in the same A* cost, in that
+  window grown to take in the obstacles it touches (a block or macro keep-out between the ends, 8
+  pitches round them: `detourWindows`), then in the box every path within `maxDetour` stays inside;
+  so connections that already routed route exactly as before, and a net between two faces of a
+  wide block is found round it. `maxDetour` bounds how much longer than the Manhattan distance
+  between the ends the route may be (default twice the distance, at least 96 pitches; 0 keeps to
+  the first window, as the autofix and the composer's port pins do); a route that went round
+  carries `detourNm` and says so, and none within the bound fails saying the bound and what to do.
+  With `taper`, the plain and tapered searches both run in the first window before either goes round.
 - `routeBus`, `routeDiffPair`, `mirrorRouteSegments` with `partnerNetOf` (symmetry).
 - `addShielding`: side rails and a coaxial plate, dropping any part that would add a violation.
 - `wireParasitics`: R and C for the HUD.

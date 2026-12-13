@@ -134,7 +134,8 @@ export const editActions = {
       return;
     }
     const nets = [...new Set(r.failed.map((f) => f.net))];
-    actions.toast(`${ok ? `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"}.` : "No open connection could be routed."}${nets.length ? ` Still open: ${nets.join(", ")}. Move what blocks them, or route them by hand (W).` : ""}`);
+    const round = [...new Set(r.routed.filter((x) => x.detourNm !== undefined).map((x) => x.net))];
+    actions.toast(`${ok ? `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"}.` : "No open connection could be routed."}${round.length ? ` ${round.join(", ")} went round a block; move the blocks to shorten ${round.length === 1 ? "it" : "them"}.` : ""}${nets.length ? ` Still open: ${nets.join(", ")}. Move what blocks them, or route them by hand (W).` : ""}`);
   },
 
   setDraw(patch: Partial<LayoutDrawOptions>) {

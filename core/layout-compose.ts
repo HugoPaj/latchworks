@@ -3,7 +3,8 @@
 // brought out to a pin on the cell's north or south edge. The generator uses it for a cell made
 // only of blocks when it is given `maxWidth` or `blockRows` (one channel row would run as wide as
 // all the blocks side by side); `routeOpenNets` is also the `route_open` op of MCP `patch_layout`
-// and the CLI's `route`. Rows made from `maxWidth` that leave a net open are tried in another order.
+// and the CLI's `route`. Rows made from `maxWidth` that leave a net open, or route one round a block,
+// are tried in another order.
 // Pure; nothing here names a PDK.
 
 import { newShapeId, type LayerName, type LayoutCell, type LayoutRef } from "./layout-types.ts";
@@ -28,13 +29,21 @@ export interface RouteOpenOptions {
    * a narrower terminal. Default: the layout's net rules (`minWidthNm` of its constraints).
    */
   widths?: Record<string, number>;
+  /**
+   * How much longer than the distance between its ends a connection may be when it has to go
+   * round a block (nm; `AssistRouteOptions.maxDetour`, which gives the default). 0: never.
+   */
+  maxDetour?: number;
 }
 
 export interface RouteOpenResult {
   layout: LayoutCell;
-  routed: { net: string; lengthNm: number; vias: number; widthNm?: number; tapers?: RouteTaper[] }[];
+  /** Each connection routed; `detourNm` when it goes round a block (how much longer than the distance between its ends). */
+  routed: { net: string; lengthNm: number; vias: number; widthNm?: number; tapers?: RouteTaper[]; detourNm?: number }[];
   /** Connections left open, each with why and what to do. */
   failed: { net: string; from: { x: number; y: number }; to: { x: number; y: number }; why: string }[];
+  /** What to know about the routes taken: each net that goes round a block, by how much, and what to do. */
+  notes: string[];
 }
 
 /** The default layers for routing between blocks: metal 2 to metal 4 (metal 1 is the cells' own). */
@@ -49,6 +58,11 @@ const lengthOf = (r: RatsnestLine) => Math.abs(r.to.x - r.from.x) + Math.abs(r.t
  * Routes the layout's open connections (its ratsnest), shortest first, each with the assisted
  * router (`assistRoute`, checked with the built-in DRC), until none is left or none of those left
  * can be routed. A connection the router cannot make stays open and is listed with why.
+ *
+ * The first pass keeps each route to the window around its ends. The connections it left open
+ * get one more pass once the others are in (what blocked one may have moved), in which a route
+ * may go round a block (`maxDetour`): so the direct routes are drawn before any detour takes
+ * their room, and each detour is said in `notes`.
  */
 export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): RouteOpenResult {
   const layers = opts.layers?.length ? opts.layers : blockRoutingLayers(layout);
@@ -60,13 +74,15 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
   const tried = new Set<string>();
   const key = (r: RatsnestLine) => `${r.net}|${r.from.x},${r.from.y}|${r.to.x},${r.to.y}`;
   const widths = new Map(Object.entries(opts.widths ?? Object.fromEntries(netWidthRules(layout.layoutConstraints, layout.rules))));
-  // A connection that failed gets one more try once others are in (what blocked it may have moved).
+  // A connection that failed gets one more try once others are in (what blocked it may have moved),
+  // now allowed to go round a block.
+  const detours = opts.maxDetour !== 0;
   let retried = false;
   for (let k = 0; k < (opts.limit ?? 500); k++) {
     let open = computeRatsnest(layout)
       .filter((r) => (!want || want.has(r.net.toLowerCase())) && !tried.has(key(r)))
       .sort((a, b) => lengthOf(a) - lengthOf(b));
-    if (!open.length && failed.length && routed.length && !retried) {
+    if (!open.length && failed.length && (routed.length || detours) && !retried) {
       retried = true;
       tried.clear();
       failed.length = 0;
@@ -80,13 +96,14 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     const width = widths.get(r.net);
     // An end on a metal below the routing layers (a block's metal-1 rail or pin) is reached with a via stack down to it.
     const below = (l?: LayerName) => (l && stack.indexOf(l) >= 0 && stack.indexOf(l) < stack.indexOf(start) ? l : start);
-    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}) });
+    const maxDetour = retried ? opts.maxDetour : 0;
+    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}), ...(maxDetour !== undefined ? { maxDetour } : {}) });
     if (!res.ok) {
       failed.push({ net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` });
       continue;
     }
     layout = applyRouteSegments(layout, res.segments);
-    routed.push({ net: r.net, lengthNm: res.lengthNm, vias: res.vias, ...(width ? { widthNm: width } : {}), ...(res.tapers?.length ? { tapers: res.tapers } : {}) });
+    routed.push({ net: r.net, lengthNm: res.lengthNm, vias: res.vias, ...(width ? { widthNm: width } : {}), ...(res.tapers?.length ? { tapers: res.tapers } : {}), ...(res.detourNm !== undefined ? { detourNm: res.detourNm } : {}) });
   }
   // Connections that a later route made unnecessary are not failures; one still open that no
   // route failed on (a wire that did not join the two parts) is one.
@@ -95,7 +112,11 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
   const out = failed.filter((f) => still.has(f.net));
   for (const r of open)
     if (!out.some((f) => f.net === r.net)) out.push({ net: r.net, from: r.from, to: r.to, why: `The router's wire did not join ${r.net}'s two parts. Route ${r.net} by hand, then run the router again.` });
-  return { layout, routed, failed: out };
+  const um = (nm: number) => `${+(nm / 1000).toFixed(2)} µm`;
+  const notes = routed
+    .filter((x) => x.detourNm !== undefined)
+    .map((x) => `Routing ${x.net}: it goes round a block, ${um(x.detourNm!)} longer than the distance between its ends (${um(x.lengthNm)} in all). Place its ends so they face each other to shorten it.`);
+  return { layout, routed, failed: out, notes };
 }
 
 /**
@@ -157,6 +178,8 @@ interface PlacedRows {
   layout: LayoutCell;
   notes: string[];
   failed: RouteOpenResult["failed"];
+  /** Nets with a connection that goes round a block. */
+  detoured: string[];
   /** The routed wiring's total length (nm). */
   length: number;
 }
@@ -180,7 +203,8 @@ function placeAndRoute(template: LayoutCell, rows: BlockPlacement[][], gap: numb
   // A hardened macro is reached from outside its keep-out: a stub or strap from each pin to a terminal on the routing metal.
   const hook = hookUpMacros(L, { layer: layers[0] });
   const r = routeOpenNets(hook.layout, { layers });
-  return { rows, layout: r.layout, notes: hook.notes, failed: r.failed, length: r.routed.reduce((a, x) => a + x.lengthNm, 0) };
+  const detoured = [...new Set(r.routed.filter((x) => x.detourNm !== undefined).map((x) => x.net))];
+  return { rows, layout: r.layout, notes: [...hook.notes, ...r.notes], failed: r.failed, detoured, length: r.routed.reduce((a, x) => a + x.lengthNm, 0) };
 }
 
 /** Orders of `n` rows to try, the given order first: every permutation up to four rows, else the given and the reversed. */
@@ -235,21 +259,23 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
   if (opts.maxWidth !== undefined && widest > opts.maxWidth) notes.push(`Rows: a block is wider than ${opts.maxWidth / 1000} µm on its own, so a row runs to ${widest / 1000} µm.`);
   const given = opts.layers?.length ? opts.layers : null;
   let best = placeAndRoute(template, rows, gap, g, given);
-  // Rows the composer chose itself (not given) that leave connections open: the other orders of
-  // the rows (top to bottom) are tried, and the one with the fewest open nets, then the shortest
-  // wiring, is kept, with a note.
-  if (!opts.rows?.length && best.failed.length && rows.length > 1) {
+  // Rows the composer chose itself (not given) that leave connections open, or route one round a
+  // block: the other orders of the rows (top to bottom) are tried, and the one with the fewest open
+  // nets, then the fewest detours, then the shortest wiring, is kept, with a note.
+  const unsettled = (x: PlacedRows) => x.failed.length > 0 || x.detoured.length > 0;
+  if (!opts.rows?.length && unsettled(best) && rows.length > 1) {
     const first = best;
     const openNets = (x: PlacedRows) => new Set(x.failed.map((f) => f.net)).size;
-    const better = (b: PlacedRows, a: PlacedRows) => (openNets(b) - openNets(a) || b.failed.length - a.failed.length || b.length - a.length) < 0;
+    const better = (b: PlacedRows, a: PlacedRows) => (openNets(b) - openNets(a) || b.failed.length - a.failed.length || b.detoured.length - a.detoured.length || b.length - a.length) < 0;
     for (const order of rowOrders(rows.length).slice(1)) {
       const t = placeAndRoute(template, order.map((i) => rows[i]), gap, g, given);
       if (better(t, best)) best = t;
-      if (!best.failed.length) break;
+      if (!unsettled(best)) break;
     }
     if (best !== first) {
       const names = (rs: BlockPlacement[][]) => rs.map((r) => r.map((b) => b.id).join(", ")).join(" / ");
-      notes.push(`Rows: in the order ${names(rows)} the router left ${[...new Set(first.failed.map((f) => f.net))].join(", ")} open, so the rows are ${names(best.rows)} (top first). Give blockRows to choose the order yourself.`);
+      const why = first.failed.length ? `left ${[...new Set(first.failed.map((f) => f.net))].join(", ")} open` : `took ${first.detoured.join(", ")} the long way round a block`;
+      notes.push(`Rows: in the order ${names(rows)} the router ${why}, so the rows are ${names(best.rows)} (top first). Give blockRows to choose the order yourself.`);
     }
   }
   let L = best.layout;
@@ -282,7 +308,8 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
     // and then to the other edge (a macro's many outputs crowd one side).
     const tryEdge = (e: "N" | "S") => {
       const ey = e === "N" ? box.y2 + 2000 : box.y1 - 2000;
-      const route = (dx: number) => assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0 + dx, y: ey }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
+      // A pin that cannot go straight out moves along the edge rather than round a block.
+      const route = (dx: number) => assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0 + dx, y: ey }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers, maxDetour: 0 });
       const straight = route(0);
       if (straight.ok) return { res: straight, x: x0, edgeY: ey, edge: e };
       for (const dx of [-2000, 2000, -4000, 4000, -8000, 8000, -12000, 12000, -16000, 16000]) {
