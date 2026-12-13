@@ -194,10 +194,17 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
     }
     return { wires: out, track: t1 };
   };
-  // Another net's wire within spacing; or, of the same net, two cuts near but apart (overlapping ones merge below).
-  const tooClose = (a: Wire, b: Wire, net: string) =>
-    b.layer === a.layer &&
-    (b.net !== net ? overlaps(a.box, b.box) || gap(a.box, b.box) < spacingBetween(rules, a.layer, a.box, b.box) : LAYER[a.layer].kind === "cut" && !overlaps(a.box, b.box) && gap(a.box, b.box) < (rules.minSpacing[a.layer] ?? 0));
+  // Another net's wire within spacing; or, of the same net, two cuts near but apart (overlapping ones
+  // merge below), or two metals near but apart that face each other only corner to corner: the notch
+  // fill below would be their whole bounding box, which may cover another net's wire.
+  const diagonal = (p: Box, q: Box) => Math.min(p.x2, q.x2) <= Math.max(p.x1, q.x1) && Math.min(p.y2, q.y2) <= Math.max(p.y1, q.y1);
+  const tooClose = (a: Wire, b: Wire, net: string) => {
+    if (b.layer !== a.layer) return false;
+    if (b.net !== net) return overlaps(a.box, b.box) || gap(a.box, b.box) < spacingBetween(rules, a.layer, a.box, b.box);
+    if (overlaps(a.box, b.box)) return false;
+    const d = gap(a.box, b.box), space = rules.minSpacing[a.layer] ?? 0;
+    return LAYER[a.layer].kind === "cut" ? d < space : d > 0 && d < space && diagonal(a.box, b.box);
+  };
   const clashes = (wires: Wire[], net: string) => {
     for (const [i, a] of wires.entries()) {
       const space = Math.max(rules.minSpacing[a.layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === a.layer).map((r) => r.value));
@@ -207,12 +214,16 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
     return false;
   };
   let index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
+  // A connection that clashes everywhere on a die far larger than it needs would try every pair of
+  // tracks: past this many trials it is refused as having none.
+  const MAX_TRIALS = 20000;
   for (const h of order) {
     const turns = h.band !== h.side;
     let found: { wires: Wire[]; track: number } | null = null;
+    let trials = 0;
     // The nearest free tracks: the fewest steps out from the core in all.
-    for (let sum = 0; !found && sum < capacity[h.side] + (turns ? capacity[h.band] : 0); sum++) {
-      for (let k1 = Math.max(0, sum - (turns ? capacity[h.band] - 1 : 0)); k1 <= Math.min(sum, capacity[h.side] - 1); k1++) {
+    for (let sum = 0; !found && trials < MAX_TRIALS && sum < capacity[h.side] + (turns ? capacity[h.band] : 0); sum++) {
+      for (let k1 = Math.max(0, sum - (turns ? capacity[h.band] - 1 : 0)); k1 <= Math.min(sum, capacity[h.side] - 1) && trials < MAX_TRIALS; k1++, trials++) {
         const k2 = sum - k1;
         if (!turns && k2) continue;
         const trial = wiresOf(h, k1, k2);

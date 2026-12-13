@@ -187,8 +187,10 @@ function towardNet(layout: LayoutCell, refId: string, net: string, a: { x: numbe
     if (!child) continue;
     for (const q of child.pins) if (o.nets?.[q.net] === net) anchors.push(refBoxOf(o, q));
   }
-  for (const t of layout.terminals ?? []) if (t.device !== refId && t.net === net) anchors.push({ x1: t.x, y1: t.y, x2: t.x, y2: t.y });
-  for (const q of layout.pins) if (q.net === net) anchors.push(q);
+  // Devices' terminals; not another macro's access points, nor the cell's own pins, which the hookups
+  // and the composer add after: the exit is the placements' alone, so a rehook draws it the same.
+  const macros = new Set((layout.refs ?? []).filter((o) => layout.library?.[o.cell]?.foundry?.macro).map((o) => o.id));
+  for (const t of layout.terminals ?? []) if (t.device !== refId && !macros.has(t.device) && t.net === net) anchors.push({ x1: t.x, y1: t.y, x2: t.x, y2: t.y });
   if (!anchors.length) return null;
   const gap = (pt: { x: number; y: number }) => Math.min(...anchors.map((k) => Math.max(0, k.x1 - pt.x, pt.x - k.x2) + Math.max(0, k.y1 - pt.y, pt.y - k.y2)));
   const da = gap(a), db = gap(b);

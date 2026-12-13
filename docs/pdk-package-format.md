@@ -814,7 +814,7 @@ clamped core supply and ground (`vccd`, `vssd`), I/O supply and ground (`vddio`,
 analog supply and ground (`vdda`, `vssa`), the corner, four bus fillers and the slice that joins
 `VCCHIB` to `VCCD` and `VSWITCH` to `VDDIO`. Not offered: the digital GPIO (`gpiov2`), whose
 many control pins a core would have to drive, and the second domain's pads (`vccd1`, `vdda1`),
-which share these cells. A chip of the inverter is 776 × 526 µm; Magic DRC (ring cells as
+which share these cells. A chip of the inverter is 776 × 515 µm; Magic DRC (ring cells as
 abstract views), KLayout DRC (`sky130A_mr.drc`, the cells in full), Netgen LVS (closed boxes)
 and Magic's antenna check pass on it. SKY130 has no KLayout LVS deck, so nothing here compares
 the inside of the pad cells with their netlist.
