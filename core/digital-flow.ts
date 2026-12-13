@@ -1202,7 +1202,7 @@ function macroItem(macros: MacroPrecheck[]): PrecheckItem {
 /** The foundry sign-off item: the decks' results when given, else a warning that only the built-in checks ran. */
 function signoffItem(runs: PrecheckOptions["signoff"]): PrecheckItem {
   const label = "Foundry DRC and LVS decks";
-  if (!runs?.length) return { id: "signoff", label, status: "warn", detail: "Only the built-in checks ran. Run the foundry's decks and give their results to the precheck: Layout → Verify in the app, `latchworks signoff` on the command line, or build_tapeout_bundle with signoff=true (or generate_and_verify_layout with signoff=true first) over MCP." };
+  if (!runs?.length) return { id: "signoff", label, status: "warn", detail: "Only the built-in checks ran. Run the foundry's decks and give their results to the precheck: Layout → Verify in the app, `latchworks export --format tapeout --signoff` on the command line, or build_tapeout_bundle with signoff=true (or generate_and_verify_layout with signoff=true first) over MCP." };
   const bad = runs.filter((r) => r.status !== "ran" || !r.clean);
   const kinds = new Set(runs.map((r) => (r.check.startsWith("lvs") ? "lvs" : r.check.startsWith("drc") ? "drc" : "other")));
   const lacking = (["drc", "lvs"] as const).filter((k) => !kinds.has(k));

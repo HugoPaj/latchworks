@@ -16,6 +16,7 @@ import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCe
 import { applyViewConfig, isEmptyViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
+import { layoutGeometryHash } from "../../../core/model/cell-views.ts";
 import type { Cell, CellView } from "../../../core/model/types.ts";
 import type { Circuit } from "../../../core/netlist.ts";
 import { backend, type PlotData } from "../bridge.ts";
@@ -114,7 +115,7 @@ export const pexTools = {
       const ports = cellPorts(d.cell).map((p) => p.name);
       const pex = await extractPex(circuit, layout, d.env.pdk, { ports: ports.length ? ports : undefined, name: pexName(d.cell), mode: get().mode });
       if (useApp.getState().cellId !== d.cell.id) return;
-      const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name };
+      const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name, layoutHash: layoutGeometryHash(layout) };
       actions.setCellViews([...(d.cell.views ?? []).filter((v) => v.id !== "extracted"), view]);
       useLayout.setState({ pex, drawer: "pex", drawerOpen: true });
       actions.toast(`Extracted ${pex.stats.resistors} R and ${pex.stats.capacitors} C (${pex.mode === "distributed" ? "distributed RC" : "lumped"}) into the "${view.name}" view.`);
@@ -211,7 +212,7 @@ export const pexTools = {
       actions.toast("Run the foundry extraction on this cell first (PEX drawer, Run Magic PEX).");
       return;
     }
-    const view: CellView = { id: SIGNOFF_PEX_VIEW, name: "Extracted (sign-off)", kind: "extracted", code: s.pex.spice, subckt: s.pex.name };
+    const view: CellView = { id: SIGNOFF_PEX_VIEW, name: "Extracted (sign-off)", kind: "extracted", code: s.pex.spice, subckt: s.pex.name, layoutHash: layoutGeometryHash(s.layout) };
     actions.setCellViews([...(d.cell.views ?? []).filter((v) => v.id !== SIGNOFF_PEX_VIEW), view]);
     actions.toast(`Stored Magic's extraction as the "${view.name}" view. Pick it per block in the view configuration, or on a block instance (Properties, View).`);
   },

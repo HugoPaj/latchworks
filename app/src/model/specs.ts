@@ -4,7 +4,7 @@
 // Everything here is pure, so the engine tests use the same code as the Specs panel.
 
 import { evalExpr } from "../../../core/expr.ts";
-import { acMeasures, bode, integrateNoise, stats, stbMeasures, valueAt, valueAtLog } from "../../../core/measure.ts";
+import { acMeasures, bode, integrateNoise, range, stats, stbMeasures, valueAt, valueAtLog } from "../../../core/measure.ts";
 import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { MonteCarloMode, Pdk } from "../../../core/pdk.ts";
 import { maxOscillationFrequency, peakVoltageToDbm, returnLossDb, transitionFrequency, twoPortMetrics, twoPortNoiseParams, vswr } from "../../../core/rf.ts";
@@ -706,8 +706,16 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     if (!m.reference) return none("Choose the signal the delay starts from.");
     const ref = column(set, traceVariable(m.reference));
     if (!ref) return none(`${sig(m.reference)} is not in the results: measure against a net the circuit has.`);
+    // Each edge is timed at the middle of its own signal's swing; a voltage that swings under a
+    // fifth as far as the voltage the delay starts from (an output bumped by the clock but not
+    // switching, as a comparator's when it decides the other way) has no edge to time. A level
+    // shifter's or a CML output's smaller swing is still an edge.
+    const ra = range(x, ref.re, lo, hi), rb = range(x, re, lo, hi);
+    const swingA = ra.max - ra.min, swingB = rb.max - rb.min;
+    const isCurrent = (t: string) => /^i\(/i.test(traceVariable(t));
+    if (!isCurrent(m.signal ?? "") && !isCurrent(m.reference) && swingA > 0 && swingB < swingA / 5) return none(`${sig(m.signal)} swings only ${formatValue(swingB, "V", 3)} while ${sig(m.reference)} swings ${formatValue(swingA, "V", 3)}, so it does not switch in this window. Check the waveform: the circuit may have switched another output instead.`);
     const d = delayBetween(x, ref.re, re, { fromEdge: m.refEdge ?? "either", toEdge: m.edge ?? "either", nth: m.nth ?? 1, from: lo, to: hi });
-    return d ? { value: d.time, marks: [d.start, d.end] } : none(`No ${sig(m.reference)}${arrow(m.refEdge)} edge followed by a ${sig(m.signal)}${arrow(m.edge)} edge was found.`);
+    return d ? { value: d.time, marks: [d.start, d.end] } : none(`No ${sig(m.reference)}${arrow(m.refEdge)} edge followed by ${/^[AEIOU]/i.test(sig(m.signal)) ? "an" : "a"} ${sig(m.signal)}${arrow(m.edge)} edge was found.`);
   }
   if (m.kind === "settle") {
     const s = settlingTime(x, re, (m.at ?? 1) / 100, lo, hi);

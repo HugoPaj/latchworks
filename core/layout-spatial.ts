@@ -578,15 +578,17 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
       const placed = withMappedPoints(rest, tb(s), tp);
       shapes.push({ ...placed, id: pre(s.id), ...(mapped !== null ? { net: mapped } : {}), ...(device !== undefined ? { device: pre(device) } : {}) });
     }
+    // A port the placement keeps as its own net (`X1/n1`, `blockUnit`) is private like any other.
+    const own = (n: string, t: string) => t === pre(n);
     for (const l of child.labels) {
       const t = net(l.text);
       const isPort = !!ref.nets && Object.prototype.hasOwnProperty.call(ref.nets, l.text);
-      if (t === null || (!keep && !isPort) || ownPins.has(t)) continue;
+      if (t === null || (!keep && (!isPort || own(l.text, t))) || ownPins.has(t)) continue;
       labels.push({ ...l, text: t, ...tp(l.x, l.y) });
     }
     for (const p of child.pins) {
       const t = net(p.net);
-      if (t === null || ownPins.has(t)) continue;
+      if (t === null || (!keep && own(p.net, t)) || ownPins.has(t)) continue;
       const c = tp((p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2);
       labels.push({ text: t, layer: p.layer, x: c.x, y: c.y });
     }

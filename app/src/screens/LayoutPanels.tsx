@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { Switch } from "../ui/Switch.tsx";
 import { LAYER, LAYERS, layerTitle, maskLayer, type LayerName, type LayoutCell } from "../../../core/layout.ts";
 import { formatParasitic } from "../../../core/pex.ts";
+import { formatValue, unitOf } from "../model/specs.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { currentLayout, layoutActions, useLayout } from "../model/layout-store.ts";
 import { derived, useApp } from "../store.ts";
@@ -142,6 +143,9 @@ export function PexPanel() {
   const shown = allNets ? nets : nets.slice(0, 8);
   const maxC = nets[0]?.c || 1;
   const hasParasitics = !!pex || !!imported;
+  // Each spec's unit, so the pre/post values read as the Specs panel shows them (78.5 ps, not 7.85e-11).
+  const measurements = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId)?.specs?.measurements);
+  const unitByName = useMemo(() => new Map((measurements ?? []).map((m) => [m.name, unitOf(m)])), [measurements]);
   return (
     <div className="si-pane" data-layout="pex">
       <div className="si-subtabs" role="tablist" aria-label="PEX sections">
@@ -234,7 +238,7 @@ export function PexPanel() {
                       <thead><tr><th>Measurement</th><th className="num">Pre</th><th className="num">Post</th><th className="num">%</th></tr></thead>
                       <tbody>
                         {cmp.rows.map((r) => (
-                          <tr key={r.name} className={r.worse ? "warn" : ""} title={`Δ ${r.delta.toPrecision(3)}`}><td>{r.name}</td><td className="num">{r.pre.toPrecision(4)}</td><td className="num">{r.post.toPrecision(4)}</td><td className="num">{Number.isFinite(r.pct) ? `${r.pct >= 0 ? "+" : ""}${r.pct.toFixed(1)}` : "—"}</td></tr>
+                          <tr key={r.name} className={r.worse ? "warn" : ""} title={`Δ ${formatValue(r.delta, unitByName.get(r.name) ?? "", 3)}`}><td>{r.name}</td><td className="num">{formatValue(r.pre, unitByName.get(r.name) ?? "")}</td><td className="num">{formatValue(r.post, unitByName.get(r.name) ?? "")}</td><td className="num">{Number.isFinite(r.pct) ? `${r.pct >= 0 ? "+" : ""}${r.pct.toFixed(1)}` : "—"}</td></tr>
                         ))}
                       </tbody>
                     </table>
@@ -249,7 +253,7 @@ export function PexPanel() {
       </div>
       {pexTab === "extract" && (
         <div className="si-foot">
-          <button className="ghost small" data-layout="simulate-parasitics" disabled={!hasParasitics || busy} title={hasParasitics ? "Run the specs on the netlist with these parasitics" : "Extract or import the parasitics first"} onClick={() => void layoutActions.runSpecsPostLayout()}>{busy ? "Running…" : "Run specs with parasitics"}</button>
+          <button className="ghost small" data-layout="simulate-parasitics" disabled={!hasParasitics || busy} title={hasParasitics ? "Run the specs on the netlist with these parasitics" : "Extract or import the parasitics first"} onClick={() => (pexTools.setPexTab("impact"), void layoutActions.runSpecsPostLayout())}>{busy ? "Running…" : "Run specs with parasitics"}</button>
           <span className="spacer" />
           {fromFile ? (
             <button className="primary small" data-layout="import-pex" onClick={() => void layoutActions.importPexSpice()}>Import…</button>

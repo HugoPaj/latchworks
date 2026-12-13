@@ -24,6 +24,7 @@ import {
   type LayoutCell,
 } from "../core/layout.ts";
 import { alignItems, distributeItems, itemBox, type LayoutItem } from "../core/layout-edit.ts";
+import { pinsOffTop } from "../core/layout-generate.ts";
 import { arrayRef, defaultRefPitch, editRef, placementBeside, flipRef, freeRefId, hierarchyDepth, moveRef, placeSubcell, refAt, refsInside, removeRef, rotateRef, updateSubcell } from "../core/layout-hierarchy.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import type { Circuit } from "../core/netlist.ts";
@@ -460,6 +461,23 @@ for (const pdk of PDKS) {
     const fromSaved = generateLayoutFromCell(circuit, { pdk }, { maxWidth: 2 * cw + 8000, blockLayouts: { [circuit.subcircuits![0].name]: saved } });
     assert.deepEqual([...new Set(fromSaved.refs!.map((r) => r.cell))], ["nand_saved"]);
     assert.ok(runLvs(circuit, fromSaved, { pdk }).clean);
+  });
+
+  test(`[${pdk.id}] a block's layout generated on its own (pins under its channel, a probed inner net, a modgen) composes DRC and LVS clean`, () => {
+    const circuit = fourBlocks(pdk);
+    const sub = circuit.subcircuits![0];
+    const inner = { ...circuit, name: sub.name, instances: sub.instances, subcircuits: [], ports: [...sub.ports, "n1"] } as Circuit;
+    // As the block's own cell lays it out: its pins on the south edge under its own channel, the
+    // inner net n1 brought out (its test bench probed it), the PMOS pair as a modgen.
+    const alone = generateLayoutFromCell(inner, { pdk }, { ports: inner.ports, layoutConstraints: [{ id: "MG1", kind: "matched-group", devices: ["M1", "M2"], pattern: "common-centroid-1d" }] });
+    assert.ok(pinsOffTop(alone), "its metal rises above its pins: the parent's channel must not run over it");
+    assert.ok(alone.devices.some((d) => d.modgen && d.fingers > 1));
+    const L = generateLayoutFromCell(circuit, { pdk }, { blockLayouts: { [sub.name]: { ...alone, name: "nand_alone" } } });
+    assert.deepEqual(runDrc(L), []);
+    const lvs = runLvs(circuit, L, { pdk });
+    assert.ok(lvs.clean, lvs.summary);
+    assert.ok(L.refs!.every((r) => r.nets!.n1 === `${r.id}/n1`), "the block's extra pin stays the instance's own net");
+    assert.deepEqual(flattenLayout(L, { internalLabels: false }).labels.filter((l) => l.text.includes("/")), [], "the foundry decks get no label on it");
   });
 
   test(`[${pdk.id}] route_open joins placed blocks: MCP patch_layout and cli route`, async () => {

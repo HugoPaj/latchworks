@@ -619,7 +619,10 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
           value={part.view ?? "schematic"}
           options={[
             { value: "schematic", label: defaultCellView(child) ? `Default (${defaultCellView(child)!.name})` : "Schematic (transistor-level)" },
-            ...views.map((v) => ({ value: v.id, label: `${v.name} (${v.kind === "extracted" ? "PEX" : v.kind === "behavioral" ? "Verilog" : "SPICE"})` })),
+            ...views.map((v) => {
+              const tag = v.kind === "extracted" ? "PEX" : v.kind === "behavioral" ? "Verilog" : "SPICE";
+              return { value: v.id, label: v.name.toLowerCase().includes(tag.toLowerCase()) ? v.name : `${v.name} (${tag})` };
+            }),
           ]}
           onChange={(view) => patch({ view: view === "schematic" ? undefined : view }, false)}
         />

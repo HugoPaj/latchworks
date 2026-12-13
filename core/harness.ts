@@ -181,15 +181,26 @@ export interface HarnessResult {
 
 const sideOf = (b: Box, die: Box): PadSide | null => (b.y1 <= die.y1 ? "S" : b.y2 >= die.y2 ? "N" : b.x1 <= die.x1 ? "W" : b.x2 >= die.x2 ? "E" : null);
 
-/** Harness pins for the core's ports, in order: analog pins for every port that is not a supply or ground. */
+/**
+ * Harness pins for the core's ports: a port named as a frame pin (case aside) goes to that pin, every
+ * other port that is not a supply or ground to the analog pins in turn (the other pins when the area
+ * has no analog pins).
+ */
 export function suggestHarnessConnections(core: LayoutCell, pdk: Pdk, id: string, supplies: string[] = []): { connections: Record<string, string>; power: Record<string, string> } {
   const info = harnessesOf(pdk).find((h) => h.id === id);
   if (!info) harnessOf(pdk, id);
   const supply = /^(vdd|vcc|vdda|vddd|avdd|dvdd|vpwr|vccd\d?|vdd\d|vdpwr|vapwr)$/i, ground = /^(vss|gnd|vssa|vssd|agnd|dgnd|vgnd|vssd\d?|0)$/i;
   const signals = core.ports.filter((p) => !supplies.includes(p) && !supply.test(p) && !ground.test(p));
-  const pins = info!.analogPins.length ? info!.analogPins : info!.otherPins;
   const connections: Record<string, string> = {};
-  signals.slice(0, pins.length).forEach((net, i) => (connections[pins[i]] = net));
+  // A port named as a frame pin (a clock on the shuttle's own clk) goes to that pin; the rest to the
+  // analog pins in turn, or to the other pins when the area has none.
+  const frame = [...info!.analogPins, ...info!.otherPins];
+  for (const net of signals) {
+    const same = frame.find((p) => p.toLowerCase() === net.toLowerCase());
+    if (same && !(same in connections)) connections[same] = net;
+  }
+  const pins = (info!.analogPins.length ? info!.analogPins : info!.otherPins).filter((p) => !(p in connections));
+  signals.filter((n) => !Object.values(connections).includes(n)).slice(0, pins.length).forEach((net, i) => (connections[pins[i]] = net));
   const power: Record<string, string> = {};
   const vdd = core.ports.find((p) => supply.test(p)), vss = core.ports.find((p) => ground.test(p));
   for (const p of info!.power) {

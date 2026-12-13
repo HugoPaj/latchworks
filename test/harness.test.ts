@@ -105,6 +105,10 @@ for (const pdk of withHarness) {
     assert.deepEqual(Object.values(s.connections).sort(), ["in", "out"]);
     assert.deepEqual(Object.keys(s.connections), info.analogPins.slice(0, 2));
     assert.deepEqual(Object.keys(s.power).sort(), ["VGND", "VPWR"]);
+    // A port named as a frame pin goes to that pin; the others still fill the analog pins in turn.
+    const clocked = suggestHarnessConnections({ ...core, ports: ["clk", ...core.ports] }, pdk, info.id);
+    assert.equal(clocked.connections.clk, "clk");
+    assert.deepEqual(Object.keys(clocked.connections).filter((p) => p !== "clk"), info.analogPins.slice(0, 2));
     const placed = placeInHarness(core, pdk, { harness: info.id, ...s });
     const L = placed.layout;
     assert.deepEqual(L.bbox, info.die, "the top cell is the area's own outline");

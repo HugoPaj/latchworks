@@ -430,6 +430,8 @@ export interface CellView {
   code: string;
   /** Optional explicit subcircuit name inside `code` (defaults to the first `.subckt`). */
   subckt?: string;
+  /** An extracted view: the fingerprint of the layout it was extracted from (`layoutGeometryHash`), so a block on it after the layout changed is flagged. */
+  layoutHash?: string;
 }
 
 /** Imported external SPICE `.subckt` library entry (stdcells, third-party models, custom IP). */

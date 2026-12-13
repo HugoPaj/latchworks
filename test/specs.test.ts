@@ -66,8 +66,8 @@ const a = line(grid, A);
 
 const tran: PlotData = {
   name: "Transient Analysis",
-  vars: ["time", "v(a)", "v(y)", "v(s)", "v(vdd)", "v(rail)", "i(vsupply_core)", "i(vload)"].map((name) => ({ name, type: "x" })),
-  data: [grid, a, line(grid, Y), line(grid, S), grid.map(() => 2), a.map((v) => 2 + v), a.map((v) => -1e-3 * v), a.map((v) => -1e-3 * v)].map((c) => Float64Array.from(c)),
+  vars: ["time", "v(a)", "v(y)", "v(s)", "v(vdd)", "v(rail)", "i(vsupply_core)", "i(vload)", "v(ys)"].map((name) => ({ name, type: "x" })),
+  data: [grid, a, line(grid, Y), line(grid, S), grid.map(() => 2), a.map((v) => 2 + v), a.map((v) => -1e-3 * v), a.map((v) => -1e-3 * v), line(grid, Y).map((v) => 0.36 * v)].map((c) => Float64Array.from(c)),
 };
 const op: PlotData = {
   name: "Operating Point",
@@ -140,6 +140,13 @@ test("crossings and delays honour the edge, the occurrence and the window", () =
   close(value(m("tran", "delay", { reference: "a", refEdge: "fall", signal: "y", edge: "rise" })).value, 0.5);
   // From A rising to the next rising edge of Y: a whole pulse later.
   close(value(m("tran", "delay", { reference: "a", refEdge: "rise", signal: "y", edge: "rise" })).value, 4.5);
+  // A signal that does not switch (a comparator output when the other one decided) has no edge to
+  // time, however small its bumps: refused, saying how far each swings.
+  const flat = value(m("tran", "delay", { reference: "a", refEdge: "rise", signal: "vdd", edge: "fall" }));
+  assert.equal(flat.value, null);
+  assert.match(flat.why!, /swings only 0 V while .* swings 1 V, so it does not switch in this window/);
+  // A smaller swing is still an edge (a level shifter's 1.2 V output timed from its 3.3 V input).
+  close(value(m("tran", "delay", { reference: "a", refEdge: "rise", signal: "ys", edge: "fall" })).value, 0.5);
 });
 
 test("settling time and overshoot of a step response", () => {

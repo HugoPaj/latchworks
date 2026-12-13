@@ -22,6 +22,7 @@ import {
   pinOfRole,
   type Box,
   type DeviceConstraint,
+  isOpaqueShape,
   type DrcRules,
   type LayerName,
   type LayoutCell,
@@ -159,11 +160,17 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
   return generateCell(joinProbeNets(circuit), env, opts, []);
 }
 
-/** A layout with pins below its top edge (a saved layout with pins on its W or E edge): the channel router reaches pins only from above. */
+/**
+ * A layout with pins below its top edge (a saved layout with pins on its W or E edge, or one
+ * generated on its own, whose pins stand under its routing channel): the channel router reaches
+ * pins only from above, and its channel would run over the layout's own metal.
+ */
 export function pinsOffTop(layout: LayoutCell): boolean {
   if (!layout.pins.length) return false;
   const top = Math.max(...layout.pins.map((q) => q.y2));
-  return layout.pins.some((q) => q.y2 !== top);
+  if (layout.pins.some((q) => q.y2 !== top)) return true;
+  const metalTop = Math.max(...flattenLayout(layout).shapes.filter((s) => s.layer !== "BOUNDARY" && !isOpaqueShape(s)).map((s) => s.y2));
+  return metalTop > top;
 }
 
 /**
@@ -568,8 +575,16 @@ export function bareUnit(u: Unit, lam: number): Unit {
   return { ...u, shapes, columns, devices: u.devices.map((d) => ({ ...d, bbox: { ...d.bbox, y2: Math.min(d.bbox.y2, top) } })) };
 }
 
-/** A placed sub-cell as a unit: the child's flattened shapes (for spacing), its pins as risers. */
-export function blockUnit(child: LayoutCell, id: string, nets: Record<string, string>): Unit {
+/**
+ * A placed sub-cell as a unit: the child's flattened shapes (for spacing), its pins as risers. A
+ * pin of the child's layout that the block does not bring out (a saved layout's pin on a net its
+ * own test bench probed) stays the instance's own net (`X1/n1`): left unnamed, it would take
+ * whatever name the parent's geometry gives it.
+ */
+export function blockUnit(child: LayoutCell, id: string, given: Record<string, string>): Unit {
+  // A macro's pins are hooked up from `nets` (`hookUpMacro`), so its unused ones get no entry.
+  const own = child.foundry?.macro ? [] : child.ports.filter((p) => !(p in given));
+  const nets = { ...Object.fromEntries(own.map((p) => [p, `${id}/${p}`])), ...given };
   const ref: LayoutRef = { id, cell: child.name, x: 0, y: 0, rot: 0, nets };
   const flat = flattenLayout({ ...child });
   const top = Math.max(...child.pins.map((p) => p.y2), 0);

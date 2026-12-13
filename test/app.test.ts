@@ -350,6 +350,13 @@ test("checks cover the new parts: bad values, sizes without a model, over-voltag
   const wired = drawing(env, "c", [{ proto: { kind: "device", device: "pnp_05v5_W3p40L3p40", name: "Q?" }, nets: { e: "e", b: "0", c: "0" } }]);
   const open = removeSelection(wired, wired.parts.filter((p) => p.kind === "label").map((p) => p.id), []);
   assert.ok(titles(open).includes("The emitter of Q1 is not connected"), titles(open).join("; "));
+  // A pin on a wire that leads nowhere is wired, to nothing else: the fix says how to probe it.
+  const q1 = open.parts.find((p) => p.kind === "device")!;
+  const e = partPins(q1, env).find((p) => p.name === "e")!;
+  const stub = { ...open, wires: [...open.wires, { id: "w_stub", x1: e.x, y1: e.y, x2: e.x + 40, y2: e.y }] };
+  const wiredNowhere = runChecks(stub, env).find((i) => i.id === `float-${q1.id}-e`)!;
+  assert.equal(wiredNowhere.title, "The emitter of Q1 is wired to nothing else");
+  assert.match(wiredNowhere.fix, /name the wire with a label \(press L\) to probe it/);
 
   // A 1.8 V varactor on the 3.3 V supply.
   const hot = drawing(env, "c", [{ proto: { kind: "device", device: "cap_var_lvt", name: "C?" }, nets: { p: "vdd:io", n: "0", b: "0" } }, { proto: { kind: "res", value: 1e3 }, nets: { p: "vdd:io", n: "0" } }]);

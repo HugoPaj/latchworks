@@ -59,7 +59,7 @@ node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klay
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
@@ -366,10 +366,13 @@ Layout hierarchy: a `LayoutCell` may place other cells (`refs`, each with rotati
 and a map from the child's nets to the parent's; the placed layouts are kept in `library`).
 The generator makes a placed sub-cell of every block whose subcircuit the circuit defines; a cell
 made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name, or when a block's
-given layout has pins off its top edge, which the channel router cannot reach), routed by
+given layout has pins off its top edge or metal above its pins (`pinsOffTop`: a layout generated
+on its own, its channel over its pins), which the channel router cannot reach), routed by
 `routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
-`useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`).
+`useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). A saved layout's pin the block
+does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
+`blockUnit`), and the built-in LVS takes a modgen inside a placed cell as drawn in more fingers.
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
 ratsnest work on that; the schematic side is `flattenBlocks`. GDSII and OASIS keep one
 structure per cell, but the foundry decks are given a flattened GDS. Placing, moving,
@@ -581,9 +584,26 @@ layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout
 parent's nets, so a block is loaded after layout as before), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
 `comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
-(`effectiveNetResistance`): a transistor is reached at its middle (its gate poly counts), any
-other device on its lowest metal inside each copy it was merged from (`deviceAnchors`,
-`ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device. Each extracted transistor gets its drawn layout-dependent values
+(`effectiveNetResistance`): a transistor's gate is reached on the nearest poly of the net, so a gate
+bar shared by fingers counts for each gate net alike (a latch's output, also a drain nearby, is not
+cut short on that drain's metal), its other terminals at its middle, any
+other device on its lowest metal inside each copy it was merged from (`deviceAnchors` with the
+terminal's role, `ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device.
+`comparePrePost` leaves a measurement with neither limits nor a direction unjudged (`unjudged`) but
+names one that moved by more than half its value in the summary. An extracted view records the
+layout it was taken from (`CellView.layoutHash`, `layoutGeometryHash` in `core/model/cell-views.ts`:
+shapes, devices and placements with their nets, not pins; the app's built-in and Magic
+extractions record it, a view added as text does not), and the checks flag a block on one whose layout has
+changed since (`stale-view-<part>`): the view the run uses (the part's own or the view
+configuration's), at any depth. A block on an extracted or SPICE view is wired to the
+subcircuit's ports by name (`buildInstances` in `core/model/circuit.ts`; the view's names as the
+netlister writes them, `d[0]` as `d_0`), also when the view has more ports than the cell's pins: a
+supply port goes to its rail (a standard cell's `VPWR` to the default supply's; the global one
+unless the parent has a power pin of that name), ground and the substrate (`VSUBS`, `VGND`, `VNB`)
+to `0`, any other (a net the cell's own test bench probed) to a
+node of that instance alone; a supply the view uses inside as a global gets its source; a view
+with as many ports as the cell, none named after its pins, is wired in order, and any other
+(some pins named, others not; two ports one net name, `y` and `y_`) is refused. Each extracted transistor gets its drawn layout-dependent values
 (`core/pex-lde.ts`): SA/SB/SD, the well proximity, and AD/AS/PD/PS from the drawn diffusion (a
 region shared with another transistor counts half to each), written only where the device's
 template passes them; a device whose fingers stand in several alike diffusion islands (a modgen's)

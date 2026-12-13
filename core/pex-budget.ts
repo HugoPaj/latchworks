@@ -347,8 +347,8 @@ export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTec
     else anchorsByNet.set(net, [pt]);
   };
   for (const d of ex.devices)
-    for (const pt of deviceAnchors(d))
-      for (const net of Object.values(d.terms)) if (net && net !== "?") addAnchor(net, pt);
+    for (const [role, net] of Object.entries(d.terms))
+      if (net && net !== "?") for (const pt of deviceAnchors(d, role)) addAnchor(net, pt);
   for (const p of flat.pins) addAnchor(p.net, { x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2, layer: p.layer });
   for (const l of flat.labels) addAnchor(l.text, { x: l.x, y: l.y, layer: l.layer });
   const res = computeScope(pieces, cuts, active, flat, tech, st, null, anchorsByNet);

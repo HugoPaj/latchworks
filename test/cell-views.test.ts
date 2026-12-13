@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadPdk } from "../core/pdk-node.ts";
 import { toCircuit } from "../core/model/circuit.ts";
-import { defaultCellView, dirFromName, fallbackPorts, freeViewId, layoutPorts, portSourceOf, resolveBlockView, rewriteSubcktPorts, spicePorts, starterSpice, starterVerilog, verilogPorts, viewPortSync } from "../core/model/cell-views.ts";
+import { runChecks } from "../core/model/checks.ts";
+import { defaultCellView, dirFromName, layoutGeometryHash, fallbackPorts, freeViewId, layoutPorts, portSourceOf, resolveBlockView, rewriteSubcktPorts, spicePorts, starterSpice, starterVerilog, verilogPorts, viewPortSync } from "../core/model/cell-views.ts";
 import { arrangeSymbol, arrangementSide, blockLayout, cellPorts, describePortSync, movePinToSide, pinSideOf, pruneStalePins, stalePinOverrides, symbolPortSync } from "../core/model/symbols.ts";
 import { applyViewConfig, availableChoices, availableViewOptions, blockViewRows, choiceOfView, configuredForRun, describeViewConfig, effectiveBlockView, sanitizeViewConfig, SIGNOFF_PEX_VIEW_ID, viewFor } from "../core/model/view-config.ts";
 import { defaultSim, type Cell, type CellView, type LayoutCell, type Project } from "../core/model/types.ts";
@@ -96,6 +97,78 @@ test("a behavioural-only or SPICE-only cell placed as a block netlists its view,
   const blocks = circuit.instances.filter((i) => "block" in i) as { id: string; block: string }[];
   assert.deepEqual(blocks.map((b) => b.block).sort(), ["amp", "cell_buf1_behavioral"]);
   assert.ok(!(circuit.subcircuits ?? []).some((s) => s.name === "cell_buf1" || s.name === "cell_amp"), "no empty schematic subcircuit");
+});
+
+test("an extracted view's ports are matched by name: its supplies go to their rails (with a source), its own probed nets stay inside, a view of other ports is refused", () => {
+  const nand = nand2Cell(pdk);
+  const benchWith = (code: string) => {
+    const cell = { ...nand, views: [{ id: "extracted", name: "Extracted (PEX)", kind: "extracted" as const, code }] };
+    const bench = nand2BenchCell(cell);
+    const block = bench.parts.find((p) => p.kind === "block")!;
+    block.view = "extracted";
+    return { bench, block, proj: project([cell, bench]) };
+  };
+  // Ports in another order than the cell's, plus its supply and a net its own test bench probed.
+  const a = benchWith(".subckt nand2_pex y vdd a mid b\nR1 a mid 1k\nR2 mid y 1k\nR3 b y 1k\nC1 vdd 0 1f\n.ends nand2_pex\n");
+  const ca = toCircuit(a.bench, { pdk, project: a.proj }).circuit;
+  const inst = ca.instances.find((i) => "block" in i) as { id: string; nets: string[] };
+  const id = a.block.name.toLowerCase();
+  assert.deepEqual(inst.nets, ["y", "vdd", "a", `${id}_mid`, "b"], "each port on its own net, the probed net on a node of the instance alone");
+  assert.ok(ca.globals?.includes("vdd") && ca.instances.some((i) => "source" in i && i.id.startsWith("supply_")), "the supply port gets its rail's source");
+
+  // The supply as the global net inside, not a port (as an extraction of VDD symbols writes it).
+  const b = benchWith(".subckt nand2_pex a b y\nM1 y a vdd vdd pmos\nR1 b y 1k\n.ends nand2_pex\n");
+  const cb = toCircuit(b.bench, { pdk, project: b.proj }).circuit;
+  assert.deepEqual((cb.instances.find((i) => "block" in i) as { nets: string[] }).nets, ["a", "b", "y"]);
+  assert.ok(cb.globals?.includes("vdd") && cb.instances.some((i) => "source" in i && i.id.startsWith("supply_")), "a supply used inside gets its source too");
+
+  // Ports that name none of the cell's pins, and not as many: refused, saying what to do.
+  const c = benchWith(".subckt other p q\nR1 p q 1k\n.ends other\n");
+  assert.throws(() => toCircuit(c.bench, { pdk, project: c.proj }), /has 2 ports \(p q\) and no port named a, b, y\. Name its ports after the cell's pins/);
+  // As many ports, some named after pins and one not: refused, never wired by position.
+  const d = benchWith(".subckt nand2_pex y a n1\nR1 a y 1k\n.ends nand2_pex\n");
+  assert.throws(() => toCircuit(d.bench, { pdk, project: d.proj }), /no port named b\./);
+  // As many ports, none named after a pin: wired in pin order.
+  const e = benchWith(".subckt nand2_pex p q r\nR1 p r 1k\n.ends nand2_pex\n");
+  assert.deepEqual((toCircuit(e.bench, { pdk, project: e.proj }).circuit.instances.find((i) => "block" in i) as { nets: string[] }).nets, ["a", "b", "y"]);
+  // Magic's substrate port goes to ground, not to a floating node.
+  const f = benchWith(".subckt nand2_pex A B Y VSUBS\nR1 a y 1k\n.ends nand2_pex\n");
+  assert.deepEqual((toCircuit(f.bench, { pdk, project: f.proj }).circuit.instances.find((i) => "block" in i) as { nets: string[] }).nets, ["a", "b", "y", "0"]);
+  // A standard cell's supply names go to the default supply's rail and to ground.
+  const g = benchWith(".subckt nand2_pex a b y VPWR VGND\nR1 a y 1k\n.ends nand2_pex\n");
+  const cg = toCircuit(g.bench, { pdk, project: g.proj }).circuit;
+  const rail = pdk.supplies[pdk.defaultSupply] ? (cg.globals ?? [])[0] : undefined;
+  assert.ok(rail, "the supply is a global with its source");
+  assert.deepEqual((cg.instances.find((i) => "block" in i) as { nets: string[] }).nets, ["a", "b", "y", rail, "0"]);
+  // Two ports that are one net name in the netlist are refused, not shorted.
+  const h = benchWith(".subckt nand2_pex a b y y_\nR1 a y 1k\n.ends nand2_pex\n");
+  assert.throws(() => toCircuit(h.bench, { pdk, project: h.proj }), /ports y and y_ are one net name.*Rename one/);
+});
+
+test("a block on an extracted view of an older layout is flagged; the same layout, or a view of unknown origin, is not", () => {
+  const lay = (x: number): LayoutCell => ({ ...layoutWith([pin("a")]), shapes: [{ id: "s1", layer: "MET1", x1: x, y1: 0, x2: x + 100, y2: 100 }] }) as LayoutCell;
+  const drawn = lay(0);
+  const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: ".subckt nand2_pex a b y\nR1 a y 1k\n.ends nand2_pex\n", layoutHash: layoutGeometryHash(drawn) };
+  const stale = (layout: LayoutCell, v: CellView = view) => {
+    const nand = { ...nand2Cell(pdk), layout, views: [v] };
+    const bench = nand2BenchCell(nand);
+    bench.parts.find((p) => p.kind === "block")!.view = "extracted";
+    return runChecks(bench, { pdk, project: project([nand, bench]) }).filter((i) => i.id.startsWith("stale-view-"));
+  };
+  assert.equal(stale(lay(0)).length, 0, "an equal layout (another object) is the same layout");
+  assert.equal(stale({ ...lay(0), pins: [pin("a"), pin("vdd")] }).length, 0, "pins added on load do not make it stale");
+  const moved = stale(lay(500));
+  assert.equal(moved.length, 1);
+  assert.match(moved[0].title, /simulates an extraction of an older nand2 layout/);
+  assert.match(moved[0].fix, /Extract nand2's layout again \(Extract PEX\), or set .* to its schematic view/);
+  assert.equal(stale(lay(500), { ...view, layoutHash: undefined }).length, 0, "a view imported from elsewhere is not judged");
+  // Chosen by the bench's view configuration rather than on the part: flagged the same way.
+  {
+    const nand = { ...nand2Cell(pdk), layout: lay(500), views: [view] };
+    const bench = { ...nand2BenchCell(nand), viewConfig: { [`cell:${nand.id}`]: "extracted" } };
+    const found = runChecks(bench, { pdk, project: project([nand, bench]) }).filter((i) => i.id.startsWith("stale-view-"));
+    assert.equal(found.length, 1, "the view configuration's choice is checked");
+  }
 });
 
 // ---------- the view configuration ----------

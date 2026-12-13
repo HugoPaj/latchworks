@@ -15,7 +15,7 @@
 // Select PDKs with LATCHWORKS_PDKS=sky130,gf180mcu (default: all packages).
 
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -38,6 +38,7 @@ import { refBoxOf } from "../core/layout-spatial.ts";
 import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { deviceSignoff } from "../core/device-offer.ts";
 import { circuitOf, twoTerminal } from "./layout-fixtures.ts";
+import { runCli, writeProjectDir } from "../tools/cli.ts";
 
 /**
  * Pad-ring results that are not clean for a reason outside Latchworks, by "<pdk>/<check>" (none
@@ -832,4 +833,30 @@ for (const id of ids) {
       assert.equal(differs.clean, false, "the deck sees the pins named the other way round");
     });
   }
+}
+
+// The command line's tapeout export runs the package's DRC and LVS decks with --signoff and hands
+// their results to the precheck, whose foundry sign-off item passes then instead of warning.
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const absent = [...new Set(signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs").flatMap((c) => c.tools))].filter((t) => !toolPath(t));
+  test(`[${id}] cli export --format tapeout --signoff: the decks' results reach the precheck`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-tapeout-signoff-"));
+    try {
+      const cell = inverterCell(pdk);
+      writeProjectDir(dir, { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] });
+      const item = async (extra: string[]) => {
+        const out = join(dir, `out${extra.length}`);
+        const r = await runCli(["export", dir, "--cell", cell.name, "--format", "tapeout", "--unpack", "--out", out, "--json", ...extra]);
+        assert.equal(r.code, 0, r.stderr);
+        const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+        return manifest.precheck.items.find((i: { id: string }) => i.id === "signoff");
+      };
+      assert.equal((await item([])).status, "warn", "without --signoff only the built-in checks ran");
+      const ran = await item(["--signoff"]);
+      assert.equal(ran.status, "pass", ran.detail);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }

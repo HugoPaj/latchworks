@@ -10,8 +10,8 @@ import { fastHenryDc, fastHenryDeckDc, withDcPoint } from "../core/em-job.ts";
 import type { FastHenryImpedance } from "../core/em-extract.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { opPlan } from "../core/oppoint.ts";
-import { loadPdk } from "../core/pdk-node.ts";
-import { comparePrePost, deviceAnchors, effectiveNetResistance, specDirections } from "../core/pex.ts";
+import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
+import { comparePrePost, deviceAnchors, effectiveNetResistance, extractParasiticSubckt, specDirections } from "../core/pex.ts";
 import { computeFastNetParasitics } from "../core/pex-budget.ts";
 import { extractLayout, generateLayoutFromCell } from "../core/layout.ts";
 import { transientPhaseNoise } from "../core/rf-phase-noise.ts";
@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { createMcpServer, handleJsonRpc, type McpServer } from "../tools/mcp-server.ts";
 import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { templateProject } from "../core/model/templates.ts";
 import type { Project } from "../core/model/types.ts";
 
 const ihp = loadPdk("ihp-sg13g2");
@@ -290,6 +291,8 @@ test("net resistance: a device's copies are reached each at its own place, and a
   const a = { x1: 0, y1: 0, x2: 1000, y2: 1000 }, b = { x1: 9000, y1: 0, x2: 10000, y2: 1000 };
   assert.deepEqual(deviceAnchors({ kind: "npn", bbox: { x1: 0, y1: 0, x2: 10000, y2: 1000 }, parts: [a, b] }).map((p) => [p.x, p.y, p.metal]), [[500, 500, true], [9500, 500, true]]);
   assert.deepEqual(deviceAnchors({ kind: "nmos", bbox: a }), [{ x: 500, y: 500 }]);
+  assert.deepEqual(deviceAnchors({ kind: "nmos", bbox: a }, "gate"), [{ x: 500, y: 500, layer: "POLY" }], "a gate is reached on its poly");
+  assert.deepEqual(deviceAnchors({ kind: "pmos", bbox: a }, "drain"), [{ x: 500, y: 500 }]);
 
   // The HBT LNA stage: Q1 at m = 2 is two cells, one extracted device with both outlines.
   const ops: PatchOp[] = [
@@ -308,4 +311,20 @@ test("net resistance: a device's copies are reached each at its own place, and a
   // Emitter: the routing and the single vias (9 Ω each) from each copy's pin, not R1's 35 Ω head.
   const re = computeFastNetParasitics(layout, tech, { stateless: true }).nets.e.r;
   assert.ok(re > 20 && re < 60, String(re));
+});
+
+test("a latch's cross-coupled nets each reach their own gate bars: the net that is also a drain nearby is not cut short", () => {
+  // The StrongARM's outp drives M3's and M5's gates and is M4's and M6's drain; in modgens with
+  // dummies its gate bar runs far from those drains. Anchored on the nearest metal, outp landed on
+  // the drain's strap and left its bar out (32 Ω against outn's 2.6 kΩ on SKY130).
+  const groups = [["M1", "M2"], ["M3", "M4"], ["M5", "M6"]].map((devices, k) => ({ id: `MG${k + 1}`, kind: "matched-group" as const, devices, pattern: "common-centroid-1d" as const, dummies: true }));
+  for (const id of listPdkIds()) {
+    const pdk = loadPdk(id);
+    const project = templateProject("strongarm", pdk);
+    const cell = project.cells[0];
+    const { circuit } = toCircuit(cell, { pdk, project });
+    const layout = generateLayoutFromCell(circuit, { pdk }, { name: cell.name, layoutConstraints: groups });
+    const r = Object.fromEntries(extractParasiticSubckt(circuit, layout, { pdk }).nets.map((n) => [n.net, n.r]));
+    assert.ok(r.outp > 0.4 * r.outn && r.outn > 0.4 * r.outp, `${id}: outp ${r.outp} Ω, outn ${r.outn} Ω`);
+  }
 });

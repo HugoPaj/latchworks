@@ -222,7 +222,18 @@ function ensureBlockSubckt(
       ctx.rawAdded.add(key);
       ctx.rawSubckts.push(view.code.trim());
     }
-    return { subcktName: chosen.name, spicePortOrder: chosen.ports.map((p) => p.toLowerCase()) };
+    // Ports named as the netlister names the cell's pins (`d[0]` and an extraction's `d_0_` as `d_0`).
+    const spicePortOrder = chosen.ports.map((p) => spiceNetName(p));
+    const clash = chosen.ports.find((p, i) => spicePortOrder.indexOf(spicePortOrder[i]) !== i);
+    if (clash) throw new Error(`View "${view.name}" on "${child.name}": ports ${chosen.ports.filter((q) => spiceNetName(q) === spiceNetName(clash)).join(" and ")} are one net name in the netlist. Rename one of them in the view's .subckt line.`);
+    // A supply the netlist uses as a node of its own and not as a port is the global rail (an
+    // extraction keeps the schematic's VDD symbols as the global net), so it needs its source.
+    const nodes = new Set(view.code.split("\n").filter((l) => !/^\s*[.*]/.test(l)).flatMap((l) => l.toLowerCase().split(/\s+/)));
+    for (const supply of Object.keys(env.pdk.supplies)) {
+      const net = supplyNetName(supply, env.pdk).toLowerCase();
+      if (!spicePortOrder.includes(net) && nodes.has(net)) ctx.supplies.add(supply);
+    }
+    return { subcktName: chosen.name, spicePortOrder };
   }
 
   // Schematic view: resolve parameters (project -> child defaults -> evaluated parent overrides)
@@ -491,9 +502,36 @@ function buildInstances(
       }
       // For alternate views (behavioral / extracted), match port order by name when possible, else positional.
       const defaultOrder = ports.flatMap((p) => p.spicePorts);
-      const portOrder = spicePortOrder.every((sp) => bySpicePort.has(sp)) ? spicePortOrder : defaultOrder;
+      const named = spicePortOrder.every((sp) => bySpicePort.has(sp));
+      // A view with every pin of the cell and more ports (an extraction brings out its supplies and
+      // the internal nets its own test bench probed) is matched by name too: a supply port goes to
+      // the supply's net, ground to ground, and an internal net to a node of this instance alone.
+      const superset = !named && defaultOrder.every((sp) => spicePortOrder.includes(sp));
+      // In pin order only when no port is named after a pin: a view that names some pins and not
+      // others would be wired wrongly by position.
+      const positional = !named && !superset && spicePortOrder.length === defaultOrder.length && !spicePortOrder.some((sp) => bySpicePort.has(sp));
+      if (!named && !superset && !positional) {
+        const missing = defaultOrder.filter((sp) => !spicePortOrder.includes(sp));
+        throw new Error(`${part.name}: the ${part.view ?? "default"} view of "${child.name}" has ${spicePortOrder.length} ports (${spicePortOrder.join(" ")}) and no port named ${missing.join(", ")}. Name its ports after the cell's pins, or pick another view for ${part.name}.`);
+      }
+      // A power pin of this cell named as a supply is this cell's own rail, not the global one.
+      const ownPower = new Set(cell.parts.filter((p) => p.kind === "pin" && p.dir === "power" && p.name).map((p) => spiceNetName(p.name)));
+      const extraNet = (sp: string, k: number): string => {
+        // Ground and the substrate (Magic's VSUBS, a standard cell's VNB) go to ground; a supply
+        // port by another name (a standard cell's VPWR) to the default supply.
+        if (/^(0|gnd|vss|vgnd|vnb|vsubs|sub|substrate|agnd|dgnd|vssa|vssd)$/.test(sp)) return "0";
+        const supply = Object.keys(env.pdk.supplies).find((key) => supplyNetName(key, env.pdk).toLowerCase() === sp) ?? (/^(vdd|vcc|vpwr|vpb|avdd|dvdd|vdda|vddd|vccd)$/.test(sp) ? env.pdk.defaultSupply : undefined);
+        if (supply) {
+          const rail = supplyNetName(supply, env.pdk).toLowerCase();
+          if (!ownPower.has(rail)) ctx.supplies.add(supply);
+          return rail;
+        }
+        return spiceNetName(`${instId(k)}_${sp}`);
+      };
       for (let k = 0; k < iter.count; k++) {
-        const nets = portOrder.map((sp, idx) => bySpicePort.get(sp)?.[k] ?? bySpicePort.get(defaultOrder[idx])?.[k] ?? "0");
+        const nets = named || superset
+          ? spicePortOrder.map((sp) => bySpicePort.get(sp)?.[k] ?? extraNet(sp, k))
+          : spicePortOrder.map((_, idx) => bySpicePort.get(defaultOrder[idx])?.[k] ?? "0");
         const inst: BlockInstance = { id: instId(k), block: subcktName, nets };
         out.push(inst);
       }

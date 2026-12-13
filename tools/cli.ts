@@ -6,7 +6,7 @@
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
@@ -283,7 +283,7 @@ interface Args {
 }
 
 const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name"]);
-const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend"]);
+const BOOL_FLAGS = new Set(["include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -322,7 +322,7 @@ const USAGE = `Latchworks CLI
           a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
           --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
@@ -830,6 +830,9 @@ function cmdExport(a: Args, io: Io): number {
     throw new UsageError("--format must be spice, xschem, cace, gds, oasis, lef, lib or tapeout.");
   }
   if (typeof out !== "string") throw new UsageError("--out <dir> is required.");
+  if (a.flags.signoff && format !== "tapeout") throw new UsageError("--signoff runs the foundry decks for the tapeout bundle: use it with --format tapeout.");
+  const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
+  if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
   const outRoot = resolve(out);
   mkdirSync(outRoot, { recursive: true });
   const cells = format === "tapeout" && typeof a.flags.cell !== "string" ? [tapeoutTopCell(project)] : pickCells(project, a.flags.cell);
@@ -869,6 +872,18 @@ function cmdExport(a: Args, io: Io): number {
       const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
       const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
       const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
+      // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
+      const signoff = a.flags.signoff
+        ? signoffChecks(pdk)
+            .filter((c) => c.kind === "drc" || c.kind === "lvs")
+            .map((c) => {
+              const job = buildSignoffJob(c.check, { pdk, layout, circuit });
+              const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: minutes * 60_000 }));
+              // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
+              if (r.status !== "ran") throw new UsageError(`${c.title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+              return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
+            })
+        : undefined;
       const bundle = buildTapeoutBundle({
         shuttle,
         pdk,
@@ -883,6 +898,7 @@ function cmdExport(a: Args, io: Io): number {
         ...(str("author") ? { author: str("author") } : {}),
         ...(str("description") ? { description: str("description") } : {}),
         ...(uses ? { pinUses: uses } : {}),
+        ...(signoff?.length ? { signoff } : {}),
       });
       if (a.flags.unpack) {
         // The files themselves (a shuttle's project repository takes them as they are).

@@ -176,7 +176,10 @@ Make risky changes in an experiment (below), not on the live design.
   for a standard PMOS), keeping its nets and the sizes the new one takes.
 - `set_view` adds a view to the patched cell (a SPICE, extracted or Verilog text, or with
   `macro` a hardened macro's XSPICE model); a cell with no schematic netlists its view.
-  `remove_view` drops one. A pin's direction is `set_params` with `dir`.
+  `remove_view` drops one. A pin's direction is `set_params` with `dir`. A block on an extracted
+  view is wired by port name. An extraction the app made records its layout, and after a layout
+  edit the checks flag a block on it (`stale-view-`) until the cell is extracted again; a view
+  added as text is not checked, so add it again after the layout changes.
 - Measures read SI suffixes too: `at(v(out), 5n)`, and take a wave expression inside the
   call: `at(v(outp)-v(outn), 50n)`, `vmax(v(outp)-v(outn))`. An `op` spec takes one too
   (`"=(v(outp)+v(outn))/2"` for a common mode).

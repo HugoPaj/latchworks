@@ -415,6 +415,18 @@ test("pre- vs post-layout comparison: exact deltas and % degradation", () => {
   assert.equal(c.worst, "tpd");
   assert.ok(Math.abs(c.worstPct - 25) < 1e-9);
   assert.match(c.summary, /2 of 3 measurements degrade/);
+
+  // With the specs' directions and limits given, a read-out with neither is not judged, but one
+  // that moves by more than half its value (a comparator output that no longer goes low) is named.
+  const j = comparePrePost({ delay: 80e-12, outn_low: -0.034, vcm: 0.9 }, { delay: 84e-12, outn_low: 1.29, vcm: 0.91 }, { higherIsBetter: { delay: false }, limits: { delay: { max: 150e-12 } } });
+  const low = j.rows.find((r) => r.name === "outn_low")!;
+  assert.equal(low.unjudged, true);
+  assert.equal(low.worse, false);
+  assert.equal(j.worst, "delay");
+  assert.match(j.summary, /outn_low, which has no limits, moved \+3894 %: check it, and give it limits to judge it\./);
+  assert.ok(!/vcm/.test(j.summary), "a small move is not named");
+  const fromZero = comparePrePost({ x: 0 }, { x: 1 }, { higherIsBetter: {}, limits: {} });
+  assert.match(fromZero.summary, /No measurement degrades after layout \(1 compared\)\. x, which has no limits, moved from zero/);
 });
 
 // ---------- digital flow and tapeout precheck ----------

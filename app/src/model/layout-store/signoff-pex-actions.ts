@@ -12,6 +12,7 @@ import { backend } from "../../bridge.ts";
 import { padNetlistFiles } from "../../../../core/pad-ring.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
 import { cellPorts } from "../../../../core/model/symbols.ts";
+import { layoutGeometryHash } from "../../../../core/model/cell-views.ts";
 import type { CellView } from "../../../../core/model/types.ts";
 import { get, set } from "./state.ts";
 import { currentLayout, loadFoundryCells } from "./project-sync.ts";
@@ -162,7 +163,7 @@ export const signoffPexActions = {
       const ports = cellPorts(cell).map((p) => p.name);
       const pex = await extractPex(circuit, layout, env.pdk, { ports: ports.length ? ports : undefined, name: pexName(cell) });
       if (useApp.getState().cellId !== cell.id) return;
-      const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name };
+      const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name, layoutHash: layoutGeometryHash(layout) };
       const views = [...(cell.views ?? []).filter((v) => v.id !== "extracted"), view];
       actions.setCellViews(views);
       set({ pex, drawer: "pex", drawerOpen: true });

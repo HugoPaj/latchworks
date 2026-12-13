@@ -116,7 +116,7 @@ test("a match inserts into a schematic as parts and wires that pass the checks",
     assert.equal(new Set(names).size, names.length, "fresh names");
     for (const p of added) if (p.kind === "ind" || p.kind === "cap" || p.kind === "tline") assert.ok(!/\?/.test(p.name), `${p.name} is numbered`);
     // The network's two ends stay open until they are wired to the source and the load.
-    const errors = runChecks(r.cell, envOf({ ...project, cells: [r.cell] }, pdk)).filter((i) => i.severity === "error" && !/ is not connected$/.test(i.title));
+    const errors = runChecks(r.cell, envOf({ ...project, cells: [r.cell] }, pdk)).filter((i) => i.severity === "error" && !/ (is not connected|is wired to nothing else)$/.test(i.title));
     assert.deepEqual(errors.map((e) => e.title), [], sol.name);
   }
 });

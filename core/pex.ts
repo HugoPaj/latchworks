@@ -133,12 +133,15 @@ export interface PexResult {
 /**
  * Where a device's terminals meet the wiring: the middle of each of its copies (`parts`), else
  * the middle of its outline (a device merged from copies drawn apart has nothing at its middle).
- * A transistor's gate is its poly, so its anchors land on the nearest wire of any layer; any other
- * device is reached on metal (a resistor's head, a fixed cell's pin), the lowest inside it.
+ * A transistor's gate (`role` "gate") is its poly, reached on the nearest poly of the net, so a gate bar
+ * shared by fingers counts for every gate net alike (on the nearest wire of any layer, a gate net
+ * that is also a drain nearby would land on that drain's metal and leave its bar out); its other
+ * terminals land on the nearest wire of any layer. Any other device is reached on metal (a
+ * resistor's head, a fixed cell's pin), the lowest inside it.
  */
-export function deviceAnchors(d: Pick<ExtractedDevice, "kind" | "bbox" | "parts">): { x: number; y: number; metal?: true; box?: Box }[] {
+export function deviceAnchors(d: Pick<ExtractedDevice, "kind" | "bbox" | "parts">, role?: string): { x: number; y: number; layer?: LayerName; metal?: true; box?: Box }[] {
   const mos = d.kind === "nmos" || d.kind === "pmos";
-  return (d.parts?.length ? d.parts : [d.bbox]).map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, ...(mos ? {} : { metal: true as const, box: b }) }));
+  return (d.parts?.length ? d.parts : [d.bbox]).map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, ...(mos ? (role === "gate" ? { layer: "POLY" as LayerName } : {}) : { metal: true as const, box: b }) }));
 }
 
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
@@ -418,7 +421,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       continue;
     }
     const anchors = [
-      ...(termsOn.get(net) ?? []).flatMap((t) => deviceAnchors(t.dev)),
+      ...(termsOn.get(net) ?? []).flatMap((t) => deviceAnchors(t.dev, t.role)),
       ...(pinsByNetLc.get(lc(net)) ?? []),
       ...(labelsByNetLc.get(lc(net)) ?? []),
     ];
@@ -1176,6 +1179,8 @@ export interface PrePostRow {
   pct: number;
   /** True when the change makes the circuit worse. */
   worse: boolean;
+  /** The measurement has neither limits nor a direction, so it is not judged (`worse` stays false). */
+  unjudged?: boolean;
   unit?: string;
   /** With limits given: whether the value meets them before and after layout. */
   passPre?: boolean;
@@ -1255,7 +1260,7 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
     let worse = unjudged ? false : twoSided ? Math.abs(b - (lo! + hi!) / 2) > Math.abs(a - (lo! + hi!) / 2) : higher ? delta < 0 : delta > 0;
     const passPre = lim ? meets(a) : undefined, passPost = lim ? meets(b) : undefined;
     if (passPre && passPost === false) worse = true;
-    rows.push({ name, pre: a, post: b, delta, pct, worse, ...(meta.unit ? { unit: meta.unit } : {}), ...(lim ? { passPre, passPost } : {}) });
+    rows.push({ name, pre: a, post: b, delta, pct, worse, ...(unjudged ? { unjudged } : {}), ...(meta.unit ? { unit: meta.unit } : {}), ...(lim ? { passPre, passPost } : {}) });
   }
   let worstPct = 0, worst: string | null = null;
   for (const r of rows)
@@ -1265,7 +1270,11 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
     }
   const broken = rows.filter((r) => r.passPre && r.passPost === false).map((r) => r.name);
   const fails = broken.length ? ` ${broken.length === 1 ? `${broken[0]} fails` : `${broken.length} specs fail`} after layout${broken.length > 1 ? ` (${broken.slice(0, 3).join(", ")}${broken.length > 3 ? ", ..." : ""})` : ""}.` : "";
-  const summary = rows.length ? (worst ? `${rows.filter((r) => r.worse).length} of ${rows.length} measurements degrade after layout; worst is ${worst} (${worstPct.toFixed(1)} %).${fails}` : `No measurement degrades after layout (${rows.length} compared).`) : "Nothing to compare.";
+  // A measurement with no limits and no direction is not judged, but one that moves more than
+  // half its own value (a comparator's output that no longer goes low) is named, so it is not missed.
+  const moved = rows.filter((r) => r.unjudged && Math.abs(r.pct) > 50).sort((x, y) => Math.abs(y.pct) - Math.abs(x.pct))[0];
+  const unjudgedNote = moved ? ` ${moved.name}, which has no limits, moved ${Number.isFinite(moved.pct) ? `${moved.pct >= 0 ? "+" : ""}${moved.pct.toFixed(0)} %` : "from zero"}: check it, and give it limits to judge it.` : "";
+  const summary = rows.length ? (worst ? `${rows.filter((r) => r.worse).length} of ${rows.length} measurements degrade after layout; worst is ${worst} (${worstPct.toFixed(1)} %).${fails}${unjudgedNote}` : `No measurement degrades after layout (${rows.length} compared).${unjudgedNote}`) : "Nothing to compare.";
   return { rows, worstPct, worst, summary };
 }
 

@@ -6,6 +6,7 @@
 
 import { parseSpiceSubckts } from "../subckt.ts";
 import { parseVerilog } from "../verilog.ts";
+import type { LayoutCell } from "../layout-types.ts";
 import type { Cell, CellView, PinDir } from "./types.ts";
 
 export interface CellPort {
@@ -64,6 +65,39 @@ export function resolveBlockView(cell: Pick<Cell, "parts" | "wires" | "views">, 
   const named = viewId && viewId !== "schematic" ? cell.views?.find((v) => v.id === viewId) : undefined;
   return named ?? defaultCellView(cell);
 }
+
+const geometryHashes = new WeakMap<LayoutCell, string>();
+
+/**
+ * A fingerprint of what an extraction reads from a layout: its shapes, devices and placed cells
+ * (not its pins or labels, which loading may add). FNV-1a over their geometry.
+ */
+export function layoutGeometryHash(layout: LayoutCell): string {
+  const cached = geometryHashes.get(layout);
+  if (cached) return cached;
+  let h = 0x811c9dc5;
+  const feed = (text: string) => {
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  };
+  const walk = (c: LayoutCell) => {
+    for (const s of c.shapes) feed(`${s.layer} ${s.x1} ${s.y1} ${s.x2} ${s.y2}${s.points ? " " + s.points.join(" ") : ""};`);
+    for (const d of c.devices) feed(`${d.id} ${d.device} ${d.w} ${d.l} ${d.fingers} ${d.m} ${d.bbox.x1} ${d.bbox.y1} ${d.bbox.x2} ${d.bbox.y2};`);
+    for (const r of c.refs ?? []) feed(`${r.id} ${r.cell} ${r.x} ${r.y} ${r.rot} ${r.mirror ? 1 : 0} ${Object.entries(r.nets ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join(",")};`);
+    for (const name of Object.keys(c.library ?? {}).sort()) {
+      feed(`[${name}`);
+      walk(c.library![name]);
+      feed("]");
+    }
+  };
+  walk(layout);
+  const hash = (h >>> 0).toString(16).padStart(8, "0");
+  geometryHashes.set(layout, hash);
+  return hash;
+}
+
+/** An extracted view taken from another layout than the cell's present one (false when either is unknown). */
+export const extractedViewStale = (cell: Pick<Cell, "layout">, view: CellView): boolean =>
+  view.kind === "extracted" && !!view.layoutHash && !!cell.layout && layoutGeometryHash(cell.layout) !== view.layoutHash;
 
 /** Ports of a Verilog module, inout kept as inout (the parser reads it as an input). */
 export function verilogPorts(code: string): CellPort[] {

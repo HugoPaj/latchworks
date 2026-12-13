@@ -12,6 +12,8 @@ import { eng } from "../format.ts";
 import { sparamModel } from "./sparam.ts";
 import { connectivity, type Connectivity, type Net } from "./connectivity.ts";
 import { cellDesignVars, usedCells } from "./circuit.ts";
+import { extractedViewStale, resolveBlockView } from "./cell-views.ts";
+import { configuredForRun } from "./view-config.ts";
 import { cellPorts, DEFAULT_VERILOG, partPins, supplyNetName, type Env } from "./symbols.ts";
 import { isControlled, isElectrical, isPassive, isSource, type Cell, type Part, type Wave } from "./types.ts";
 import { cellWithEvaluatedLiterals } from "./expr-literals.ts";
@@ -197,8 +199,8 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
         push({
           id: `float-${part.id}-${pin.name}`,
           severity: "error",
-          title: `The ${pinWord(part, pin.name, dev)} of ${part.name} is not connected`,
-          fix: rule ? rule.fix : "Draw a wire from this pin (press W), place a no-connect marker, or delete the part.",
+          title: alone ? `The ${pinWord(part, pin.name, dev)} of ${part.name} is not connected` : `The ${pinWord(part, pin.name, dev)} of ${part.name} is wired to nothing else`,
+          fix: rule ? rule.fix : alone ? "Draw a wire from this pin (press W), place a no-connect marker, or delete the part." : "Extend its wire to another pin, or name the wire with a label (press L) to probe it.",
           parts: [part.id],
           at: { x: pin.x, y: pin.y },
           autofix: rule && alone
@@ -629,6 +631,32 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
       }
     } catch (e) {
       push({ id: `bus-${part.id}`, severity: "error", title: (e as Error).message, fix: "Match the bus width (e.g. DATA[3:0]) with the instance array size (e.g. X1<3:0>).", parts: [part.id] });
+    }
+  }
+
+  // A block on an extracted view of a layout that has changed since simulates the old layout: the
+  // view the run uses (the part's own, or the view configuration's), at any depth.
+  {
+    const run = configuredForRun(cell, env);
+    const byId = new Map(run.env.project.cells.map((c) => [c.id, c]));
+    const runParts = new Map(run.cell.parts.map((p) => [p.id, p]));
+    const walk = (c: Cell, path: string[], top: Part, trail: string[]) => {
+      for (const p of c.parts) {
+        if (p.kind !== "block" || !p.cell) continue;
+        const child = byId.get(p.cell);
+        if (!child || trail.includes(child.id)) continue;
+        const view = resolveBlockView(child, p.view);
+        if (!view) walk(child, [...path, p.name], top, [...trail, child.id]);
+        else if (extractedViewStale(child, view)) {
+          const who = [...path, p.name].join("/");
+          push({ id: `stale-view-${[top.id, ...path.slice(1), ...(path.length ? [p.name] : [])].join("/")}`, severity: "warning", title: `${who} simulates an extraction of an older ${child.name} layout`, fix: `Extract ${child.name}'s layout again (Extract PEX), or set ${who} to its schematic view.`, parts: [top.id] });
+        }
+      }
+    };
+    for (const part of electrical) {
+      if (part.kind !== "block") continue;
+      const p = runParts.get(part.id) ?? part;
+      walk({ ...cell, parts: [p] } as Cell, [], part, [cell.id]);
     }
   }
 
