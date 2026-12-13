@@ -43,7 +43,8 @@ export function placeMacroInParent(pdk: LoadedPdk, proj: string, name: string, d
   assert.ok(parent.refs?.some((r) => r.cell === name), parent.notes.join("\n"));
   assert.deepEqual(computeRatsnest(parent), [], parent.notes.join("\n"));
   assert.deepEqual(runDrc(parent).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
-  assert.equal(runLvs(good, parent, { pdk }).verdict, "clean");
+  const lvsGood = runLvs(good, parent, { pdk });
+  assert.equal(lvsGood.verdict, "clean", lvsGood.netMismatches.map((m) => m.message).join("\n"));
   provideMacroFiles(proj, parent, pdk);
   // The tapeout precheck reads the macro's own sign-off record (the caller signed it off).
   const pre = projectMacroPrechecks(proj, parent, pdk, "0");

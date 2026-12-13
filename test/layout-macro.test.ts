@@ -11,7 +11,7 @@ import { layoutPorts } from "../tools/mcp-tools-layout.ts";
 import type { Cell } from "../core/model/types.ts";
 import { withoutEmptyCellInstances } from "../core/signoff-job.ts";
 import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
-import { faceMacros } from "../core/layout-compose.ts";
+import { composeBlockRows, faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordProblem } from "../core/macro-signoff.ts";
 import { translateItems } from "../core/layout-edit.ts";
@@ -332,6 +332,28 @@ test("a macro turns to face the blocks its edge pins connect to", () => {
   L = placeSubcell(L, cell, { x: 10_000, y: 0 }, { id: "XM", nets: { "y[0]": "y0", "y[1]": "y0" } }).layout;
   const turned = faceMacros(L).refs!.find((r) => r.id === "XM")!;
   assert.deepEqual([turned.rot, turned.mirror, turned.x], [180, true, 10_000 + um(30)], "turned left for right in place");
+});
+
+test("a macro's port with no way out to its edge goes to the other edge, else gets its pin at the macro's access point (a macro's own pins are not the cell's)", () => {
+  const pdk = PDKS.find((p) => p.id === "ihp-sg13g2")!;
+  const mac = macroLayoutCell(pdk, abstractFor(pdk));
+  // A wall: a block of metal on every routing layer, wider than the port search reaches.
+  const wall = (id: string): LayoutCell => ({ ...mac, name: id, foundry: undefined, shapes: (["MET2", "MET3", "MET4"] as const).map((l, i) => ({ id: `${id}${i}`, layer: l, x1: 0, y1: 0, x2: um(400), y2: um(6), net: id })), pins: [], ports: [], terminals: [], devices: [], refs: [], library: {}, labels: [], bbox: { x1: 0, y1: 0, x2: um(400), y2: um(6) } });
+  const top = { ...mac, name: "top", shapes: [], pins: [], foundry: undefined } as LayoutCell;
+  const block = (id: string, child: LayoutCell) => ({ id, child, nets: id === "XM" ? { a: "a", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "0" } : { [child.name]: child.name } });
+  // Walled in to the south: the pin goes north, and the note says so.
+  const south = composeBlockRows(top, [block("XM", mac), block("W2", wall("w2"))], { rows: [["XM"], ["W2"]], ports: ["y0"], pinEdges: { y0: "S" } });
+  const p1 = south.layout.pins.find((p) => p.net === "y0")!;
+  assert.ok(p1 && p1.y2 >= south.layout.bbox.y2 - 1000, JSON.stringify({ p1, bbox: south.layout.bbox, notes: south.notes }));
+  assert.ok(south.notes.some((n) => /^Port y0: no way out to the south edge, so its pin is on the north edge\.$/.test(n)), south.notes.join("\n"));
+  // Walled in on both sides: the pin is on the hookup's metal at the macro's access point, said with where.
+  const both = composeBlockRows(top, [block("W1", wall("w1")), block("XM", mac), block("W2", wall("w2"))], { rows: [["W1"], ["XM"], ["W2"]], ports: ["y0"], pinEdges: { y0: "S" } });
+  const p2 = both.layout.pins.find((p) => p.net === "y0")!;
+  const access = both.layout.terminals.find((t) => t.device === "XM" && t.pin === "y[0]")!;
+  assert.ok(p2 && p2.x1 <= access.x && p2.x2 >= access.x && p2.y1 <= access.y && p2.y2 >= access.y, JSON.stringify({ p2, access, notes: both.notes }));
+  assert.ok(both.layout.shapes.some((s) => s.layer === p2.layer && s.net === "y0" && s.x1 <= p2.x1 && s.x2 >= p2.x2 && s.y1 <= p2.y1 && s.y2 >= p2.y2), "on drawn metal of its layer");
+  assert.ok(both.notes.some((n) => /^Port y0: .* Its pin is at the macro's access point inside the cell, at \(/.test(n)), both.notes.join("\n"));
+  assert.deepEqual(runDrc(both.layout).filter((v) => v.rule === "pin"), []);
 });
 
 test("Netgen's schematic leaves out a macro's instances of empty cells (fillers), which Magic's extraction has nothing of", () => {

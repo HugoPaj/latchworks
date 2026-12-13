@@ -627,7 +627,7 @@ for (const id of ids) {
       // Magic DRC of a library Magic's rules do not describe from the inside: the ring cells as abstract views, and said.
       if (c.check === "drc-magic" && pdk.layout!.lvsBlackBox?.magicOpaque) {
         assert.ok(job.abstractCells?.structures.length, "the ring cells as abstract views");
-        assert.match(rep.summary, /\(foundry ring cells as abstract views\)/);
+        assert.match(rep.summary, /\(foundry ring cells as abstract views[;)]/);
         assert.match(rep.note ?? "", /read as abstract views, their pins only/);
       } else assert.equal(job.abstractCells, undefined);
       assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message}`), [], rep.summary);
@@ -644,7 +644,10 @@ for (const id of ids) {
     test(`[${id}] DRC with Magic, ring cells as abstract views: a wire of ours that is too narrow still fails`, { skip: skipMagic, timeout: 900_000 }, () => {
       // A sliver on the ring's routing metal in the empty corner between the ring and the core.
       const d = chip.chip!.die, at = d.x1 + pr.edge + pr.depth + 3000;
-      const sliver = { id: "narrow", layer: pr.route.vertical as LayoutCell["shapes"][number]["layer"], x1: at, y1: at, x2: at + 400, y2: at + 6000, role: "route" as const };
+      // Half the layer's least width (0.4 µm is wide enough on some packages' ring metal).
+      const layer = pr.route.vertical as LayoutCell["shapes"][number]["layer"];
+      const narrow = Math.max(10, Math.floor((chip.rules.minWidth[layer] ?? 800) / 2 / 10) * 10);
+      const sliver = { id: "narrow", layer, x1: at, y1: at, x2: at + narrow, y2: at + 6000, role: "route" as const };
       const bad: LayoutCell = { ...chip, shapes: [...chip.shapes, sliver] };
       assert.ok(runDrc(bad).length > 0, "the built-in DRC flags it too");
       const job = buildSignoffJob("drc-magic", { pdk, layout: bad, circuit });

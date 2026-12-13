@@ -383,7 +383,9 @@ The generator makes a placed sub-cell of every block whose subcircuit the circui
 made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name, or when a block's
 given layout has pins off its top edge or metal above its pins (`pinsOffTop`: a layout generated
 on its own, its channel over its pins), which the channel router cannot reach), routed by
-`routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (`composeBlockRows` in
+`routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (the other edge
+when no way out reaches its own; a macro's port with neither gets its pin at the macro's access
+point, since a macro's own pins are not the cell's) (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
 `useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). A saved layout's pin the block
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
