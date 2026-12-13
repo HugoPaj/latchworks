@@ -18,10 +18,11 @@
 import type { Pdk, PdkPadKind, PdkPadRing } from "./pdk.ts";
 import { foundryCellLayout } from "./foundry-cells.ts";
 import { bboxOf, composePlacement, refBoxOf } from "./layout-spatial.ts";
-import { LAYER, deriveRules, isLayer, newShapeId, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { LAYER, deriveRules, isLayer, newShapeId, spacingBetween, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, cellSize, cellWidth, chipFinishing, depthOf, drawnPlace, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
 import { bondpadCell, sealRingCell, sealRingDepth } from "./pad-ring-drawn.ts";
 import { checkRouteWires, isVertical, pinApproaches, routeHookups, type Hookup } from "./pad-ring-route.ts";
+import { pushViaStack } from "./layout-via-stack.ts";
 
 export { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, type ChipFinishingInfo, type PadSide } from "./pad-ring-package.ts";
 export { bondpadCell, sealRingCell, sealRingDepth, sealRingGds } from "./pad-ring-drawn.ts";
@@ -254,14 +255,37 @@ export interface PadRingSizing {
   /** The ring wiring's track width and pitch. */
   trackW: number;
   pitch: number;
+  /** The tracks the wiring runs along beside each core edge: one per connection from that side's pads, and one per connection that turns the corner to reach a core pin across that edge. */
+  tracks: Record<PadSide, number>;
+  /** The channel (nm) between each core edge and the ring's core side: the margin, the tracks at their pitch with their vias, and the pads' landings. */
+  channel: Record<PadSide, number>;
+  /** From the die edge to the ring's core side (nm). */
+  ringDepth: number;
+  grid: number;
+}
+
+/** The core's place on a die (its box in die coordinates): each side keeps its channel, and what is left over is shared evenly. */
+export function padRingCoreBox(sizing: PadRingSizing, die: { width: number; height: number }, core: Box): Box {
+  const { channel: ch, ringDepth: d, grid } = sizing;
+  const w = core.x2 - core.x1, h = core.y2 - core.y1;
+  const half = (v: number) => Math.floor(v / 2 / grid) * grid;
+  const x1 = d + ch.W + half(die.width - 2 * d - ch.W - ch.E - w);
+  const y1 = d + ch.S + half(die.height - 2 * d - ch.S - ch.N - h);
+  return { x1, y1, x2: x1 + w, y2: y1 + h };
 }
 
 /**
  * The sizes of a pad plan around `core`: each side's need and the smallest die. `pads` name
- * kinds of the package (a supply pad of a further domain already as its domain pad). Throws
- * when the package's ring cells are not declared or its corner is deeper than the ring.
+ * kinds of the package (a supply pad of a further domain already as its domain pad); `opts.supply`
+ * and `opts.ground` name the nets the ring's core rails carry (guessed from the core's ports when
+ * left out), and `opts.approaches` is the core's `pinApproaches` at the track width when the
+ * caller has it. Each
+ * side's channel holds what that side carries: the routing follows `routeHookups`, which gives
+ * every connection one track beside the core edge of its pads' side and, when it turns the corner
+ * to reach its core pin across another edge, one beside that edge too. Throws when the package's
+ * ring cells are not declared or its corner is deeper than the ring.
  */
-export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[]): PadRingSizing {
+export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[], opts: { supply?: string; ground?: string; approaches?: Map<string, PadSide[]> } = {}): PadRingSizing {
   const pr = padRingOf(pdk);
   const rules = deriveRules(pdk);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
@@ -277,17 +301,58 @@ export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[]): P
   const links = pr.links ?? [];
   const linkW = links.reduce((a, id) => a + cellWidth(pdk, id), 0);
   const perSide = (s: PadSide) => pads.map((p, i) => ({ p, i })).filter((x) => x.p.side === s);
-  // Connections, for the channel between ring and core: every core pin of a pad, and a supply pad's tie.
+  const ceilG = (v: number) => Math.ceil(v / grid) * grid;
+  // The tracks: as wide as the route asks and the layers allow, spaced for long parallel runs (wide-wire spacing included).
   const trackW = Math.max(pr.route.width, rules.minWidth[H] ?? 0, rules.minWidth[V] ?? 0);
-  const pitch = Math.ceil((trackW + Math.max(pr.route.spacing, rules.minSpacing[H] ?? 0, rules.minSpacing[V] ?? 0) + trackW) / grid) * grid;
-  const totalHooks = pads.reduce((a, p) => {
+  const longTrack = (x: number): Box => ({ x1: x, y1: 0, x2: x + trackW, y2: 1_000_000 });
+  const space = Math.max(pr.route.spacing, ...[H, V].map((l) => spacingBetween(rules, l, longTrack(0), longTrack(trackW + 1), { parallelRun: true })));
+  const pitch = ceilG(trackW + space + trackW);
+
+  // Every connection, and the core edge it reaches its core pin across (as generatePadRing picks it).
+  const rails = coreSupplies(core, { ...(opts.supply ? { supply: opts.supply } : {}), ...(opts.ground ? { ground: opts.ground } : {}) });
+  let approaches = opts.approaches;
+  const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
+  const tracks: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
+  const padLayers = new Set<LayerName>(), coreLayers = new Set<LayerName>();
+  for (const p of pads) {
     const k = pr.kinds[p.kind];
-    return a + new Set(k.core ?? []).size + (k.tie && (k.role === "core-supply" || k.role === "core-ground") ? 1 : 0);
-  }, 0);
+    if (!k || !PAD_SIDES.includes(p.side)) continue;
+    const pins = [...new Set(k.core ?? [])].map((pin, j) => ({ pin, net: j === 0 ? p.nets?.[pin] ?? p.net : p.nets?.[pin] }));
+    if (k.tie && (k.role === "core-supply" || k.role === "core-ground")) {
+      const net = k.role === "core-supply" ? rails.supply : rails.ground;
+      if (net && core.pins.some((q) => q.net === net)) pins.push({ pin: k.tie, net });
+    }
+    const decl = pdk.layout?.cells?.[k.cell];
+    for (const { pin, net } of pins) {
+      tracks[p.side]++;
+      approaches ??= pinApproaches(core, trackW);
+      const band = net ? (approaches.get(net) ?? []).find((s) => s !== opposite[p.side]) : undefined;
+      if (band && band !== p.side) tracks[band]++;
+      // The pad's pin nearest its core edge, and the core pin: the layers the via stacks start from.
+      const near = (decl?.pins ?? []).filter((q) => q.name === pin).sort((a, b) => (pr.coreEdge === "bottom" ? a.box[1] - b.box[1] : b.box[3] - a.box[3]))[0];
+      if (near && isLayer(near.layer)) padLayers.add(near.layer as LayerName);
+      const cp = core.pins.find((q) => q.net === net);
+      if (cp) coreLayers.add(cp.layer);
+    }
+  }
+  // How far a via stack's metal reaches from its centre.
+  const reachOf = (from: LayerName, to: LayerName) => {
+    const added: LayoutRect[] = [];
+    pushViaStack(added, 0, 0, from, to, "n", rules, grid);
+    return Math.max(0, ...added.map((r) => Math.max(-r.x1, r.x2, -r.y1, r.y2)));
+  };
+  const half = Math.floor(trackW / 2 / grid) * grid;
+  // A pad's landing: on its pin's layer from the ring's core side to a via three track widths in, up to the routing layers.
+  const landing = 3 * trackW + Math.max(trackW - half, ...[...padLayers].flatMap((l) => [reachOf(l, V), reachOf(l, H)]));
+  // A track's metal: the wire, the via between the routing layers, and the via down to a core pin.
+  const trackReach = Math.max(half, trackW - half, reachOf(H, V), ...[...coreLayers].flatMap((l) => [reachOf(H, l), reachOf(V, l)]));
+  // Everything that runs between the tracks and the landings: the routing layers, the pads' pin layers, the core pins' layers.
+  const gapAll = Math.max(space, ...[...padLayers, ...coreLayers].map((l) => rules.minSpacing[l] ?? 0));
+  const channelOf = (n: number) => ceilG(n ? pr.route.margin + (n - 1) * pitch + trackReach + gapAll + landing : pr.route.margin);
+  const channel: Record<PadSide, number> = { S: channelOf(tracks.S), E: channelOf(tracks.E), N: channelOf(tracks.N), W: channelOf(tracks.W) };
+
   const cb = core.bbox;
   const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
-  // Every connection may use the band below or above the core and the band beside it.
-  const channel = pr.route.margin * 2 + (totalHooks + 1) * pitch;
   const padNeed = (s: PadSide) => perSide(s).reduce((a, x) => a + padW[x.i], 0);
   const linkSide: PadSide | null = links.length ? [...PAD_SIDES].sort((p, q) => padNeed(p) - padNeed(q))[0] : null;
   // Filler the library wants on both sides of every pad and link (a pad may reach over its outline into its neighbour).
@@ -295,12 +360,12 @@ export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[]): P
   const cellsOn = (s: PadSide) => perSide(s).length + (s === linkSide ? links.length : 0);
   const sideNeed = (s: PadSide) => padNeed(s) + (s === linkSide ? linkW : 0) + (cellsOn(s) ? (cellsOn(s) + 1) * gap : 0);
   const roundUp = (v: number) => Math.ceil(v / site) * site;
-  // A side runs between two corners; the core and its channel lie inside the ring's depth.
+  // A side runs between two corners; the core and its channels lie inside the ring's depth.
   const frame = 2 * edge + corners, inside = 2 * depth - corners;
   const need = { S: sideNeed("S"), E: sideNeed("E"), N: sideNeed("N"), W: sideNeed("W") };
-  const width = roundUp(Math.max(coreW + 2 * channel + inside, need.S, need.N)) + frame;
-  const height = roundUp(Math.max(coreH + 2 * channel + inside, need.E, need.W)) + frame;
-  return { minDie: { width, height }, frame, site, gap, padW, need, lo, links, linkSide, trackW, pitch };
+  const width = roundUp(Math.max(coreW + channel.W + channel.E + inside, need.S, need.N)) + frame;
+  const height = roundUp(Math.max(coreH + channel.S + channel.N + inside, need.E, need.W)) + frame;
+  return { minDie: { width, height }, frame, site, gap, padW, need, lo, links, linkSide, trackW, pitch, tracks, channel, ringDepth: edge + depth, grid };
 }
 
 /** Why a chosen die (nm) cannot hold this pad plan, with what to do; null when it can. */
@@ -411,11 +476,10 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
 
   // Sizes.
   const depth = pr.depth, edge = pr.edge, site = pr.site;
-  const sizing = padRingSizing(core, pdk, opts.pads);
+  const sizing = padRingSizing(core, pdk, opts.pads, { ...(supply ? { supply } : {}), ...(ground ? { ground } : {}) });
   const { padW, lo, links, linkSide, gap, frame, trackW, pitch } = sizing;
   const perSide = (s: PadSide) => opts.pads.map((p, i) => ({ p, i })).filter((x) => x.p.side === s);
   const cb = core.bbox;
-  const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
   let dieW = sizing.minDie.width, dieH = sizing.minDie.height;
   if (opts.die) {
     const w = Math.round(opts.die.width), h = Math.round(opts.die.height);
@@ -425,8 +489,9 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     dieH = h;
   }
   const die: Box = { x1: 0, y1: 0, x2: dieW, y2: dieH };
-  // The core in the middle of the die, on the grid.
-  const cx0 = snap((dieW - coreW) / 2 - cb.x1), cy0 = snap((dieH - coreH) / 2 - cb.y1);
+  // The core in the middle of what its channels leave, on the grid.
+  const placed0 = padRingCoreBox(sizing, { width: dieW, height: dieH }, cb);
+  const cx0 = snap(placed0.x1 - cb.x1), cy0 = snap(placed0.y1 - cb.y1);
   const coreRef: LayoutRef = { id: "CORE", cell: core.name, x: cx0, y: cy0, rot: 0, nets: Object.fromEntries(core.ports.map((p) => [p, p])) };
   const coreBox = refBoxOf(coreRef, cb);
 
