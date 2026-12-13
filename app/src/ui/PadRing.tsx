@@ -379,7 +379,7 @@ function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar
       </table>
       <div className="si-bar">
         <button className="ghost small" data-padring="add" onClick={() => setPads((all) => [...all, cleanPad({ side: "S", kind: kinds.find((k) => k.role === "signal")?.id ?? kinds[0].id }, role)])}>Add pad</button>
-        <button className="ghost small" data-padring="suggest" title="One pad per core port on the side its pin faces, plus the supply pads" onClick={() => setPads(suggestPads(core, pdk, supplies))}>Suggest</button>
+        <button className="ghost small" data-padring="suggest" title="One pad per core port plus the supply pads, spread round the die for the smallest die that routes" onClick={() => setPads(suggestPads(core, pdk, supplies))}>Suggest</button>
       </div>
       <div className="si-form">
         <label>Die width (µm) <input type="number" min={0} step={1} placeholder={preview ? um(preview.minDie.width) : "smallest"} value={width} onChange={(e) => setWidth(e.target.value)} data-field="die-width" /></label>

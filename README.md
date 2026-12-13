@@ -135,8 +135,9 @@ It follows the pattern of current CAD tools:
   test die is clean in every deck. Also `cli density --fill` and the MCP tools
   `check_density` and `add_fill`.
 - **Pad ring and seal ring** (IHP SG13G2, SKY130): Verify → Pad Ring puts the foundry's `sg13g2_io`
-  pads, corners and fillers around the cell (one pad per core port suggested, on the side its
-  pin faces, plus the supply pads; change side, kind, net and order, or the die size), wires
+  pads, corners and fillers around the cell (one pad per core port suggested, plus the supply
+  pads, spread round the die for the smallest die that routes; change side, kind, net and order,
+  or the die size), wires
   each core pin to its pad, ties the supply pads to the core's supplies, draws the bond pads and
   IHP's seal ring, and keeps the chip as the cell's layout (Remove and Ctrl+Z take it away).
   The built-in DRC and LVS check it (LVS checks the ring's wiring too), the tapeout precheck

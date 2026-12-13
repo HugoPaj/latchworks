@@ -621,7 +621,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         experiment: EXPERIMENT,
         pads: S.arr(
           S.obj({ side: S.str("Die side.", { enum: ["S", "E", "N", "W"] }), kind: S.str("Pad kind of the package (op=plan lists them)."), net: S.str("Core net on the pad (signal pads)."), nets: S.map("string", "Other core pins of the pad -> core net (an output pad's enable).") }, ["side", "kind"]),
-          "Pads, in order along each side (left to right on S and N, bottom to top on E and W). Default: the suggested plan.",
+          "Pads, in order along each side (left to right on S and N, bottom to top on E and W). Default: the suggested plan (pads spread round the die for the smallest die that routes, each side in its pins' order).",
         ),
         dieWidthUm: S.num("Die width in µm (default: the smallest die that holds the core and the pads)."),
         dieHeightUm: S.num("Die height in µm (default: as small as fits)."),
