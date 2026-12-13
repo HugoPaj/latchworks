@@ -935,7 +935,7 @@ function cmdExport(a: Args, io: Io): number {
         writeFileSync(f, bundle.zipBytes);
         written.push(f);
       }
-      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck: ${i.label}: ${i.detail}`);
+      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
     } else {
       if (!listTestbenches(cell).some((t) => t.specs?.measurements.length) && typeof a.flags.cell !== "string") continue;
       const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
