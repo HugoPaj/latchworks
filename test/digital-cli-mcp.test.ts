@@ -246,6 +246,36 @@ test("CLI import-macro refuses a macro on another ground than the parent's, and 
   assert.match(empty.stderr, /There is no folder/);
 });
 
+test("CLI new starts an empty project the other commands take; a folder without one says how to start it", async () => {
+  const d = mkdtempSync(join(tmpdir(), "latchworks-cli-new-"));
+  try {
+    const proj = join(d, "chip");
+    const none = await runCli(["harden", proj, "--verilog", join(d, "x.v")]);
+    assert.equal(none.code, 2);
+    assert.match(none.stderr, /No Latchworks project in .*chip \(no project\.json\)\. Start one with the CLI command: new .*chip --pdk <id>/);
+    const r = await runCli(["new", proj, "--pdk", "ihp-sg13g2"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /chip: a new IHP SG13G2 project/);
+    const p = JSON.parse(readFileSync(join(proj, "project.json"), "utf8"));
+    assert.deepEqual([p.name, p.pdk.id, p.cells.map((c: { name: string }) => c.name)], ["chip", "ihp-sg13g2", ["top"]]);
+    assert.equal((await runCli(["check", proj])).code, 0);
+    const again = await runCli(["new", proj, "--pdk", "sky130"]);
+    assert.equal(again.code, 2);
+    assert.match(again.stderr, /already holds a Latchworks project/);
+    const noPdk = await runCli(["new", join(d, "other")]);
+    assert.equal(noPdk.code, 2);
+    assert.match(noPdk.stderr, /--pdk: sky130, gf180mcu, ihp-sg13g2/);
+    // RTL already in the folder's rtl/ stays and is the project's.
+    const withRtl = join(d, "withrtl");
+    mkdirSync(join(withRtl, "rtl"), { recursive: true });
+    writeFileSync(join(withRtl, "rtl", "counter.v"), "module counter(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n");
+    assert.equal((await runCli(["new", withRtl, "--pdk", "ihp-sg13g2"])).code, 0);
+    assert.ok(existsSync(join(withRtl, "rtl", "counter.v")));
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("CLI harden on a PDK without standard cells exits 2 and says what to do", async (t) => {
   // Every bundled package declares its standard cells: the refusal is shown on a custom one without.
   const { root, proj } = synthProject(t, NO_STDCELLS);

@@ -118,8 +118,12 @@ export interface SignoffJob {
   outputs: string[];
   /** LVS: the foundry cells (structures) compared as closed boxes, when the layout places any (`lvsBlackBoxes`). */
   blackBoxes?: string[];
-  /** Magic DRC: the foundry cells (structures) read as abstract views, pins only, and the package's reason (`lvsBlackBox.magicOpaque`). */
-  abstractCells?: { structures: string[]; why: string };
+  /**
+   * Magic DRC: the foundry cells (structures) read as abstract views, pins only, and the package's
+   * reason (`lvsBlackBox.magicOpaque`). `ours`: the boxes of the layout's own shapes that reach into
+   * one of those cells (a ring wire landing on a pad's pin); a finding there is kept.
+   */
+  abstractCells?: { structures: string[]; why: string; ours?: Box[] };
   /** Magic antenna: the foundry cells (structures) whose inside Magic's rules do not describe; findings inside them are left out, with the package's reason. */
   opaqueCells?: { structures: string[]; why: string };
   /**

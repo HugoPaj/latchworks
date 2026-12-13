@@ -1091,7 +1091,9 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     items.push({ id: "area", label: `Outline of the ${area.label}`, status: same ? "pass" : "fail", detail: same ? `${w.toFixed(2)} × ${h.toFixed(2)} µm, the area's own outline` : `${w.toFixed(2)} × ${h.toFixed(2)} µm, but the ${area.label} is ${((d[2] - d[0]) / 1000).toFixed(2)} × ${((d[3] - d[1]) / 1000).toFixed(2)} µm: place the core in the harness again` });
   } else {
     const fits = (w <= template.dieWidth && h <= template.dieHeight) || (h <= template.dieWidth && w <= template.dieHeight);
-    items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: `${w.toFixed(1)} × ${h.toFixed(1)} µm (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` });
+    // The budget is the die's sides, not its area: a long, thin die of less area still does not fit.
+    const size = `${w.toFixed(1)} × ${h.toFixed(1)} µm`;
+    items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: fits ? `${size} (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` : `${size} does not fit in ${template.name}'s ${template.dieWidth} × ${template.dieHeight} µm. Make the layout smaller (a chip: spread its pads over all four sides and generate the pad ring again), or choose another shuttle.` });
   }
   // Geometry that stands in for the foundry's (abstract standard cells) is never ready.
   if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Harden the block with the foundry's standard-cell library (or import a hardened foundry macro in its place) and check the result again.` });

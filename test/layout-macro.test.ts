@@ -7,8 +7,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { layoutPorts } from "../tools/mcp-tools-layout.ts";
+import type { Cell } from "../core/model/types.ts";
+import { cellSpicePorts } from "../core/model/circuit.ts";
+import { withoutEmptyCellInstances } from "../core/signoff-job.ts";
 import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
-import { faceMacros } from "../core/layout-compose.ts";
+import { composeBlockRows, faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordProblem } from "../core/macro-signoff.ts";
 import { translateItems } from "../core/layout-edit.ts";
@@ -104,6 +108,8 @@ for (const pdk of PDKS) {
   test(`[${pdk.id}] a placed macro: keep-out opened at its edge pins, access outside it, DRC clean`, () => {
     const cell = macroLayoutCell(pdk, abstractFor(pdk));
     assert.equal(cell.foundry?.macro?.cdl, macroCdlFile("mac"));
+    // The signal pins' directions, for the pad plan; the supplies are not signals.
+    assert.deepEqual(cell.foundry?.macro?.pinDirections, { a: "input", en: "input", "y[0]": "output", "y[1]": "output" });
     assert.equal(cell.foundry?.file, macroGdsFile("mac"));
     assert.ok(cell.shapes.some((s) => s.role === "keepout" && s.layer === "NWELL" && s.x1 === -1300), "the N-well keeps the halo");
     const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: cell.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: cell.rules };
@@ -191,11 +197,45 @@ for (const pdk of PDKS) {
     const swapped = runLvs(parent(pdk, true), layout, { pdk });
     assert.equal(swapped.verdict, "mismatch");
     assert.ok(swapped.netMismatches.some((m) => m.device === "XM" && /XM\.a \(the macro mac\) is on en/.test(m.message)), swapped.summary);
+    // A port only the macro uses (en, y0, y1) needs its pin too: without it nothing can reach it.
+    const noPin = runLvs(parent(pdk), { ...layout, pins: layout.pins.filter((p) => p.net !== "en") }, { pdk });
+    assert.equal(noPin.verdict, "mismatch");
+    assert.deepEqual(noPin.netMismatches.map((m) => m.message), ["Port en has no pin in the layout, so a parent, the pad ring or a harness cannot connect to it. Generate the layout again, or add a pin for en on its metal."]);
     // Without the macro's layout the block is left out, and LVS says so.
     const bare = generateLayoutFromCell(parent(pdk), { pdk });
     assert.equal(runLvs(parent(pdk), bare, { pdk }).verdict, "incomplete");
   });
 }
+
+test("MCP layout ports: a net only a macro block (a raw .subckt) uses is a port of the layout", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const pins = ["in", "en", "y0", "y1"].map((name, i) => ({ id: name, kind: "pin", name, dir: "in", x: 0, y: i * 10 }));
+  const cell = { id: "c", name: "top", parts: pins, wires: [] } as unknown as Cell;
+  // en, y0 and y1 reach the layout only through the macro.
+  assert.deepEqual(layoutPorts(parent(pdk), cell).sort(), ["0", "en", "in", "vdd", "y0", "y1"]);
+});
+
+test("a bus pin and an upper-case pin get their layout pins under the netlist's names, and the layout passes LVS", () => {
+  const pdk = PDKS.find((p) => p.id === "sky130") ?? PDKS[0];
+  const pins = [["VIN", "in"], ["d[1:0]", "in"], ["out", "out"]].map(([name, dir], i) => ({ id: `p${i}`, kind: "pin", name, dir, x: 0, y: i * 10 }));
+  const cell = { id: "c", name: "busy", parts: pins, wires: [] } as unknown as Cell;
+  assert.deepEqual(cellSpicePorts(cell), ["vin", "d_1", "d_0", "out"]);
+  const circuit = {
+    format: "latchworks.circuit/0",
+    name: "busy",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["vin", "d_1", "d_0", "out"],
+    instances: [mos(pdk, "M1", "nmos", { d: "out", g: "vin", s: "d_0", b: "0" }), mos(pdk, "M2", "nmos", { d: "d_0", g: "d_1", s: "0", b: "0" })],
+    analyses: [],
+  } as unknown as Circuit;
+  const ports = layoutPorts(circuit, cell);
+  assert.deepEqual(ports.filter((p) => p !== "0").sort(), ["d_0", "d_1", "out", "vin"]);
+  const layout = generateLayoutFromCell(circuit, { pdk }, { ports });
+  assert.deepEqual(["vin", "d_0", "d_1", "out"].filter((n) => !layout.pins.some((p) => p.net === n)), []);
+  const lvs = runLvs(circuit, layout, { pdk });
+  assert.equal(lvs.verdict, "clean", lvs.summary);
+});
 
 test("the tapeout precheck holds each placed macro to its files, its placement's hash and its own sign-off", () => {
   const pdk = sky;
@@ -315,6 +355,50 @@ test("a macro turns to face the blocks its edge pins connect to", () => {
   L = placeSubcell(L, cell, { x: 10_000, y: 0 }, { id: "XM", nets: { "y[0]": "y0", "y[1]": "y0" } }).layout;
   const turned = faceMacros(L).refs!.find((r) => r.id === "XM")!;
   assert.deepEqual([turned.rot, turned.mirror, turned.x], [180, true, 10_000 + um(30)], "turned left for right in place");
+});
+
+test("a macro's port with no way out to its edge goes to the other edge, else gets its pin at the macro's access point (a macro's own pins are not the cell's)", () => {
+  const pdk = PDKS.find((p) => p.id === "ihp-sg13g2")!;
+  const mac = macroLayoutCell(pdk, abstractFor(pdk));
+  // A wall: a block of metal on every routing layer, wider than the port search reaches.
+  const wall = (id: string): LayoutCell => ({ ...mac, name: id, foundry: undefined, shapes: (["MET2", "MET3", "MET4"] as const).map((l, i) => ({ id: `${id}${i}`, layer: l, x1: 0, y1: 0, x2: um(400), y2: um(6), net: id })), pins: [], ports: [], terminals: [], devices: [], refs: [], library: {}, labels: [], bbox: { x1: 0, y1: 0, x2: um(400), y2: um(6) } });
+  const top = { ...mac, name: "top", shapes: [], pins: [], foundry: undefined } as LayoutCell;
+  const block = (id: string, child: LayoutCell) => ({ id, child, nets: id === "XM" ? { a: "a", en: "en", "y[0]": "y0", "y[1]": "y1", VPWR: "vdd", VGND: "0" } : { [child.name]: child.name } });
+  // Walled in to the south: the pin goes north, and the note says so.
+  const south = composeBlockRows(top, [block("XM", mac), block("W2", wall("w2"))], { rows: [["XM"], ["W2"]], ports: ["y0"], pinEdges: { y0: "S" } });
+  const p1 = south.layout.pins.find((p) => p.net === "y0")!;
+  assert.ok(p1 && p1.y2 >= south.layout.bbox.y2 - 1000, JSON.stringify({ p1, bbox: south.layout.bbox, notes: south.notes }));
+  assert.ok(south.notes.some((n) => /^Port y0: no way out to the south edge, so its pin is on the north edge\.$/.test(n)), south.notes.join("\n"));
+  // Walled in on both sides: the pin is on the hookup's metal at the macro's access point, said with where.
+  const both = composeBlockRows(top, [block("W1", wall("w1")), block("XM", mac), block("W2", wall("w2"))], { rows: [["W1"], ["XM"], ["W2"]], ports: ["y0"], pinEdges: { y0: "S" } });
+  const p2 = both.layout.pins.find((p) => p.net === "y0")!;
+  const access = both.layout.terminals.find((t) => t.device === "XM" && t.pin === "y[0]")!;
+  assert.ok(p2 && p2.x1 <= access.x && p2.x2 >= access.x && p2.y1 <= access.y && p2.y2 >= access.y, JSON.stringify({ p2, access, notes: both.notes }));
+  assert.ok(both.layout.shapes.some((s) => s.layer === p2.layer && s.net === "y0" && s.x1 <= p2.x1 && s.x2 >= p2.x2 && s.y1 <= p2.y1 && s.y2 >= p2.y2), "on drawn metal of its layer");
+  assert.ok(both.notes.some((n) => /^Port y0: .* Its pin is at the macro's access point inside the cell, at \(/.test(n)), both.notes.join("\n"));
+  assert.deepEqual(runDrc(both.layout).filter((v) => v.rule === "pin"), []);
+});
+
+test("Netgen's schematic leaves out a macro's instances of empty cells (fillers), which Magic's extraction has nothing of", () => {
+  const cdl = [
+    ".SUBCKT fill_1 VDD VSS",
+    "*.PININFO VDD:B VSS:B",
+    ".ENDS",
+    ".SUBCKT inv A Y VDD VSS",
+    "M0 Y A VSS VSS nmos W=1 L=0.13",
+    ".ENDS",
+    ".SUBCKT mac a y VDD VSS",
+    "XI0 a y VDD VSS inv",
+    "XFILLER_0_1 VDD VSS fill_1",
+    "XFILLER_0_2 VDD",
+    "+ VSS / fill_1",
+    ".ENDS",
+  ].join("\n");
+  const out = withoutEmptyCellInstances(cdl);
+  assert.doesNotMatch(out, /XFILLER|^\+ VSS/m);
+  assert.match(out, /^XI0 a y VDD VSS inv$/m);
+  assert.match(out, /^\.SUBCKT fill_1 VDD VSS$/m, "the empty subcircuit itself stays");
+  assert.equal(withoutEmptyCellInstances(".SUBCKT inv A Y\nM0 Y A 0 0 n\n.ENDS\nX1 a b inv\n"), ".SUBCKT inv A Y\nM0 Y A 0 0 n\n.ENDS\nX1 a b inv\n");
 });
 
 const sky = PDKS.find((p) => p.id === "sky130")!;

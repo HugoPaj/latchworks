@@ -52,6 +52,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 ## Headless CLI
 
 ```
+node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
@@ -206,8 +207,18 @@ tapeout bundle, `provideMacroFiles` (in the app, `loadPlacedMacros` inside `load
 `listMacros` / `readMacro`) hands each placed macro's GDS and CDL over (refused when it is missing, its
 files fail their hash or its hash differs from the placement's: `placedMacroFileProblem`) and `macroLvsSchematic` in
 `core/signoff-job.ts` swaps the block's model for the macro's CDL with the standard cells' netlist
-(`job.macros`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
-net against the schematic block's, by port name); the decks compare its inside.
+(`job.macros`; for Netgen without its instances of cells that hold no device, such as fillers, which
+Magic's black-box extraction drops: `withoutEmptyCellInstances`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
+net against the schematic block's, by port name); the decks compare its inside. It also fails a port
+the laid-out devices or placed cells use that has no pin in the layout (supplies and ground aside);
+the generator is given the cell's pins under their netlist names (`cellSpicePorts`: `d[1:0]` as
+`d_1`, `d_0`; the app's `generateOptionsFor` and MCP `layoutPorts`), and MCP `layoutPorts` counts a
+block on a raw `.subckt` (the macro's XSPICE view), so a port only the macro uses gets its pin. A
+cell of blocks whose port finds no way out to the edge gets its pin on the block's own pin
+(`composeBlockRows`), or a macro's access point, with a note. `foundry.macro.pinDirections` (from the LEF) lets `suggestPads` put a port
+on a macro input or output on the library's digital input or output pad (a signal kind whose label
+says input or output and not analog; IHP's `io_in` / `io_out4`); an input pad only where nothing
+else in the core may drive the net (another block, a device terminal other than a gate).
 Tests: `test/layout-macro.test.ts` (stand-in abstracts on every PDK: hookups DRC-clean, generated,
 routed and built-in LVS-clean, a swap failing), the views and `signoff_macro` in
 `test/dogfood-sar-adc.test.ts` and `test/digital-cli-mcp.test.ts`, and each
@@ -216,6 +227,9 @@ every deck on the parent and on a parent with the inverter's transistors in the 
 inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-macros.test.ts` and
 `cargo test` (`macros::tests`) for the record, `app/test/macros-live.test.ts` for the badges and
 `app/test/macro-place.e2e.ts` for Insert → Cell, undo, a turn, the Foundry tab's sign-off and Place in layout.
+
+`new` starts a project (the PDK's default corner, one empty cell `top`), keeping any RTL already in
+the folder's `rtl/` as the project's; every other command on a folder without `project.json` says to run it.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -346,16 +360,21 @@ when every placement matches it exactly (count and rules, `foundryRecord`; findi
 code and the MCP results follow `clean` (the engine tests hold every run to it). A fixed cell
 whose findings depend on its neighbours records them on the cell itself
 (`layout.cells.<id>.foundryFindings.<check>`): `findings` by rule and box in the cell's own
-coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC) and
+coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC, kept for a
+run that reads them in full: a cell read as its abstract view expects none) and
 `devices`, KLayout LVS device differences by class with the layout's and the schematic's values
 (`klayoutLvsDeviceDifferences` reads them from the lvsdb, `lvsDeviceRecord` matches the layout
 side inside the placement and the schematic side from the records, each exactly; IHP's ground
 pad's antenna diode). The ring's substrate ties, which the deck merges where ring cells abut
 (so their perimeter, and which cell holds them, depend on the ring), are not recorded: a tie
 device of `signoff.klayoutLvs.mergedTies` inside a ring cell pairs with a schematic tie of its
-class whose area is within 1 %, on any ring. A KLayout LVS chip run whose core matches and whose
+class whose area is within 1 %, on any ring (a tie merged along a whole side sits, for KLayout, at
+the merged shape's centre, inside the ring on a large die: it is the ring's when every tie it merged
+lies in a ring cell, `KlayoutDeviceDifferences.parts`). A KLayout LVS chip run whose core matches and whose
 every device difference is recorded or such a tie is clean; anything else fails with expected
-against found. The engine test's ring and the IHP test chip's pass, and the test's three wrong
+against found. With standard cells or a macro kept whole, only the core step takes
+`hierarchicalVariables`; the full chip keeps the deck's own mode, since the foundry's pad cells do not
+compare cell by cell. The engine test's ring and the IHP test chip's pass, and the test's three wrong
 rings fail both decks. A cell with `upright` refuses a quarter turn
 (`refuseQuarterTurn`), and `deviceOrientationNote` says so before (properties panel, the layout's
 side panel, MCP `get_pdk_devices`). A `withheld` value simulates with a warning
@@ -368,7 +387,9 @@ The generator makes a placed sub-cell of every block whose subcircuit the circui
 made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name, or when a block's
 given layout has pins off its top edge or metal above its pins (`pinsOffTop`: a layout generated
 on its own, its channel over its pins), which the channel router cannot reach), routed by
-`routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (`composeBlockRows` in
+`routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (the other edge
+when no way out reaches its own; a macro's port with neither gets its pin at the macro's access
+point, since a macro's own pins are not the cell's) (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
 `useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). A saved layout's pin the block
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
@@ -459,8 +480,12 @@ says where it comes from and every chip carries the note); GF180MCU refuses with
   (`padNetlistFiles`), and a source's `subset.also` (`gdsSubset` over several files).
 - `lvsBlackBox.magicOpaque` (Magic's rules do not describe the cells from the inside): Magic DRC
   reads the ring cells as the LEF's abstract views (`magicDrcAbstracts`, `signoffAbstractLef`,
-  `SignoffJob.abstractCells`) and Magic's antenna check, which reads them in full for their
-  diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so.
+  `SignoffJob.abstractCells`; a finding wholly inside one is of the view's own pins, which leave out
+  the metal joining them, and is left out and said, unless it touches a shape of the layout's own
+  there (`abstractCells.ours`: a ring wire landing on a pad's pin), which is kept as the user's) and Magic's antenna check, which reads them in full for their
+  diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so. SKY130
+  and IHP SG13G2 (Magic flags every seam where an IHP input, output or I/O ground pad meets its
+  neighbour, which IHP's KLayout deck passes) declare it.
 A hierarchical KLayout deck reports a finding in the cell it lies in, in that cell's coordinates:
 `parseKlayoutReport` keeps the cell (`SignoffFinding.inCell`) and `inFoundryCells` places it
 (`cellTopBox`); one in a structure inside the foundry's cells always fails the run.
@@ -733,7 +758,7 @@ split halves as drawn, with a note to regenerate. A mirrored net's pin is its co
 nearest the axis, so a pair's pins are mirror images for the parent.
 `core/layout-eco.ts` (pure) diffs a layout against its schematic (`diffLayoutAgainstSource`)
 and updates it in place (`updateLayoutFromSource`: devices and blocks added, removed, resized
-and rewired, with the rest of the layout and its hand edits kept; `regenerateDevice` redraws
+and rewired, with the rest of the layout and its hand edits kept (a pin on a placed block's metal too); `regenerateDevice` redraws
 one device with its overrides) and abuts two transistors (`abutInstances`). In the app,
 `app/src/model/layout-xl-store.ts` wires them (each one undo step), `LayoutInspector.tsx` is the
 inspector (Q), and the toolbar and ribbon show "Update from schematic" with a badge while the
@@ -816,7 +841,9 @@ Spacing to wide metal (`rules.wideSpacing`) is `spacingBetween` / `clearanceOf` 
 `core/layout-types.ts`: the assisted router, the DRD halos, shields, the pad ring's wiring and the
 array, duplicate and placement pitches use it, and `defaultRouteWidth` and the channel's tracks
 stay at most a package's narrowest wide-wire width (`wideWireThreshold`), so plain routing never
-needs the wider spacing.
+needs the wider spacing. `spacingBetween(…, {parallelRun: true})` applies a rule with a `runLength`
+only where the two run side by side past it, as the built-in DRC does: the pad ring's
+`pinApproaches` and `checkRouteWires` use it, so a pin between risers at a 2 µm pitch gets out.
 
 Keys 1–7 pick the package's metals bottom up. `commitRouteInMode` in `LayoutCanvas.tsx` commits
 a drawn route in the current mode. Above 20 000 shapes the canvas draws the mask shapes with the
@@ -1223,7 +1250,9 @@ the straps, nothing above `maxRouteLayer`), `buildPowerGrid` (rails, straps, via
 caps by the tap policy), `placeStandardCells` (barycentre attraction with bin-capped recursive
 spreading, `maxBinDensity` 0.75, Abacus legalisation in x order, or widest first into segments when the taps leave
 a wide cell no room, `selectRowPinPatterns` per row with a flip or a
-one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, `FIXED`
+one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, each buffer's
+fanout at most 16 or the buffer's Liberty `max_fanout` / `default_max_fanout` and the SDC's
+`set_max_fanout`, `clockBufferFanoutLimit`: IHP allows 8, `FIXED`
 trunks within `maxRouteLayer`, each L on the nearest tracks clear of the power grid, the I/O pins, cell
 metal and the tree's other trunks, so the router drops none), `estimateNetRcs` (MST RC from `layout.parasitics`), `repairPreRoute`
 (fanout/cap/slew buffering, then delay cells only where hold slack across SS/TT/FF is under skew

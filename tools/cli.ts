@@ -1,5 +1,6 @@
 // Latchworks headless CLI, for CI and automation:
 //
+//   node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
 //   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
@@ -83,7 +84,7 @@ import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, sourcesOf, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
-import type { Cell, Project } from "../core/model/types.ts";
+import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
 import { exportXschem } from "../core/model/xschem.ts";
 
 // ---------- project folders ----------
@@ -92,7 +93,7 @@ import { exportXschem } from "../core/model/xschem.ts";
 export function readProjectDir(dir: string): Project {
   const root = resolve(dir);
   const index = join(root, "project.json");
-  if (!existsSync(index)) throw new UsageError(`No Latchworks project in ${dir} (no project.json).`);
+  if (!existsSync(index)) throw new UsageError(`No Latchworks project in ${dir} (no project.json). Start one with the CLI command: new ${dir} --pdk <id>`);
   const realRoot = realpathSync(root);
   const files: Record<string, string> = { "project.json": readFileSync(index, "utf8") };
   const listed = JSON.parse(files["project.json"]) as { cells?: { file: string }[] };
@@ -119,7 +120,7 @@ export function readProjectDir(dir: string): Project {
   return fromFiles(files);
 }
 
-export function writeProjectDir(dir: string, project: Project): string[] {
+export function writeProjectDir(dir: string, project: Project, opts: { prune?: boolean } = {}): string[] {
   const files = toFiles(project);
   for (const [name, text] of Object.entries(files)) {
     const path = join(dir, name);
@@ -129,7 +130,7 @@ export function writeProjectDir(dir: string, project: Project): string[] {
     writeFileSync(path, text);
   }
   // A deleted or renamed RTL file goes from rtl/, as the app's save does.
-  pruneStaleRtl(dir, files);
+  if (opts.prune !== false) pruneStaleRtl(dir, files);
   return Object.keys(files);
 }
 
@@ -314,6 +315,8 @@ function parseArgs(argv: string[]): Args {
 
 const USAGE = `Latchworks CLI
 
+  new     <projectDir> --pdk <pdkId> [--name n]
+          starts an empty project (one empty cell, top) in the folder, for harden, the MCP server or the app
   check   <projectDir> [--cell name] [--json]
   sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
@@ -363,6 +366,22 @@ const USAGE = `Latchworks CLI
 interface Io {
   out: string[];
   err: string[];
+}
+
+/** An empty project in a folder: the PDK's default corner and one empty cell, as the app and the MCP server start one. */
+function cmdNew(a: Args, io: Io): number {
+  const dir = resolve(a.dir);
+  if (existsSync(join(dir, "project.json"))) throw new UsageError(`${dir} already holds a Latchworks project. Pick another folder.`);
+  const id = a.flags.pdk;
+  if (typeof id !== "string" || !listPdkIds().includes(id)) throw new UsageError(`Name the project's PDK with --pdk: ${listPdkIds().join(", ")}.`);
+  const pdk = loadPdk(id);
+  const name = typeof a.flags.name === "string" ? a.flags.name : dir.split(/[\\/]/).pop() || "design";
+  const project: Project = { format: "latchworks.project/0", name, pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [{ id: uid("c"), name: "top", parts: [], wires: [], sim: { ...defaultSim(), tran: false, op: true } }] };
+  mkdirSync(dir, { recursive: true });
+  // RTL already in the folder's rtl/ is the project's (read back with it), never pruned here.
+  writeProjectDir(dir, project, { prune: false });
+  io.out.push(`${name}: a new ${pdk.manifest.name} project in ${dir}`);
+  return 0;
 }
 
 function load(dir: string) {
@@ -919,7 +938,7 @@ function cmdExport(a: Args, io: Io): number {
         writeFileSync(f, bundle.zipBytes);
         written.push(f);
       }
-      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck: ${i.label}: ${i.detail}`);
+      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
     } else {
       if (!listTestbenches(cell).some((t) => t.specs?.measurements.length) && typeof a.flags.cell !== "string") continue;
       const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
@@ -1886,7 +1905,8 @@ async function cmdHarden(a: Args, io: Io): Promise<number> {
     const s = macroSummary(m.manifest);
     io.out.push(`${s.cell}: hardened on ${pdk.manifest.name} with ${r.engine}: ${s.sizeUm[0]} × ${s.sizeUm[1]} µm, ${s.cells} cells`);
     for (const st of r.harden.steps) io.out.push(`  ${st.step.padEnd(12)} ${st.detail}`);
-    for (const [c, w] of Object.entries(worst)) io.out.push(`  ${c.padEnd(12)} worst setup slack ${w.setup ?? "–"} ns, hold ${w.hold ?? "–"} ns`);
+    const ns = (v: number | null | undefined) => (typeof v === "number" ? String(Number(v.toFixed(3))) : "–");
+    for (const [c, w] of Object.entries(worst)) io.out.push(`  ${c.padEnd(12)} worst setup slack ${ns(w.setup)} ns, hold ${ns(w.hold)} ns`);
     io.out.push(`  equivalence  ${r.equivalence.ran ? (r.equivalence.equivalent ? "proven by Yosys" : "failed") : "structural only"}`);
     io.out.push(`  content hash ${s.contentHash}`);
     for (const w of r.warnings) io.out.push(`  warning: ${w}`);
@@ -1963,6 +1983,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
     } else {
       if (a.cmd === "addons") code = await cmdAddons(a, io);
       else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
+      else if (a.cmd === "new") code = cmdNew(a, io);
       else if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);

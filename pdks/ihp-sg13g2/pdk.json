@@ -2968,7 +2968,8 @@
     "lvsBlackBox": {
       "lef": "cells/lef/sg13g2_io.lef",
       "cells": ["io_corner", "io_fill1", "io_fill2", "io_fill5", "io_fill10", "io_fill20", "io_analog", "io_in", "io_out4", "io_vdd", "io_vss", "io_iovdd", "io_iovss"],
-      "fromPins": ["npn13G2", "npn13G2L", "npn13G2V", "diodevdd_2kv", "diodevdd_4kv", "diodevss_2kv", "diodevss_4kv"]
+      "fromPins": ["npn13G2", "npn13G2L", "npn13G2V", "diodevdd_2kv", "diodevdd_4kv", "diodevss_2kv", "diodevss_4kv"],
+      "magicOpaque": "Magic's IHP rules do not describe the sg13g2_io library from the inside: on the cells' full geometry its DRC reports \"This layer can't abut or partially overlap between subcells\" wherever an input, output or I/O ground pad meets its neighbour (over a hundred per pad), and \"Can't overlap those layers\" inside the pads, where IHP's KLayout DRC deck finds nothing. The KLayout DRC deck checks the cells' real geometry, and the built-in DRC keeps your shapes out of them."
     },
     "padRing": {
       "library": "sg13g2_io",

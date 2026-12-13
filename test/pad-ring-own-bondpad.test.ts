@@ -382,7 +382,8 @@ test("Magic DRC reads the ring cells as abstract views and says so; KLayout DRC 
   assert.equal(signoffAbstractLef(sky, chip, ["drc-klayout"]), null);
   assert.equal(signoffAbstractLef(sky, core, ["drc-magic", "lvs-netgen"]), null);
   const magic = buildSignoffJob("drc-magic", { pdk: sky, layout: chip });
-  assert.deepEqual(magic.abstractCells, { structures: opaque, why: L.lvsBlackBox!.magicOpaque });
+  assert.deepEqual([magic.abstractCells!.structures, magic.abstractCells!.why], [opaque, L.lvsBlackBox!.magicOpaque]);
+  assert.ok(magic.abstractCells!.ours!.length, "the ring's wires land on the pads' pins, inside their boxes");
   const tcl = fileOf(magic, "drc.tcl").split("\n");
   assert.ok(tcl.indexOf("lef read abstracts.lef") >= 0 && tcl.indexOf("lef read abstracts.lef") < tcl.indexOf("gds noduplicates true") && tcl.indexOf("gds noduplicates true") < tcl.indexOf(`gds read ${chip.name}.gds`), tcl.join("; "));
   assert.doesNotMatch(fileOf(magic, "abstracts.lef"), /\bOBS\b/);

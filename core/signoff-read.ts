@@ -321,21 +321,22 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   if (run.steps.length < job.steps.length || run.steps.some((s) => s.code !== 0)) return failedStep("stopped with an error");
   // Findings inside a device's marker of a rule the package exempts there (`markerExempt`) are
   // listed apart and do not count.
-  const drcReport = (all: SignoffFinding[]): SignoffReport => {
+  // `mine`: findings on the layout's own shapes that lie inside a foundry cell's box (a wire landing on a pad read as its abstract view): yours, not the cell's.
+  const drcReport = (all: SignoffFinding[], mine?: Set<SignoffFinding>): SignoffReport => {
     const areas = job.exemptAreas ?? [];
     const exemptOf = (f: SignoffFinding) => (f.bbox ? areas.find((a) => a.rules.includes(f.rule) && f.bbox!.x1 >= a.box.x1 && f.bbox!.x2 <= a.box.x2 && f.bbox!.y1 >= a.box.y1 && f.bbox!.y2 <= a.box.y2) : undefined);
     const exempt = all.flatMap((f) => {
       const a = exemptOf(f);
       return a ? [{ ...f, exempt: a.why, fix: `Nothing to do: ${a.why}` }] : [];
     });
-    if (!exempt.length) return drcCounted(all);
-    const r = drcCounted(all.filter((f) => !exemptOf(f)));
+    if (!exempt.length) return drcCounted(all, mine);
+    const r = drcCounted(all.filter((f) => !exemptOf(f)), mine);
     const k = exempt.length, rules = [...new Set(exempt.map((f) => f.rule))].join(", ");
     const said = `${k} finding${k === 1 ? "" : "s"} of ${rules} inside ${[...new Set(exempt.map((f) => areas.find((a) => a.why === f.exempt)?.device))].join(", ")}'s marker${k === 1 ? "" : "s"} ${k === 1 ? "is" : "are"} not counted: ${exempt[0].exempt}`;
     return { ...r, findings: [...r.findings, ...exempt], summary: `${r.summary.replace(/\.$/, "")} (${k} exempt inside device markers).`, note: r.note ? `${r.note} ${said}` : said };
   };
-  const drcCounted = (findings: SignoffFinding[]): SignoffReport => {
-    const placed = inFoundryCells(findings, job.foundryCells);
+  const drcCounted = (findings: SignoffFinding[], mine?: Set<SignoffFinding>): SignoffReport => {
+    const placed = inFoundryCells(findings, job.foundryCells).map((p, i) => (mine?.has(findings[i]) ? findings[i] : p));
     const theirs = placed.filter((f) => f.foundryCell), ours = placed.length - theirs.length;
     const n = (k: number) => `${k} violation${k === 1 ? "" : "s"}`;
     const record = foundryRecord(placed, job.foundryCells ?? []);
@@ -377,11 +378,24 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   if (job.check === "drc-magic") {
     const { findings, done } = parseMagicDrc(run.outputs[MAGIC_DRC_OUT] ?? "", job.check);
     if (!done) return failedStep("stopped before the check finished");
-    const report = drcReport(findings);
-    if (!job.abstractCells?.structures.length || report.status !== "ran") return report;
+    if (!job.abstractCells?.structures.length) return drcReport(findings);
+    // A finding wholly inside a cell read as its abstract view is of the view's own pins (an
+    // abstract leaves out the metal that joins them: IHP's corner rails meet only at a point),
+    // unless it touches a shape of yours there (a wire landing on a pad's pin), which stays. Left out, and said.
+    const abstract = new Set(job.abstractCells.structures);
+    const ours = job.abstractCells.ours ?? [];
+    const where = inFoundryCells(findings, job.foundryCells);
+    const mine = (f: SignoffFinding) => !!f.bbox && ours.some((b) => b.x1 <= f.bbox!.x2 && f.bbox!.x1 <= b.x2 && b.y1 <= f.bbox!.y2 && f.bbox!.y1 <= b.y2);
+    const inAbstract = findings.map((_, i) => abstract.has(where[i].foundryCell ?? ""));
+    const yours = new Set(findings.filter((f, i) => inAbstract[i] && mine(f)));
+    const kept = findings.filter((f, i) => !inAbstract[i] || yours.has(f));
+    const left = findings.length - kept.length;
+    const report = drcReport(kept, yours);
+    if (report.status !== "ran") return report;
     // The foundry's ring cells were read as abstract views: say what that covers.
-    const said = `The foundry's ring cells (${job.abstractCells.structures.join(", ")}) were read as abstract views, their pins only, so this run checked your own wiring and the core against the cells' pins. ${job.abstractCells.why}`;
-    return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells as abstract views).`, note: report.note ? `${report.note} ${said}` : said };
+    const leftOut = left ? ` ${left} finding${left === 1 ? "" : "s"} wholly inside them (${[...new Set(where.filter((f, i) => inAbstract[i] && !yours.has(findings[i])).map((f) => f.foundryCell!))].join(", ")}) ${left === 1 ? "is" : "are"} of the abstract views' own pins, which leave out the metal joining them, and ${left === 1 ? "was" : "were"} left out.` : "";
+    const said = `The foundry's ring cells (${job.abstractCells.structures.join(", ")}) were read as abstract views, their pins only, so this run checked your own wiring and the core against the cells' pins.${leftOut} ${job.abstractCells.why}`;
+    return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells as abstract views${left ? `; ${left} inside them left out` : ""}).`, note: report.note ? `${report.note} ${said}` : said };
   }
   if (job.check === "antenna-magic") {
     const { findings, done } = parseMagicAntenna(run.outputs[MAGIC_ANTENNA_OUT] ?? "", job.check);
@@ -635,7 +649,8 @@ function inFoundryCells(findings: SignoffFinding[], cells: SignoffFoundryCell[] 
  * differing layout device with its like-for-like schematic device.
  */
 export interface KlayoutDeviceDifferences {
-  layout: { device: string; values: Record<string, number>; at: { x: number; y: number } | null }[];
+  /** `parts`: where the devices KLayout combined into this one lie (a tie merged along the ring), when it combined any. */
+  layout: { device: string; values: Record<string, number>; at: { x: number; y: number } | null; parts?: { x: number; y: number }[] }[];
   schematic: { device: string; values: Record<string, number> }[];
 }
 
@@ -644,22 +659,33 @@ export function klayoutLvsDeviceDifferences(text: string): KlayoutDeviceDifferen
   const at = text.search(/^Z\(/m), layoutEnd = text.search(/^H\(/m);
   if (at < 0 || layoutEnd < 0) return null;
   const unit = Number(/^\s*U\(([\d.eE+-]+)\)/m.exec(text)?.[1] ?? "0.001") * 1000;
-  type Dev = { device: string; values: Record<string, number>; at: { x: number; y: number } | null };
+  type Dev = { device: string; values: Record<string, number>; at: { x: number; y: number } | null; parts?: { x: number; y: number }[] };
   const devices = (part: string, placed: boolean) => {
     const out = new Map<string, Dev>();
     let open: Dev | null = null;
+    // The combined devices' offsets from the device's own position, which follows them.
+    let offsets: { x: number; y: number }[] = [];
+    // A combined device line in another form than read here: its parts are unknown, so none are given.
+    let unread = false;
     for (const line of part.split(/\r?\n/)) {
       const d = /^  D\((\d+) (\S+)/.exec(line);
       if (d) {
         open = { device: d[2].replace(/^D\$/, "").replace(/\$\d+$/, "").toLowerCase(), values: {}, at: null };
         out.set(d[1], open);
+        offsets = [];
+        unread = false;
         continue;
       }
       if (!open) continue;
       if (/^  \)/.test(line)) {
+        const at = open.at;
+        if (at && offsets.length && !unread) open.parts = offsets.map((o) => ({ x: at.x + o.x, y: at.y + o.y }));
         open = null;
         continue;
       }
+      const sub = placed && /^   D\(\S+ Y\((?:[rm]\d+ )?(?:\*[\d.]+ )?(-?\d+) (-?\d+)\)\)/.exec(line);
+      if (sub) offsets.push({ x: Number(sub[1]) * unit, y: Number(sub[2]) * unit });
+      else if (placed && /^   D\(/.test(line)) unread = true;
       const y = placed && /^   Y\((-?\d+) (-?\d+)\)/.exec(line);
       if (y) open.at = { x: Number(y[1]) * unit, y: Number(y[2]) * unit };
       const e = /^   E\((\w+) ([-\d.eE+]+)\)/.exec(line);
@@ -718,8 +744,15 @@ export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffF
   const same = (want: Record<string, number>, got: Record<string, number>) => Object.entries(want).every(([k, v]) => got[k] !== undefined && Math.abs(got[k] - v) <= 1e-9 * Math.max(1, Math.abs(v)));
   const vals = (p: Record<string, number>) => Object.entries(p).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
   const schematic = [...found.schematic];
+  const cellAt = (p: { x: number; y: number }) => cells.find((c) => p.x >= c.box.x1 && p.x <= c.box.x2 && p.y >= c.box.y1 && p.y <= c.box.y2);
   for (const d of found.layout) {
-    const c = d.at && cells.find((c) => d.at!.x >= c.box.x1 && d.at!.x <= c.box.x2 && d.at!.y >= c.box.y1 && d.at!.y <= c.box.y2);
+    let c = d.at && cellAt(d.at);
+    // A tie merged along a side of the ring sits, for KLayout, at the merged shape's centre (inside
+    // the ring on a large die): it is in the ring when every tie it merged is, and counts as the first's.
+    if (!c && mergedTies.includes(d.device) && d.parts?.length) {
+      const in_ = d.parts.map(cellAt);
+      if (in_.every(Boolean)) c = in_[0];
+    }
     if (!c) {
       differences.push(`a ${d.device} device (${vals(d.values)}) ${d.at ? `at (${(d.at.x / 1000).toFixed(3)}, ${(d.at.y / 1000).toFixed(3)}) µm, outside the foundry's cells` : "with no place"}`);
       continue;

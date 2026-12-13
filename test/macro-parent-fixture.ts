@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { projectMacroCells, projectMacroPrechecks, provideMacroFiles } from "../core/digital-macro-node.ts";
 import { macroPortName } from "../core/layout-macro.ts";
+import { generatePadRing, suggestPads } from "../core/pad-ring.ts";
 import { computeRatsnest, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { techDir, type LoadedPdk } from "../core/pdk-node.ts";
@@ -14,7 +15,7 @@ import { runSignoffJob } from "../core/physical-tools.ts";
 import { buildSignoffJob, readSignoffRun, type SignoffCheck } from "../core/signoff.ts";
 import { mos } from "./layout-fixtures.ts";
 
-export function placeMacroInParent(pdk: LoadedPdk, proj: string, name: string, decks: SignoffCheck[], swap: [string, string] = ["rst_n", "en"]): void {
+export function placeMacroInParent(pdk: LoadedPdk, proj: string, name: string, decks: SignoffCheck[], swap: [string, string] = ["rst_n", "en"], opts: { padRingDecks?: SignoffCheck[] } = {}): void {
   const { cells, skipped } = projectMacroCells(proj, pdk);
   const macro = cells[name];
   assert.ok(macro, skipped.join("\n"));
@@ -43,7 +44,8 @@ export function placeMacroInParent(pdk: LoadedPdk, proj: string, name: string, d
   assert.ok(parent.refs?.some((r) => r.cell === name), parent.notes.join("\n"));
   assert.deepEqual(computeRatsnest(parent), [], parent.notes.join("\n"));
   assert.deepEqual(runDrc(parent).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
-  assert.equal(runLvs(good, parent, { pdk }).verdict, "clean");
+  const lvsGood = runLvs(good, parent, { pdk });
+  assert.equal(lvsGood.verdict, "clean", lvsGood.netMismatches.map((m) => m.message).join("\n"));
   provideMacroFiles(proj, parent, pdk);
   // The tapeout precheck reads the macro's own sign-off record (the caller signed it off).
   const pre = projectMacroPrechecks(proj, parent, pdk, "0");
@@ -67,6 +69,24 @@ export function placeMacroInParent(pdk: LoadedPdk, proj: string, name: string, d
   [swapped[a], swapped[b]] = [swapped[b], swapped[a]];
   assert.equal(runLvs(circuit(swapped), parent, { pdk }).verdict, "mismatch", "the built-in LVS checks the macro's pins");
   for (const check of decks.filter((d) => d.startsWith("lvs"))) assert.equal(run(check, circuit(swapped)).r.clean, false, `${check}: ${swap.join(" and ")} swapped at the macro`);
+
+  // The parent in the package's pad ring: the chip, macro and pads together, through the decks
+  // given (KLayout LVS runs such a chip in the deck's own mode, the macro's standard cells too).
+  if (opts.padRingDecks?.length) {
+    const ring = generatePadRing(parent, pdk, { pads: suggestPads(parent, pdk) });
+    const chip = ring.layout;
+    assert.ok(chip.chip?.pads.length, ring.notes?.join("\n"));
+    provideMacroFiles(proj, chip, pdk);
+    for (const check of opts.padRingDecks) {
+      const { job, r } = run(check, good, chip);
+      console.log(`# ${name} in an analog parent in the pad ring, ${check}: ${r.summary}`);
+      assert.equal(r.clean, true, `${check}: ${r.summary}\n${r.note ?? ""}\n${r.findings.slice(0, 5).map((f) => f.rule + " " + f.message).join("\n")}\n${r.clean ? "" : r.log.slice(-2000)}`);
+      if (check.startsWith("lvs")) {
+        assert.deepEqual(job.macros, [name]);
+        assert.equal(run(check, circuit(swapped), chip).r.clean, false, `${check} on the chip: ${swap.join(" and ")} swapped at the macro`);
+      }
+    }
+  }
 
   // The inverter's transistors in the cell itself, beside the macro: laid out as a block of their own.
   const flat = { ...good, instances: [...good.subcircuits![0].instances.map((d) => ({ ...d, conn: Object.fromEntries(Object.entries((d as { conn: Record<string, string> }).conn).map(([k, v]) => [k, v === "in" ? "clkin" : v === "out" ? "clk" : v])) })), good.instances[1]], subcircuits: [] } as unknown as Circuit;

@@ -171,7 +171,7 @@ test("IHP hardened counter: clean SS/TT/FF STA, Magic DRC, KLayout DRC, Netgen L
     const saved = signoffMacro(proj, layout.name, pdk, { checks: DECKS });
     assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => `${r.summary} ${r.findings.slice(0, 3).map((f) => f.message).join("; ")}`).join("\n"));
     assert.ok(saved.recorded);
-    placeMacroInParent(pdk, proj, layout.name, DECKS);
+    placeMacroInParent(pdk, proj, layout.name, DECKS, undefined, { padRingDecks: ["lvs-klayout", "lvs-netgen", "drc-magic"] });
   } finally {
     rmSync(proj, { recursive: true, force: true });
   }

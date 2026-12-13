@@ -9,7 +9,8 @@ import { buildNetlist, type Circuit, type DeviceInstance, type Subcircuit } from
 import { fingerKey, findDevice, lvsNaming } from "./pdk.ts";
 import { chipCore, padRingCircuit } from "./pad-ring.ts";
 import { harnessCircuit, harnessGroundName } from "./harness.ts";
-import { flattenLayout, layoutLibrary } from "./layout-spatial.ts";
+import { flattenLayout, layoutLibrary, overlaps } from "./layout-spatial.ts";
+import type { Box } from "./layout-types.ts";
 import { foundryCellsOf, foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
 import { macroPortName, placedMacros, rawSubcktPorts } from "./layout-macro.ts";
 import type { Pdk, PdkSignoffTool } from "./pdk.ts";
@@ -619,9 +620,39 @@ export function macroLvsSchematic(pdk: Pdk, layout: LayoutCell, circuit: Circuit
   return { circuit: { ...circuit, instances, subcircuits, rawSubckts }, text: [dec.decode(lib), ...cdls].join("\n"), flat, cells: macros.map((f) => f.cell) };
 }
 
+/**
+ * A netlist without the instances of its empty subcircuits (a standard-cell filler):
+ * Netgen in black-box mode (a chip with a pad ring) keeps an empty subcircuit as a box to match,
+ * while Magic's extraction has nothing of such a cell, so every filler would be one too many.
+ */
+export function withoutEmptyCellInstances(text: string): string {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const empty = new Set<string>();
+  let cur: string | null = null, body = false;
+  for (const l of lines) {
+    const m = /^\s*\.subckt\s+(\S+)/i.exec(l);
+    if (m) [cur, body] = [m[1].toLowerCase(), false];
+    else if (/^\s*\.ends\b/i.test(l)) {
+      if (cur && !body) empty.add(cur);
+      cur = null;
+    } else if (cur && l.trim() && !/^\s*[*+]/.test(l)) body = true;
+  }
+  if (!empty.size) return text;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let j = i;
+    while (j + 1 < lines.length && /^\s*\+/.test(lines[j + 1])) j++;
+    const words = lines.slice(i, j + 1).join(" ").replace(/^\s*\+/gm, " ").split(/\s+/).filter((w) => w && w !== "/" && w !== "+" && !w.includes("="));
+    const drop = /^x/i.test(words[0] ?? "") && words.length > 1 && empty.has(words[words.length - 1].toLowerCase());
+    if (!drop) out.push(...lines.slice(i, j + 1));
+    i = j;
+  }
+  return out.join("\n");
+}
+
 /** A schematic netlist with the macros' netlists (in the deck's form) before the cell's own subcircuit, the flat cells opened up. */
 function withMacroNetlists(schematic: string, macro: NonNullable<ReturnType<typeof macroLvsSchematic>>, pdk: Pdk, cell: string, deck: "netgen" | "klayout"): string {
-  const conv = deck === "klayout" ? klayoutElementNetlist(macro.text, pdk) : subcircuitDeviceNetlist(macro.text, pdk);
+  const conv = deck === "klayout" ? klayoutElementNetlist(macro.text, pdk) : withoutEmptyCellInstances(subcircuitDeviceNetlist(macro.text, pdk));
   const lines = schematic.split("\n");
   const at = lines.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell.replace(/[$]/g, "\\$")}(\\s|$)`, "i").test(l));
   const out = [...lines.slice(0, Math.max(0, at)), `* hardened macros (${macro.cells.join(", ")}): the standard-cell netlist and each macro's powered CDL`, conv, ...lines.slice(Math.max(0, at))].join("\n");
@@ -770,6 +801,16 @@ export function inlineSubcktInstances(text: string, names: string[]): string {
 }
 
 /** The job for one check. Throws with a plain message when the PDK has no deck for it. */
+/** The boxes of a layout's own shapes (not a placed foundry cell's stand-in, no keep-out) that overlap one of `boxes`. */
+function ownShapesIn(layout: LayoutCell, boxes: Box[]): Box[] {
+  if (!boxes.length) return [];
+  const flat = flattenLayout(layout);
+  const foundry = (flat.opaque ?? []).map((o) => `${o.id}/`);
+  return flat.shapes
+    .filter((s) => s.layer !== "BOUNDARY" && s.role !== "keepout" && !foundry.some((p) => s.id.startsWith(p)) && boxes.some((b) => overlaps(s, b)))
+    .map((s) => ({ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }));
+}
+
 export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   const job = buildJob(check, input);
   const lvs = signoffChecks(input.pdk).find((c) => c.check === check)?.kind === "lvs";
@@ -796,7 +837,8 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   // An inductor this check cannot compare goes without its coil (Magic reads one as a wire joining its ports).
   const cutCoils = check === "lvs-netgen" && uncomparedDevices(pdk, layout, check).some((u) => pdk.layout?.devices?.[u.device]?.spiral);
   const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(input.gds ? input.gds.bytes : exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}), ...(cutCoils ? { cutCoils } : {}) })) };
-  const cells = signoffFoundryCells(layout, { pdk, check });
+  // A cell read as its abstract view shows nothing of its inside: what the package records there is not expected.
+  const cells = signoffFoundryCells(layout, { pdk, check }).map((c) => (drcBoxed.includes(c.structure) && c.expected ? (({ expected: _, ...rest }) => rest)(c) : c));
   const texts = check === "lvs-klayout" ? devicePortTexts(pdk, layout) : [];
   const exempt = markerExemptAreas(pdk, layout, check);
   const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}), ...(kept.length ? { hierarchical: kept } : {}), ...(cutCoils ? { coilsCut: true } : {}), ...(texts.length ? { portTexts: texts } : {}), ...(exempt.length ? { exemptAreas: exempt } : {}) };
@@ -808,7 +850,7 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
       if (!lef) throw new Error(`The foundry cells' LEF (${lefFile}) of the ${pdk.id} package is not installed, and Magic DRC reads the pad, corner and filler cells from it. Run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app), then run the check again.`);
       return {
         ...base,
-        abstractCells: { structures: drcBoxed, why: pdk.layout!.lvsBlackBox!.magicOpaque! },
+        abstractCells: { structures: drcBoxed, why: pdk.layout!.lvsBlackBox!.magicOpaque!, ours: ownShapesIn(layout, cells.filter((c) => drcBoxed.includes(c.structure)).map((c) => c.box)) },
         files: [gds, { name: LVS_ABSTRACTS, text: abstractLef(new TextDecoder().decode(lef)) }, { name: "drc.tcl", text: magicDrcScript(cell, t.style, true) }],
         steps: [{ tool: "magic", args: magicArgs(t, "drc.tcl"), env: toolEnv(t) }],
         outputs: [MAGIC_DRC_OUT],
@@ -870,7 +912,11 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
     const t = so.klayoutLvs!;
     const vars = { gds: `${cell}.gds`, report: KLAYOUT_LVS_REPORT, cell, schematic: LVS_SCHEMATIC, netlist: KLAYOUT_LVS_LAYOUT };
     const chipVars = layout.chip?.pads.length ? pdk.layout?.padRing?.lvsVariables : undefined;
-    const rd = Object.entries({ ...(t.variables ?? {}), ...(kept.length ? (t.hierarchicalVariables ?? {}) : {}), ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
+    // A chip's full run keeps the deck's own mode even with standard cells or macros kept whole:
+    // hierarchically, the foundry's pad cells do not compare cell by cell (their CDL's `sub!` inside
+    // each sub-cell, ties merged where the cells abut). Its core step below runs hierarchically.
+    const hier = kept.length && !layout.chip?.pads.length ? (t.hierarchicalVariables ?? {}) : {};
+    const rd = Object.entries({ ...(t.variables ?? {}), ...hier, ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
     const chip = { ...base, ...dummyInfo, ...macroInfo, files: [gds, { name: LVS_SCHEMATIC, text: mac(klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports), cell, "klayout") }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
     const step: SignoffStep = { tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) };
     if (!layout.chip?.pads.length) return { ...chip, steps: [step] };

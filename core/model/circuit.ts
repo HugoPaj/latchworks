@@ -124,6 +124,11 @@ function expandedCellPorts(cell: Cell): { portName: string; bits: string[]; spic
   });
 }
 
+/** A cell's pins as the netlist's net names: buses expanded, names as `spiceNetName` writes them (`d[1:0]` → `d_1`, `d_0`). */
+export function cellSpicePorts(cell: Cell): string[] {
+  return [...new Set(expandedCellPorts(cell).flatMap((p) => p.spicePorts))];
+}
+
 interface BuildCtx {
   env: Env;
   subcircuits: Subcircuit[];

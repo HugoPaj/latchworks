@@ -510,6 +510,10 @@ test("tapeout precheck fails on area, missing pins, missing power, DRC and broke
   assert.match(drcOnly.items.find((i) => i.id === "signoff")!.detail, /no foundry LVS/);
   const tiny = { ...caravel, id: "tiny", dieWidth: 5, dieHeight: 5 };
   assert.equal(runTapeoutPrecheck({ template: tiny, layout: r.layout }).items.find((i) => i.id === "area")!.status, "fail");
+  // a die of less area than the budget but longer than its side: fails, saying which and what to do
+  const long = runTapeoutPrecheck({ template: { ...caravel, dieWidth: 1000, dieHeight: 1000 }, layout: { ...r.layout, bbox: { x1: 0, y1: 0, x2: 1_170_000, y2: 770_000 } } }).items.find((i) => i.id === "area")!;
+  assert.equal(long.status, "fail");
+  assert.match(long.detail, /^1170\.0 × 770\.0 µm does not fit in .*'s 1000 × 1000 µm\. Make the layout smaller \(a chip: spread its pads over all four sides/);
   const tt = SHUTTLE_TEMPLATES.find((t) => t.id === "tinytapeout")!;
   const wrongIface = runTapeoutPrecheck({ template: tt, layout: r.layout, gds: r.gds });
   assert.equal(wrongIface.items.find((i) => i.id === "pins")!.status, "fail", "counter4 lacks ui_in / uo_out");

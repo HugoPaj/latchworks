@@ -31,6 +31,7 @@ import {
   removeFillersAndDecaps,
   repairPreRoute,
   synthesizeClockTree,
+  clockBufferFanoutLimit,
   timePlacedDesign,
   type PnrContext,
   type PnrDesign,
@@ -544,6 +545,34 @@ test("synthesizeClockTree: a balanced, fanout-capped tree with fixed trunks with
   assert.throws(() => synthesizeClockTree(low, ctx, { clockPort: "clk", clockLayers: { v: "MET5" } }), /Clock layer met4 \(MET5\) is above the highest routing layer met3 \(MET4\)/);
   const ok = synthesizeClockTree(low, ctx, { clockPort: "clk" });
   assert.ok(ok.routes.every((r) => r.segments.every((s) => METAL_STACK.indexOf(s.layer) <= METAL_STACK.indexOf("MET4"))));
+});
+
+test("synthesizeClockTree: without maxFanout, no buffer drives more than its Liberty or the SDC allows", () => {
+  const { ctx } = setup();
+  const { design } = placedAdder();
+  // The library's default_max_fanout (IHP's sg13g2_stdcell says 8): the sign-off STA flags a tree buffer above it.
+  const capped = (lib: (typeof CORNERS)[number]["libraries"][number]) => ({ ...lib, defaultMaxFanout: 8 });
+  const libLimited: PnrTiming = { corners: CORNERS.map((c) => ({ ...c, libraries: c.libraries.map(capped) })), sdc: SDC };
+  assert.equal(clockBufferFanoutLimit("syn_clkbuf_1", "X", libLimited), 8);
+  assert.equal(clockBufferFanoutLimit("syn_clkbuf_1", "X", TIMING), undefined);
+  const tree = (timing: PnrTiming) => {
+    const cts = synthesizeClockTree(design, ctx, { timing });
+    const n = cts.design.netlist;
+    const loads = n.instances.filter((i) => i.cell === "syn_clkbuf_1").map((b) => n.instances.filter((i) => Object.entries(i.pins).some(([p, v]) => v === b.pins.X && p !== "X")).length);
+    return { cts, worst: Math.max(...loads) };
+  };
+  const free = tree(TIMING);
+  assert.equal(free.cts.maxFanout, 16, "no limit given: 16");
+  assert.ok(free.worst > 8, `20 flops behind one level of buffers (${free.worst})`);
+  const lib = tree(libLimited);
+  assert.equal(lib.cts.maxFanout, 8);
+  assert.ok(lib.worst <= 8, `${lib.worst}`);
+  assert.equal(timePlacedDesign(lib.cts.design, ctx, libLimited).fanoutViolations.filter((v) => v.pin.startsWith("cts_")).length, 0);
+  // The SDC's set_max_fanout counts too, and an explicit maxFanout wins.
+  const sdcLimited = tree({ corners: CORNERS, sdc: `${SDC}set_max_fanout 5 [current_design]\n` });
+  assert.equal(sdcLimited.cts.maxFanout, 5);
+  assert.ok(sdcLimited.worst <= 5);
+  assert.equal(synthesizeClockTree(design, ctx, { timing: libLimited, maxFanout: 12 }).maxFanout, 12);
 });
 
 // ---------- repair ----------

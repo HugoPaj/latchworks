@@ -153,6 +153,8 @@ for (const pdk of PDKS) {
     const opts = { ports: ["a", "b", "c", "z"], name: "chain" };
     const r1 = eco(pdk, chain(), chain(["y1", "b", "y2"]), opts, "rewire X2");
     assert.deepEqual(r1.summary.rewired, ["X2"]);
+    // The pins standing on X1's metal (a, b) stay; c, which no block uses now, goes.
+    assert.deepEqual(r1.layout.pins.map((p) => p.net).filter((n) => /^[abcz]$/.test(n)).sort(), ["a", "b", "z"]);
     const r2 = eco(pdk, chain(), chain(undefined, true), opts, "add X3");
     assert.deepEqual(r2.summary.added, ["X3"]);
     const r3 = eco(pdk, chain(), chain(undefined, false, true), opts, "drop X1");

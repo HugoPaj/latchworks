@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeRatsnest, exportGds, generateLayoutFromCell, runDrc, runLvs, type Box, type LayoutCell } from "../core/layout.ts";
 import { checkChipRing } from "../core/chip-ring.ts";
+import { checkRouteWires, pinApproaches } from "../core/pad-ring-route.ts";
+import { spacingBetween } from "../core/layout-types.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds, type GdsCell } from "../core/gds.ts";
 import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
@@ -104,6 +106,56 @@ test("a suggested pad plan gives every signal port a pad and the ring its suppli
   const signals = pads.filter((p) => pr.kinds[p.kind].role === "signal").map((p) => p.net).sort();
   assert.deepEqual(signals, core.ports.filter((p) => p !== "vdd" && p !== "0").sort());
   for (const req of pr.required!) assert.ok(pads.some((p) => p.kind === req), req);
+});
+
+test("a suggested pad plan puts a port on a macro's input on a digital input pad and one on its output on a digital output pad", () => {
+  // The inverter's core with a stand-in macro placed on its nets: in drives the macro's a, out is the macro's y.
+  const macro: LayoutCell = { ...core, name: "m", shapes: [], pins: [], refs: [], library: {}, devices: [], terminals: [], foundry: { cell: "m", file: "macros/m/m.gds", structure: "m", label: "m", macro: { contentHash: "0", cdl: "macros/m/m.cdl", powerNet: "VDD", groundNet: "VSS", pinDirections: { a: "input", y: "output" } } } } as LayoutCell;
+  const withMacro = (nets: Record<string, string>): LayoutCell => ({ ...core, refs: [{ id: "XM", cell: "m", x: 0, y: 0, nets }], library: { m: macro } });
+  const kinds = (c: LayoutCell) => Object.fromEntries(suggestPads(c, ihp).filter((p) => p.net).map((p) => [p.net, p.kind]));
+  assert.deepEqual(kinds(core), { in: "analog", out: "analog" }, "no macro: analog pads");
+  const k = kinds(withMacro({ a: "in", y: "out" }));
+  assert.equal(pr.kinds[k.in].label, "Digital input");
+  assert.equal(pr.kinds[k.out].label, "Digital output 4 mA");
+  // A net the macro drives is an output, even where it also feeds another macro input.
+  assert.deepEqual(kinds(withMacro({ a: "out", y: "out" })), { in: "analog", out: k.out });
+  // A macro input that a transistor's drain is on (the inverter's out) keeps its analog pad: an input pad would drive it too.
+  assert.deepEqual(kinds(withMacro({ a: "out" })), { in: "analog", out: "analog" });
+});
+
+test("a core pin between two wide risers gets out when they run beside its way out for less than the wide-metal rule's run length (IHP Mn.e)", () => {
+  const rules = core.rules;
+  const ws = rules.wideSpacing!.find((r) => r.layer === "MET2" && r.runLength)!;
+  assert.ok(ws && ws.value > rules.minSpacing.MET2!, "IHP's Mn.e: wider spacing past 1 µm of parallel run");
+  // A pin at the north edge, 395 nm wide (a wide wire as the ring draws it), with a riser of
+  // another net (400 nm, wide) at the plain minimum spacing beside it, ending 195 nm below the edge.
+  const top = 20000, space = rules.minSpacing.MET2!;
+  const cell = (riserTop: number, pinBottom: number): LayoutCell => ({
+    ...core,
+    shapes: [
+      { id: "a", layer: "MET2", net: "a", x1: 10000, y1: 0, x2: 10395, y2: top },
+      { id: "b", layer: "MET2", net: "b", x1: 10395 + space, y1: 0, x2: 10395 + space + 400, y2: riserTop },
+      { id: "B", layer: "BOUNDARY", x1: 0, y1: 0, x2: 30000, y2: top, role: "cell" },
+    ],
+    pins: [{ name: "a", net: "a", layer: "MET2", x1: 10000, y1: pinBottom, x2: 10395, y2: top }],
+    refs: [],
+    library: {},
+    devices: [],
+    terminals: [],
+    bbox: { x1: 0, y1: 0, x2: 30000, y2: top },
+  });
+  const short = cell(top - 195, top - 395);
+  assert.deepEqual(spacingBetween(rules, "MET2", short.shapes[0], short.shapes[1]), ws.value, "a halo keeps the wide spacing");
+  assert.equal(spacingBetween(rules, "MET2", short.pins[0], short.shapes[1], { parallelRun: true }), space, "side by side for 0.2 µm: the plain minimum");
+  assert.ok(pinApproaches(short, pr.route.width).get("a")!.includes("N"));
+  // The ring's last piece, from the pin out past the edge.
+  const stub = (c: LayoutCell) => [{ layer: "MET2" as const, net: "a", box: { x1: 10000, x2: 10395, y1: c.pins[0].y1, y2: top + 10000 } }];
+  const at = { x: 0, y: 0 };
+  assert.doesNotThrow(() => checkRouteWires(stub(short), short, at, short.bbox, rules, "the pad ring"));
+  // Beside it for 2 µm: the wide spacing applies, and the way out is refused.
+  const long = cell(top, top - 2000);
+  assert.ok(!pinApproaches(long, pr.route.width).get("a")!.includes("N"));
+  assert.throws(() => checkRouteWires(stub(long), long, at, long.bbox, rules, "the pad ring"), /would touch the core's Metal 2 of net b/);
 });
 
 test("a core with a second supply domain gets its own pad for it; one domain stays as it was", () => {
@@ -419,9 +471,9 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
   assert.ok(tcl.includes("ext2spice blackbox on"));
   assert.equal(job.steps[1].args[job.steps[1].args.length - 1], "-blackbox");
   // The GDS: each boxed cell's structure is there by name only (Magic keeps the LEF's view), placed as before;
-  // the full-chip decks (DRC) still get the foundry's geometry.
+  // the full-chip decks (KLayout DRC) still get the foundry's geometry.
   const gdsOf = (j: SignoffJob) => readGds(Uint8Array.from(atob(j.files.find((f) => f.name.endsWith(".gds"))!.base64!), (ch) => ch.charCodeAt(0)));
-  const slim = gdsOf(job), full = gdsOf(buildSignoffJob("drc-magic", { pdk: ihp, layout: chip }));
+  const slim = gdsOf(job), full = gdsOf(buildSignoffJob("drc-klayout", { pdk: ihp, layout: chip }));
   for (const name of boxed) {
     const st = slim.cells.find((x) => x.name === name)!;
     assert.ok(st && !st.boxes?.length && !st.polygons?.length && !st.paths?.length && !st.refs?.length, `${name} written empty`);
@@ -430,7 +482,7 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
   const topRefs = (lib: typeof slim) => lib.cells.find((x) => x.name === chip.name)!.refs!.map((r) => `${r.cell}@${r.x},${r.y},${r.angle ?? 0},${!!r.reflect}`).sort();
   assert.deepEqual(topRefs(slim), topRefs(full), "the same placements");
   const gdsSize = (j: SignoffJob) => j.files.find((f) => f.name.endsWith(".gds"))!.base64!.length;
-  assert.ok(gdsSize(job) < gdsSize(buildSignoffJob("drc-magic", { pdk: ihp, layout: chip })), "a smaller GDS");
+  assert.ok(gdsSize(job) < gdsSize(buildSignoffJob("drc-klayout", { pdk: ihp, layout: chip })), "a smaller GDS");
   // The schematic side: each ring cell its pins only, nothing of the foundry's inside (no helper cell, no substrate threaded).
   const sch = file("schematic.spice");
   assert.match(sch, /^\.subckt sg13g2_IOPadVss vdd vss iovdd iovss\n\.ends sg13g2_IOPadVss$/m);
@@ -478,6 +530,12 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
   assert.ok(job.steps[1].args.includes(`topcell=${chip.name}`));
   assert.equal(job.coreReport, "core_lvs.lvsdb");
   assert.equal(buildSignoffJob("lvs-klayout", { pdk: ihp, layout: core, circuit }).steps.length, 1, "a core alone: one run");
+  // Standard cells or a macro kept whole: the core runs hierarchically, the full chip in the deck's
+  // own (flat) mode, since the foundry's pad cells do not compare cell by cell.
+  const kept = buildSignoffJob("lvs-klayout", { pdk: ihp, layout: chip, circuit, hierarchicalStdCells: ["sg13g2_inv_1"] });
+  assert.match(kept.steps[0].args.join(" "), /run_mode=deep/);
+  assert.match(kept.steps[1].args.join(" "), /run_mode=flat/);
+  assert.doesNotMatch(kept.steps[1].args.join(" "), /run_mode=deep/);
   const rep = readSignoffRun(job, ranWith(job, { "lvs.lvsdb": signoffFixture("klayout-lvs-chip.lvsdb"), "core_lvs.lvsdb": signoffFixture("klayout-lvs-chip-core.lvsdb") }));
   assert.equal(rep.clean, false, "never a pass");
   assert.equal(rep.findings.length, 8);
@@ -490,7 +548,49 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
   assert.match(badCore.note!, /^The core alone does not match its schematic/);
 });
 
+test("Magic DRC reads IHP's I/O cells as abstract views (its rules do not describe them from the inside), with nothing recorded inside them expected", () => {
+  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const job = buildSignoffJob("drc-magic", { pdk: ihp, layout: chip });
+  assert.match(ihp.layout!.lvsBlackBox!.magicOpaque!, /can't abut or partially overlap between subcells/);
+  assert.ok(job.abstractCells!.structures.includes("sg13g2_IOPadIOVdd"), JSON.stringify(job.abstractCells));
+  assert.ok(job.foundryCells!.length && job.foundryCells!.every((c) => !c.expected), "the supply pads' full-geometry records are not expected of an abstract view");
+  const rep = readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", "done", ""].join("\n") }));
+  assert.equal(rep.clean, true, rep.summary);
+  assert.match(rep.note!, /read as abstract views, their pins only/);
+  // Wholly inside a ring cell: the abstract view's own pins (the corner's rails meet only at a point
+  // there), left out and said. Across a cell's edge: a shape of the user's, kept.
+  const um = (v: number) => (v / 1000).toString();
+  const corner = job.foundryCells!.find((c) => c.structure === "sg13g2_Corner")!.box;
+  const pad = job.foundryCells!.find((c) => /IOPad/.test(c.structure))!.box;
+  const inCorner = ["rule", "TopMetal1 spacing < 1.64um (TM1.b)", um(corner.x1 + 176950), um(corner.y1 + 177000), um(corner.x1 + 178000), um(corner.y1 + 178050)].join("\t");
+  const across = ["rule", "TopMetal1 spacing < 1.64um (TM1.b)", um(pad.x1 - 500), um(pad.y1 + 1000), um(pad.x1 + 500), um(pad.y1 + 2000)].join("\t");
+  const read = (lines: string[]) => readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", ...lines, "done", ""].join("\n") }));
+  const inside = read([inCorner, inCorner]);
+  assert.equal(inside.clean, true, inside.summary);
+  assert.deepEqual(inside.findings, []);
+  assert.match(inside.summary, /\(foundry ring cells as abstract views; 2 inside them left out\)\.$/);
+  assert.match(inside.note!, /2 findings wholly inside them \(sg13g2_Corner\) are of the abstract views' own pins, which leave out the metal joining them, and were left out\./);
+  const ours = read([inCorner, across]);
+  assert.equal(ours.clean, false);
+  assert.equal(ours.findings.length, 1);
+  assert.equal(ours.findings[0].foundryCell, undefined);
+  // Wholly inside a pad but on a wire of the user's landing on its pin: kept, and the user's.
+  const boxes = job.foundryCells!.filter((c) => job.abstractCells!.structures.includes(c.structure)).map((c) => c.box);
+  const landing = job.abstractCells!.ours!.map((o) => ({ o, b: boxes.find((b) => o.x1 >= b.x1 && o.x2 <= b.x2 && o.y1 >= b.y1 && o.y2 <= b.y2) ?? boxes.find((b) => o.x1 < b.x2 && b.x1 < o.x2 && o.y1 < b.y2 && b.y1 < o.y2)! })).find((x) => x.b)!;
+  const ix1 = Math.max(landing.o.x1, landing.b.x1), iy1 = Math.max(landing.o.y1, landing.b.y1);
+  const onWire = ["rule", "Metal2 width < 0.2um (M2.a)", um(ix1), um(iy1), um(ix1 + 10), um(iy1 + 10)].join("\t");
+  const wire = read([inCorner, onWire]);
+  assert.equal(wire.clean, false, wire.summary);
+  assert.equal(wire.findings.length, 1);
+  assert.equal(wire.findings[0].foundryCell, undefined);
+  assert.match(wire.summary, /1 violation/);
+});
+
+// The record mechanics, on the package as it would be with Magic reading the I/O cells in full.
+const ihpFull: Pdk = { ...ihp, layout: { ...ihp.layout!, lvsBlackBox: { ...ihp.layout!.lvsBlackBox!, magicOpaque: undefined } } };
+
 test("DRC findings inside the foundry's cells are labelled as the foundry's, apart from the user's own; inside pad cells the package records none for, the check fails", () => {
+  const ihp = ihpFull;
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
   const cells = signoffFoundryCells(chip, { pdk: ihp, check: "drc-magic" });
   assert.equal(cells.length, chip.refs!.filter((r) => chip.library![r.cell].foundry && !chip.library![r.cell].foundry!.drawn).length);

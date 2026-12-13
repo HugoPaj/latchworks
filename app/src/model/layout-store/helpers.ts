@@ -12,8 +12,7 @@ import { runAnalyses } from "../run.ts";
 import { contextOf, measureAll, sourcesOf } from "../specs.ts";
 import { useSpecs } from "../../specs-run.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
-import { toCircuit } from "../../../../core/model/circuit.ts";
-import { cellPorts } from "../../../../core/model/symbols.ts";
+import { cellSpicePorts, toCircuit } from "../../../../core/model/circuit.ts";
 import type { Cell } from "../../../../core/model/types.ts";
 import { type LayoutPt, type LayoutState, get, set, useLayout } from "./state.ts";
 import { currentLayout } from "./project-sync.ts";
@@ -192,7 +191,8 @@ export function placedCellId(cell: Cell | null | undefined, ref: LayoutRef): str
 /** The generator's options for a cell: the workspace's settings, the cell's ports and its layout constraints. */
 export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): GenerateOptions {
   const g = get().gen;
-  const ports = [...new Set([...cellPorts(cell).map((p) => p.name), ...extraPorts])];
+  // The cell's pins under their netlist names (a bus bit by bit), as the circuit's nets are.
+  const ports = [...new Set([...cellSpicePorts(cell), ...extraPorts])];
   const wiring = g.wiring ?? (g.route ? "full" : "no-channel");
   // The project's hardened macros: a block of one is placed as the macro, reached from outside its keep-out.
   const pdk = derived()?.env.pdk;

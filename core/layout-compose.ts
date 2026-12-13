@@ -231,20 +231,43 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
     const cp = t ? { ...found, layer: t.layer, x1: t.x, x2: t.x, y1: t.y, y2: t.y } : found;
     const b = t ? { x1: t.x, x2: t.x, y1: t.y, y2: t.y } : refBoxOf(ref as LayoutRef, cp);
     const x0 = snapGrid((b.x1 + b.x2) / 2, g * 2);
-    const edgeY = edge === "N" ? box.y2 + 2000 : box.y1 - 2000;
-    // Straight out first; when another port's wire is in the way, the pin moves along the edge.
-    let x = x0;
-    let res = assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0, y: edgeY }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
-    for (const dx of [-2000, 2000, -4000, 4000, -8000, 8000]) {
-      if (res.ok) break;
-      const r2 = assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0 + dx, y: edgeY }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
-      if (r2.ok) {
-        res = r2;
-        x = x0 + dx;
+    // Straight out first; when another port's wire is in the way, the pin moves along the edge,
+    // and then to the other edge (a macro's many outputs crowd one side).
+    const tryEdge = (e: "N" | "S") => {
+      const ey = e === "N" ? box.y2 + 2000 : box.y1 - 2000;
+      const route = (dx: number) => assistRoute(L, { net, from: { x: x0, y: (b.y1 + b.y2) / 2 }, to: { x: x0 + dx, y: ey }, startLayer: cp.layer, endLayer: layers[0], allowedLayers: layers });
+      const straight = route(0);
+      if (straight.ok) return { res: straight, x: x0, edgeY: ey, edge: e };
+      for (const dx of [-2000, 2000, -4000, 4000, -8000, 8000, -12000, 12000, -16000, 16000]) {
+        const r2 = route(dx);
+        if (r2.ok) return { res: r2, x: x0 + dx, edgeY: ey, edge: e };
+      }
+      return { res: straight, x: x0, edgeY: ey, edge: e };
+    };
+    let tried = tryEdge(edge);
+    if (!tried.res.ok) {
+      const other = tryEdge(edge === "N" ? "S" : "N");
+      if (other.res.ok) {
+        notes.push(`Port ${net}: no way out to the ${edge === "N" ? "north" : "south"} edge, so its pin is on the ${other.edge === "N" ? "north" : "south"} edge.`);
+        tried = other;
       }
     }
+    const { res, x, edgeY } = tried;
+    edge = tried.edge;
     if (!res.ok) {
-      notes.push(`Port ${net}: ${res.message} Its pin stays on the block.`);
+      // A macro is opaque (its own pins are not the cell's): the pin goes on its access point, on the
+      // hookup's metal outside the keep-out, so a parent can still reach the port there.
+      const metal = t && L.shapes.find((s) => s.layer === t.layer && s.net === net && s.x1 <= t.x && s.x2 >= t.x && s.y1 <= t.y && s.y2 >= t.y);
+      if (t && metal) {
+        const half = snapGrid(Math.max(L.rules.minWidth[t.layer] ?? 4 * L.lambda, 4 * L.lambda) / 2, g);
+        L = addPin(L, { name: net, net, layer: t.layer, x1: Math.max(metal.x1, t.x - half), x2: Math.min(metal.x2, t.x + half), y1: Math.max(metal.y1, t.y - half), y2: Math.min(metal.y2, t.y + half) });
+        notes.push(`Port ${net}: ${res.message} Its pin is at the macro's access point inside the cell, at (${(t.x / 1000).toFixed(2)}, ${(t.y / 1000).toFixed(2)}) µm.`);
+      } else if (!t && L.library![ref.cell].foundry === undefined) {
+        // A block of ours: the pin goes on the block's own pin, on its metal inside the cell, so the
+        // port still has a pin a parent can reach (a wire to it from above, or a move of the block).
+        L = addPin(L, { name: net, net, layer: found.layer, ...refBoxOf(ref as LayoutRef, found) });
+        notes.push(`Port ${net}: ${res.message} Its pin is on block ${ref.id}'s own pin inside the cell; give it room (a wider maxWidth or another blockRows order) to bring it to the edge.`);
+      } else notes.push(`Port ${net}: ${res.message} It has no pin, so LVS reports it. Give it room (a wider maxWidth or another blockRows order) and generate again.`);
       continue;
     }
     const before = new Set(L.shapes.map((s) => s.id));

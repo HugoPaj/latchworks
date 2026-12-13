@@ -233,7 +233,9 @@ export function pinApproaches(core: LayoutCell, w: number): Map<string, PadSide[
         : side === "N" ? { x1: cx - sw / 2, x2: cx + sw / 2, y1: pin.y1, y2: b.y2 + space }
         : side === "W" ? { y1: cy - sw / 2, y2: cy + sw / 2, x1: b.x1 - space, x2: pin.x2 }
         : { y1: cy - sw / 2, y2: cy + sw / 2, x1: pin.x1, x2: b.x2 + space };
-      return !idx.query(grow(run, reach)).some((c) => c.layer === pin.layer && c.net !== pin.net && (overlaps(c, run) || gap(c, run) < spacingBetween(rules, pin.layer, c, run)));
+      // Wide-wire spacing only where the way out runs beside a shape for longer than the rule's run
+      // length (IHP's Mn.e): a pin at the core's edge between two risers still gets out.
+      return !idx.query(grow(run, reach)).some((c) => c.layer === pin.layer && c.net !== pin.net && (overlaps(c, run) || gap(c, run) < spacingBetween(rules, pin.layer, c, run, { parallelRun: true })));
     });
     if (!out.has(pin.net)) out.set(pin.net, sides);
   }
@@ -258,7 +260,7 @@ export function checkRouteWires(wires: Wire[], core: LayoutCell, coreRef: Pick<L
     const space = Math.max(rules.minSpacing[s.layer] ?? 0, ...(rules.wideSpacing ?? []).filter((r) => r.layer === s.layer).map((r) => r.value));
     for (const c of coreIdx.query(grow(s.box, space))) {
       if (c.layer !== s.layer || (c.net && c.net === s.net) || c.role === "keepout") continue;
-      if (gap(c, s.box) >= spacingBetween(rules, s.layer, c, s.box) && !overlaps(c, s.box)) continue;
+      if (gap(c, s.box) >= spacingBetween(rules, s.layer, c, s.box, { parallelRun: true }) && !overlaps(c, s.box)) continue;
       if (!c.net && touchesOrOverlaps(c, s.box)) {
         // A shape of the core without a net that our wire lands on: only the pin's own metal may.
         const pin = core.pins.find((p) => top(p.net) === s.net);
