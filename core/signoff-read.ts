@@ -635,7 +635,8 @@ function inFoundryCells(findings: SignoffFinding[], cells: SignoffFoundryCell[] 
  * differing layout device with its like-for-like schematic device.
  */
 export interface KlayoutDeviceDifferences {
-  layout: { device: string; values: Record<string, number>; at: { x: number; y: number } | null }[];
+  /** `parts`: where the devices KLayout combined into this one lie (a tie merged along the ring), when it combined any. */
+  layout: { device: string; values: Record<string, number>; at: { x: number; y: number } | null; parts?: { x: number; y: number }[] }[];
   schematic: { device: string; values: Record<string, number> }[];
 }
 
@@ -644,22 +645,29 @@ export function klayoutLvsDeviceDifferences(text: string): KlayoutDeviceDifferen
   const at = text.search(/^Z\(/m), layoutEnd = text.search(/^H\(/m);
   if (at < 0 || layoutEnd < 0) return null;
   const unit = Number(/^\s*U\(([\d.eE+-]+)\)/m.exec(text)?.[1] ?? "0.001") * 1000;
-  type Dev = { device: string; values: Record<string, number>; at: { x: number; y: number } | null };
+  type Dev = { device: string; values: Record<string, number>; at: { x: number; y: number } | null; parts?: { x: number; y: number }[] };
   const devices = (part: string, placed: boolean) => {
     const out = new Map<string, Dev>();
     let open: Dev | null = null;
+    // The combined devices' offsets from the device's own position, which follows them.
+    let offsets: { x: number; y: number }[] = [];
     for (const line of part.split(/\r?\n/)) {
       const d = /^  D\((\d+) (\S+)/.exec(line);
       if (d) {
         open = { device: d[2].replace(/^D\$/, "").replace(/\$\d+$/, "").toLowerCase(), values: {}, at: null };
         out.set(d[1], open);
+        offsets = [];
         continue;
       }
       if (!open) continue;
       if (/^  \)/.test(line)) {
+        const at = open.at;
+        if (at && offsets.length) open.parts = offsets.map((o) => ({ x: at.x + o.x, y: at.y + o.y }));
         open = null;
         continue;
       }
+      const sub = placed && /^   D\(\S+ Y\((?:[rm]\d+ )?(?:\*[\d.]+ )?(-?\d+) (-?\d+)\)\)/.exec(line);
+      if (sub) offsets.push({ x: Number(sub[1]) * unit, y: Number(sub[2]) * unit });
       const y = placed && /^   Y\((-?\d+) (-?\d+)\)/.exec(line);
       if (y) open.at = { x: Number(y[1]) * unit, y: Number(y[2]) * unit };
       const e = /^   E\((\w+) ([-\d.eE+]+)\)/.exec(line);
@@ -718,8 +726,15 @@ export function lvsDeviceRecord(found: KlayoutDeviceDifferences, cells: SignoffF
   const same = (want: Record<string, number>, got: Record<string, number>) => Object.entries(want).every(([k, v]) => got[k] !== undefined && Math.abs(got[k] - v) <= 1e-9 * Math.max(1, Math.abs(v)));
   const vals = (p: Record<string, number>) => Object.entries(p).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
   const schematic = [...found.schematic];
+  const cellAt = (p: { x: number; y: number }) => cells.find((c) => p.x >= c.box.x1 && p.x <= c.box.x2 && p.y >= c.box.y1 && p.y <= c.box.y2);
   for (const d of found.layout) {
-    const c = d.at && cells.find((c) => d.at!.x >= c.box.x1 && d.at!.x <= c.box.x2 && d.at!.y >= c.box.y1 && d.at!.y <= c.box.y2);
+    let c = d.at && cellAt(d.at);
+    // A tie merged along a side of the ring sits, for KLayout, at the merged shape's centre (inside
+    // the ring on a large die): it is in the ring when every tie it merged is, and counts as the first's.
+    if (!c && mergedTies.includes(d.device) && d.parts?.length) {
+      const in_ = d.parts.map(cellAt);
+      if (in_.every(Boolean)) c = in_[0];
+    }
     if (!c) {
       differences.push(`a ${d.device} device (${vals(d.values)}) ${d.at ? `at (${(d.at.x / 1000).toFixed(3)}, ${(d.at.y / 1000).toFixed(3)}) µm, outside the foundry's cells` : "with no place"}`);
       continue;

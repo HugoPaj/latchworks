@@ -430,7 +430,7 @@ test("KLayout LVS device differences recorded inside foundry cells: read from th
     "Z(", " X(top TOP X", "  Z(", "   D(7 3 W)", "  )", " )", ")",
   ].join("\n");
   const found = klayoutLvsDeviceDifferences(db(243.2736, 242.835))!;
-  assert.deepEqual(found, { layout: [{ device: "ptap1", values: { A: 243.2736 }, at: { x: 150, y: 200 } }], schematic: [{ device: "ptap1", values: { A: 242.835 } }] });
+  assert.deepEqual(found, { layout: [{ device: "ptap1", values: { A: 243.2736 }, at: { x: 150, y: 200 }, parts: [{ x: 151, y: 202 }] }], schematic: [{ device: "ptap1", values: { A: 242.835 } }] });
   const cells = [{ id: "PAD_W1", structure: "pad", box: { x1: 0, y1: 0, x2: 1000, y2: 1000 }, expected: { count: 1, rules: ["ptap1"], devices: [{ device: "ptap1", layout: { A: 243.2736 }, schematic: { A: 242.835 } }] } }];
   const ok = lvsDeviceRecord(found, cells);
   assert.deepEqual(ok.differences, []);
@@ -471,6 +471,15 @@ test("KLayout LVS ring ties merged across abutting cells: paired with a schemati
   assert.match(lvsDeviceRecord(found(250, 242.835), cells, ["ptap1"]).differences.join(" "), /which the package does not record there/);
   assert.match(lvsDeviceRecord(found(243.2736, 242.835, 150, "dantenna"), cells, ["ptap1"]).differences.join(" "), /a dantenna device/);
   assert.match(lvsDeviceRecord(found(243.2736, 242.835, 5000), cells, ["ptap1"]).differences.join(" "), /outside the foundry's cells/);
+  // a tie merged along a side of a large ring: KLayout puts it at the merged shape's centre, inside
+  // the ring; every tie it merged lies in the ring's cells, so it is the ring's (and only then)
+  const side = [cells[0], { id: "FILL_S2", structure: "filler", box: { x1: 1000, y1: 0, x2: 2000, y2: 1000 } }];
+  const spread = (parts: { x: number; y: number }[]) => ({ layout: [{ device: "ptap1", values: { A: 243.2736, P: 900 }, at: { x: 5000, y: 5000 }, parts }], schematic: [{ device: "ptap1", values: { A: 242.835, P: 120 } }] });
+  const along = lvsDeviceRecord(spread([{ x: 500, y: 500 }, { x: 1500, y: 500 }]), side, ["ptap1"]);
+  assert.deepEqual(along.differences, []);
+  assert.match(along.matched[0], /^PAD_W1 \(pad\): ptap1 merged across abutting ring cells/);
+  assert.match(lvsDeviceRecord(spread([{ x: 500, y: 500 }, { x: 3000, y: 500 }]), side, ["ptap1"]).differences.join(" "), /outside the foundry's cells/);
+  assert.match(lvsDeviceRecord(spread([{ x: 500, y: 500 }]), side).differences.join(" "), /outside the foundry's cells/, "only a class the package names merges");
   // a recorded difference still matches its record first
   const recorded = [{ ...cells[0], expected: { count: 1, rules: ["ptap1"], devices: [{ device: "ptap1", layout: { A: 243.2736, P: 900 }, schematic: { A: 242.835, P: 120 } }] } }];
   const r = lvsDeviceRecord(found(243.2736, 242.835), recorded, ["ptap1"]);

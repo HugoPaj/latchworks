@@ -363,9 +363,13 @@ side inside the placement and the schematic side from the records, each exactly;
 pad's antenna diode). The ring's substrate ties, which the deck merges where ring cells abut
 (so their perimeter, and which cell holds them, depend on the ring), are not recorded: a tie
 device of `signoff.klayoutLvs.mergedTies` inside a ring cell pairs with a schematic tie of its
-class whose area is within 1 %, on any ring. A KLayout LVS chip run whose core matches and whose
+class whose area is within 1 %, on any ring (a tie merged along a whole side sits, for KLayout, at
+the merged shape's centre, inside the ring on a large die: it is the ring's when every tie it merged
+lies in a ring cell, `KlayoutDeviceDifferences.parts`). A KLayout LVS chip run whose core matches and whose
 every device difference is recorded or such a tie is clean; anything else fails with expected
-against found. The engine test's ring and the IHP test chip's pass, and the test's three wrong
+against found. With standard cells or a macro kept whole, only the core step takes
+`hierarchicalVariables`; the full chip keeps the deck's own mode, since the foundry's pad cells do not
+compare cell by cell. The engine test's ring and the IHP test chip's pass, and the test's three wrong
 rings fail both decks. A cell with `upright` refuses a quarter turn
 (`refuseQuarterTurn`), and `deviceOrientationNote` says so before (properties panel, the layout's
 side panel, MCP `get_pdk_devices`). A `withheld` value simulates with a warning

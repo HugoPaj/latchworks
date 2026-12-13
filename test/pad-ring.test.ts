@@ -528,6 +528,12 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
   assert.ok(job.steps[1].args.includes(`topcell=${chip.name}`));
   assert.equal(job.coreReport, "core_lvs.lvsdb");
   assert.equal(buildSignoffJob("lvs-klayout", { pdk: ihp, layout: core, circuit }).steps.length, 1, "a core alone: one run");
+  // Standard cells or a macro kept whole: the core runs hierarchically, the full chip in the deck's
+  // own (flat) mode, since the foundry's pad cells do not compare cell by cell.
+  const kept = buildSignoffJob("lvs-klayout", { pdk: ihp, layout: chip, circuit, hierarchicalStdCells: ["sg13g2_inv_1"] });
+  assert.match(kept.steps[0].args.join(" "), /run_mode=deep/);
+  assert.match(kept.steps[1].args.join(" "), /run_mode=flat/);
+  assert.doesNotMatch(kept.steps[1].args.join(" "), /run_mode=deep/);
   const rep = readSignoffRun(job, ranWith(job, { "lvs.lvsdb": signoffFixture("klayout-lvs-chip.lvsdb"), "core_lvs.lvsdb": signoffFixture("klayout-lvs-chip-core.lvsdb") }));
   assert.equal(rep.clean, false, "never a pass");
   assert.equal(rep.findings.length, 8);

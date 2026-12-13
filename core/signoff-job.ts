@@ -900,7 +900,11 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
     const t = so.klayoutLvs!;
     const vars = { gds: `${cell}.gds`, report: KLAYOUT_LVS_REPORT, cell, schematic: LVS_SCHEMATIC, netlist: KLAYOUT_LVS_LAYOUT };
     const chipVars = layout.chip?.pads.length ? pdk.layout?.padRing?.lvsVariables : undefined;
-    const rd = Object.entries({ ...(t.variables ?? {}), ...(kept.length ? (t.hierarchicalVariables ?? {}) : {}), ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
+    // A chip's full run keeps the deck's own mode even with standard cells or macros kept whole:
+    // hierarchically, the foundry's pad cells do not compare cell by cell (their CDL's `sub!` inside
+    // each sub-cell, ties merged where the cells abut). Its core step below runs hierarchically.
+    const hier = kept.length && !layout.chip?.pads.length ? (t.hierarchicalVariables ?? {}) : {};
+    const rd = Object.entries({ ...(t.variables ?? {}), ...hier, ...deviceLvsVariables(pdk, layout), ...(chipVars ?? {}) }).flatMap(([k, v]) => ["-rd", `${k}=${fill(v, vars)}`]);
     const chip = { ...base, ...dummyInfo, ...macroInfo, files: [gds, { name: LVS_SCHEMATIC, text: mac(klayoutLvsSchematicNetlist(circuit, pdk, cell, layout.ports), cell, "klayout") }], outputs: [KLAYOUT_LVS_REPORT, KLAYOUT_LVS_LAYOUT] };
     const step: SignoffStep = { tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...rd], env: toolEnv(t) };
     if (!layout.chip?.pads.length) return { ...chip, steps: [step] };
