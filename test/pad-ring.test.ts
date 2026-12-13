@@ -11,7 +11,7 @@ import { checkRouteWires, pinApproaches } from "../core/pad-ring-route.ts";
 import { spacingBetween } from "../core/layout-types.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { readGds, writeGds, type GdsCell } from "../core/gds.ts";
-import { chipCore, chipFinishing, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, padRingCoreBox, padRingDieProblem, padRingSizing, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
+import { chipCore, chipFinishing, chipPadRequests, coreSupplies, domainPadKind, generatePadRing, padRingCircuit, padRingCoreBox, padRingDieProblem, padRingSizing, readSubckts, removePadRing, sealRingDepth, sealRingGds, suggestPads, type PadRequest } from "../core/pad-ring.ts";
 import { addPin, addRectangle } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -60,8 +60,21 @@ function inverter(pdk: Pdk) {
   return { circuit, core: generateLayoutFromCell(circuit, { pdk }) };
 }
 const { circuit, core } = inverter(ihp);
+/**
+ * The inverter's pad plan the reports in test/fixtures/signoff were captured on (Magic, Netgen and
+ * KLayout runs name its pads and corners): its pads on the north side, the I/O supplies south and east.
+ */
+const capturedPlan: PadRequest[] = [
+  { kind: "analog", net: "out", side: "N" },
+  { kind: "analog", net: "in", side: "N" },
+  { kind: "vdd", side: "N" },
+  { kind: "vss", side: "N" },
+  { kind: "iovdd", side: "S" },
+  { kind: "iovss", side: "E" },
+];
 /** The packages with no pad library: the refusal path. */
 const withoutPads = listPdkIds().map((id) => loadPdk(id)).filter((p) => !p.layout?.padRing);
+const cellWidthOf = (kind: string) => ihp.layout!.cells![pr.kinds[kind].cell].bbox[2] - ihp.layout!.cells![pr.kinds[kind].cell].bbox[0];
 const area = (b: Box) => (b.x2 - b.x1) * (b.y2 - b.y1);
 const strictly = (a: Box, b: Box) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
 
@@ -255,7 +268,8 @@ test("a long, thin core gets a die no wider than its routing needs: each side's 
   // The signal pads spread over the sides their pins can be reached from (no pin faces south); the supplies on the south side.
   const approaches = pinApproaches(long, pr.route.width);
   const order: PadRequest["side"][] = ["N", "E", "W"];
-  const pads = suggestPads(long, ihp).map((p, i): PadRequest => (pr.kinds[p.kind].role === "signal" ? { ...p, side: order[i % 3] } : { ...p, side: "S" }));
+  let n = 0;
+  const pads = suggestPads(long, ihp).map((p): PadRequest => (pr.kinds[p.kind].role === "signal" ? { ...p, side: order[n++ % 3] } : { ...p, side: "S" }));
   for (const p of pads.filter((x) => x.net)) assert.ok(approaches.get(p.net!)!.includes("N"), `${p.net} leaves the core northward`);
   const sizing = padRingSizing(long, ihp, pads);
   // Tracks: one beside its pads' side for every connection, and one beside the north edge for each that turns the corner to
@@ -289,6 +303,70 @@ test("a long, thin core gets a die no wider than its routing needs: each side's 
   assert.equal(lvs.clean, true, lvs.summary);
   assert.deepEqual(checkChipRing(layout), []);
   assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], "ratsnest");
+});
+
+test("a many-port core's suggested pads spread round the die for the smallest die that routes, each side in its pins' order, and the chip checks clean", () => {
+  // Eight transistors, sixteen signal ports, every pin brought out on the generated block's north edge.
+  const ports = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [`g${i}`, `d${i}`]);
+  const many = circuitOf(ihp, "many", [...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => mos(ihp, `M${i}`, "nmos", { d: `d${i}`, g: `g${i}`, s: "0", b: "0" }, 2)), mos(ihp, "MP", "pmos", { d: "d0", g: "g0", s: "vdd", b: "vdd" }, 2)], [...ports, "vdd", "0"]);
+  const block = generateLayoutFromCell(many, { pdk: ihp });
+  const approaches = pinApproaches(block, pr.route.width);
+  for (const p of ports) assert.equal(approaches.get(p)![0], "N", `${p}'s pin faces north`);
+  const pinX = (net: string) => { const q = block.pins.find((x) => x.net === net)!; return (q.x1 + q.x2) / 2; };
+  // A tall outline over the same block: its pins sit far from the south edge.
+  const outline = { ...block.bbox, y1: block.bbox.y2 - 400_000 };
+  const tall: LayoutCell = { ...block, bbox: outline, shapes: block.shapes.map((s) => (s.layer === "BOUNDARY" ? { ...s, ...outline } : s)) };
+  for (const [what, core, circuit] of [["the block", block, many], ["the tall block", tall, many]] as const) {
+    const pads = suggestPads(core, ihp);
+    assert.deepEqual(suggestPads(core, ihp), pads, `${what}: the same plan every time`);
+    assert.deepEqual(pads.filter((p) => pr.kinds[p.kind].role === "signal").map((p) => p.net).sort(), [...ports].sort(), `${what}: a pad per port`);
+    for (const req of pr.required!) assert.ok(pads.some((p) => p.kind === req), `${what}: ${req}`);
+    // Against every pad on the side its pin faces (the plan before): the longer side not much more than
+    // half as long, and a smaller die.
+    const home = (net: string) => pinApproaches(core, pr.route.width).get(net)![0];
+    const oneSided = pads.map((p): PadRequest => (pr.kinds[p.kind].role === "signal" ? { ...p, side: home(p.net!) } : p.kind === "vdd" ? { ...p, side: home("vdd") } : p.kind === "vss" ? { ...p, side: home("0") } : p));
+    const before = padRingSizing(core, ihp, oneSided).minDie, after = padRingSizing(core, ihp, pads).minDie;
+    const sizes = `${what}: ${after.width} × ${after.height} against ${before.width} × ${before.height}`;
+    assert.ok(Math.max(after.width, after.height) <= 0.6 * Math.max(before.width, before.height), sizes);
+    assert.ok(after.width * after.height < 0.8 * before.width * before.height, sizes);
+    for (const side of ["S", "E", "N", "W"] as const) assert.ok(pads.filter((p) => p.side === side).length >= 4, `${what}: pads on every side`);
+    // Round the die clockwise, the pads keep their pins' order round the core, so no two connections
+    // cross: left to right on the north and south sides; on the west side, bottom to top, the pins from
+    // the north edge's left end in; on the east side, top to bottom, on toward its right end.
+    for (const side of ["S", "N"] as const) {
+      const xs = pads.filter((p) => p.side === side && p.net).map((p) => pinX(p.net!));
+      assert.deepEqual(xs, [...xs].sort((a, b) => a - b), `${what}: the ${side} side in its pins' order`);
+    }
+    const east = pads.filter((p) => p.side === "E" && p.net).map((p) => pinX(p.net!)), west = pads.filter((p) => p.side === "W" && p.net).map((p) => pinX(p.net!));
+    assert.deepEqual(east, [...east].sort((a, b) => b - a), `${what}: the east side, bottom to top, the pins right to left`);
+    assert.deepEqual(west, [...west].sort((a, b) => a - b), `${what}: the west side, bottom to top, the pins left to right`);
+    const { layout, die } = generatePadRing(core, ihp, { pads });
+    assert.deepEqual({ width: die.x2, height: die.y2 }, after);
+    assert.deepEqual(runDrc(layout).map((v) => v.message), [], `${what}: built-in DRC`);
+    const lvs = runLvs(circuit, layout, { pdk: ihp });
+    assert.equal(lvs.clean, true, `${what}: ${lvs.summary}`);
+    assert.deepEqual(checkChipRing(layout), [], what);
+    assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], `${what}: ratsnest`);
+  }
+  // Signal pads on the tall block's east and west sides, turning the corner to its north edge.
+  const turning = suggestPads(tall, ihp).filter((p) => p.net && (p.side === "E" || p.side === "W"));
+  assert.ok(turning.length >= 4 && turning.every((p) => pinApproaches(tall, pr.route.width).get(p.net!)![0] === "N"), JSON.stringify(turning));
+  // A pad the user places stays where it is put.
+  const mine: PadRequest[] = suggestPads(block, ihp).map((p) => (p.net === "g0" ? { ...p, side: "N" } : p));
+  assert.equal(chipPadRequests(generatePadRing(block, ihp, { pads: mine }).layout, ihp).find((p) => p.net === "g0")!.side, "N");
+});
+
+test("past forty pads the suggestion still spreads them evenly round the die, and the ring routes", () => {
+  const n = 22, ports = [...Array(n).keys()].flatMap((i) => [`g${i}`, `d${i}`]);
+  const wide = circuitOf(ihp, "wide", [...[...Array(n).keys()].map((i) => mos(ihp, `M${i}`, "nmos", { d: `d${i}`, g: `g${i}`, s: "0", b: "0" }, 2)), mos(ihp, "MP", "pmos", { d: "d0", g: "g0", s: "vdd", b: "vdd" }, 2)], [...ports, "vdd", "0"]);
+  const block = generateLayoutFromCell(wide, { pdk: ihp });
+  const pads = suggestPads(block, ihp);
+  assert.deepEqual(suggestPads(block, ihp), pads, "the same plan every time");
+  const counts = (["S", "E", "N", "W"] as const).map((side) => pads.filter((p) => p.side === side).length);
+  assert.ok(Math.max(...counts) - Math.min(...counts) <= 2, counts.join(" "));
+  const { layout, die } = generatePadRing(block, ihp, { pads });
+  assert.ok(Math.abs(die.x2 - die.y2) <= 2 * cellWidthOf("analog"), `${die.x2} × ${die.y2}`);
+  assert.deepEqual(checkChipRing(layout), []);
 });
 
 test("the ring check finds a pad left unwired and two nets joined", () => {
@@ -497,7 +575,7 @@ const signoffFixture = (name: string) => readFileSync(new URL(`./fixtures/signof
 const ranWith = (job: SignoffJob, outputs: Record<string, string>): SignoffRun => ({ steps: job.steps.map((s) => ({ tool: s.tool, code: 0, stdout: "", stderr: "" })), outputs });
 
 test("Netgen LVS of a chip compares the pad, corner and filler cells as closed boxes; a cell without a ring is unchanged", () => {
-  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const chip = generatePadRing(core, ihp, { pads: capturedPlan }).layout;
   const boxed = lvsBlackBoxes(ihp, chip);
   for (const s of ["sg13g2_Corner", "sg13g2_Filler4000", "sg13g2_IOPadAnalog", "sg13g2_IOPadVdd", "sg13g2_IOPadVss", "sg13g2_IOPadIOVdd", "sg13g2_IOPadIOVss"]) assert.ok(boxed.includes(s), s);
   assert.deepEqual(lvsBlackBoxes(ihp, core), [], "a core alone has no box");
@@ -546,7 +624,7 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
 });
 
 test("black-box LVS reports, captured from Magic and Netgen on IHP's pad ring: a match says what was compared, each broken ring fails for its reason", () => {
-  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const chip = generatePadRing(core, ihp, { pads: capturedPlan }).layout;
   const job = buildSignoffJob("lvs-netgen", { pdk: ihp, layout: chip, circuit });
   const read = (name: string) => readSignoffRun(job, ranWith(job, { "layout.spice": "* extracted", "lvs.txt": signoffFixture(name) }));
   const good = read("netgen-blackbox-match.txt");
@@ -570,7 +648,7 @@ test("black-box LVS reports, captured from Magic and Netgen on IHP's pad ring: a
 });
 
 test("KLayout LVS of a chip compares the core alone first; the captured full-chip result is labelled with the core's result and where its differences lie", () => {
-  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const chip = generatePadRing(core, ihp, { pads: capturedPlan }).layout;
   const job = buildSignoffJob("lvs-klayout", { pdk: ihp, layout: chip, circuit });
   assert.equal(job.steps.length, 2);
   assert.ok(job.steps[0].args.includes(`input=core_${core.name}.gds`) && job.steps[0].args.includes(`topcell=${core.name}`), job.steps[0].args.join(" "));
@@ -697,7 +775,7 @@ test("Magic DRC of ring cells read as abstract views (magicOpaque), with nothing
 
 test("DRC findings inside the foundry's cells are labelled as the foundry's, apart from the user's own; inside pad cells the package records none for, the check fails", () => {
   const ihp = ihpRecorded;
-  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const chip = generatePadRing(core, ihp, { pads: capturedPlan }).layout;
   const cells = signoffFoundryCells(chip, { pdk: ihp, check: "drc-magic" });
   assert.equal(cells.length, chip.refs!.filter((r) => chip.library![r.cell].foundry && !chip.library![r.cell].foundry!.drawn).length);
   // A pad the package records no Magic findings for (the supply pads record theirs here, by box).
@@ -737,7 +815,9 @@ for (const id of listPdkIds()) {
   test(`[${id}] a wire of ours through the inside of a pad, a corner or a filler is flagged by the built-in DRC`, () => {
     if (pdk.id === ihp.id) standIns(pdk);
     const { core: c } = inverter(pdk);
-    const chip = generatePadRing(c, pdk, { pads: suggestPads(c, pdk) }).layout;
+    // A die a little larger than the smallest, so each side has filler cells too.
+    const pads = suggestPads(c, pdk), { minDie } = padRingSizing(c, pdk, pads), site = pdk.layout!.padRing!.site;
+    const chip = generatePadRing(c, pdk, { pads, die: { width: minDie.width + 10 * site, height: minDie.height + 10 * site } }).layout;
     assert.deepEqual(runDrc(chip).map((v) => v.message), [], "the chip alone is clean");
     const cells = signoffFoundryCells(chip);
     const pick = [cells.find((x) => /^PAD_/.test(x.id))!, cells.find((x) => /^CORNER_/.test(x.id))!, cells.find((x) => /^FILL_/.test(x.id))!];

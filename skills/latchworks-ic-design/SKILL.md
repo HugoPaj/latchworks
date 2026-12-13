@@ -134,11 +134,13 @@ Make risky changes in an experiment (below), not on the live design.
    macro's input or output takes a digital input or output pad (`pad_ring` suggests it), not an
    analog one: the output pad's buffer drives the bond pad, not the macro's smallest cell.
    **Die size.** The shuttle's die is a limit on each side, not on area. The ring's frame (corners,
-   seal ring, edge) is fixed, so the busiest side sets the width: spread the pads over all four
-   sides (IHP's 1 mm die takes four pads on a side), and stack long blocks in rows (`blockRows`)
-   so the core is not one long row. The routing channel beside each core edge grows only with the
-   connections that run along it, so a pad on the side its core pin faces costs the least room.
-   `pad_ring`'s plan gives the die before you save it.
+   seal ring, edge) is fixed, so the busiest side sets the width. `pad_ring`'s suggested plan
+   already spreads the pads over all four sides for the die with the shortest longer side (IHP's
+   1 mm die takes four pads on a side): a pad whose core pin faces north may sit on the east or west
+   side and turn the corner, which costs a routing track beside both edges, and each side keeps its
+   pins' order so no wires cross. Keep its sides unless you have a reason (a pad by the block it
+   serves); if you give your own `pads`, spread them the same way. Stack long blocks in rows
+   (`blockRows`) so the core is not one long row. `pad_ring`'s plan gives the die before you save it.
 10. **`export_design` and `build_tapeout_bundle`.** Use `export_design` to export a single
     format (`spice`, `xschem`, `cace`, `gds`, `oasis`, `lef`, or `lib`; outputs must stay
     inside the project or `--out` root). Use `build_tapeout_bundle` to write a ZIP with

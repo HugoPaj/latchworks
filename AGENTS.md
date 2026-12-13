@@ -456,7 +456,15 @@ with its four routing channels; each channel holds what that side carries (`trac
 connection from that side's pads, one more beside the edge a corner-turning connection reaches its
 core pin across), at the track pitch with wide-wire spacing, the vias' metal and the pads' landings
 (`channel`), and the core sits so each side keeps its channel (`padRingCoreBox`, which the preview
-uses too). `routeHookups` draws every landing first, then gives each connection the nearest tracks
+uses too). `suggestPads` plans for that die: the pads wired to core pins (supply ties included), in
+clockwise order of their pins round the core, are cut into four runs, one per side, every cut sized
+with `padRingSizing`'s own rules (`padRingSizer`: prefix sums, nothing allocated per plan; every cut
+up to 40 pads, past that a coarse grid then all four cuts refined together); a pad goes only on a
+side its pin can be reached from (`pinApproaches`). The shortest longer side wins, then the
+smallest area, then the fewest pads off the side their pin faces; each side keeps its pins'
+clockwise order (so no two connections cross), and the pads with no core pin go where the die grows
+least (a 16-port core on IHP: 2050 × 690 µm with every pad on the north side, 1010 × 1010 µm spread).
+Pads the caller gives are placed as given. `routeHookups` draws every landing first, then gives each connection the nearest tracks
 on which none of its wires comes within spacing of another net's (or a cut within cut spacing of
 its own net's), so connections that do not overlap share a track and a pad level with another
 side's tracks is passed by; a connection with no free track before the ring is refused with what
@@ -529,7 +537,9 @@ on its own rails from `addSupplyPins` (nothing redrawn) when the app loads it
 (`withSupplyPins` in `layout-store.ts`) and when `cli padring` / MCP `pad_ring` use it as the
 core (`test/supply-pins.test.ts`).
 Tests: `test/pad-ring.test.ts` (IHP; stand-in GDS, CDL and LEF; the black-box reports captured
-from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`; GF180MCU's refusal),
+from Magic and Netgen and KLayout's chip result in `test/fixtures/signoff`, on the plan they were
+captured with, `capturedPlan`; GF180MCU's refusal; a many-port core's suggested plan against every pad
+on its pin's side, routed and checked clean),
 `test/pad-ring-own-bondpad.test.ts` (SKY130's library the same way: the ring closed from corner
 to corner, the terminals, the filler beside each pad, the black-box schematic, the Magic DRC and
 antenna jobs and reports, cell-local KLayout findings, a subset from several files, the CLI), the

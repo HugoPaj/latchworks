@@ -108,9 +108,20 @@ export function domainPadKind(pdk: Pdk): string | undefined {
 }
 
 /**
- * A first pad plan for a core: one signal pad per port on the side nearest to the port's pin,
- * ordered along the side as the pins are, then the ring's supply pads (a core supply, a core
- * ground and the I/O supplies) on the sides with the fewest pads.
+ * A first pad plan for a core: one signal pad per port, the core's supply and ground pads, and the
+ * ring's I/O supply pads, placed for the smallest die that still routes.
+ *
+ * The pads wired to a core pin (a supply or ground pad's tie included) are taken in clockwise
+ * order of their pins round the core, and every way of cutting that cycle into four runs, one per
+ * side in clockwise order, is sized with `padRingSizing`'s own rules (which count a connection that
+ * turns a corner in the channels on both sides of it). A pad may go on any side from which its pin
+ * can be reached without crossing the core (`pinApproaches`). The die with the shortest longer side
+ * wins (a shuttle's die is a limit on each side), then the smallest; at the same die, the plan that
+ * moves the fewest pads off the side their pin faces, so a core whose pads fit their own sides
+ * keeps them there. Round the die clockwise, the pads keep their pins' order round
+ * the core, so no two connections cross. The pads with no core pin (the I/O supplies, the kinds the
+ * ring needs one of) go where the die grows least. Up to 40 wired pads every cut is tried; past that
+ * every few pads, then each cut refined. Deterministic: the same core gives the same plan.
  */
 export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[] } = {}): PadRequest[] {
   const pr = padRingOf(pdk);
@@ -136,50 +147,169 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
     const elsewhere = (core.refs ?? []).some((r) => !core.library?.[r.cell]?.foundry?.macro && Object.values(r.nets ?? {}).includes(net)) || core.devices.some(drives);
     return elsewhere ? undefined : "input";
   };
-  const b = core.bbox, mx = (b.x1 + b.x2) / 2, my = (b.y1 + b.y2) / 2;
-  const out: (PadRequest & { at: number })[] = [];
-  const approaches = pinApproaches(core, pr.route.width);
-  // The side a port's pin leaves the core by; a pin with no clear way out still gets the side
-  // nearest to it, so generating the ring says what to change instead of leaving the port
-  // without a pad.
-  const edgeOf = (net: string | undefined) => {
+  const sizer = padRingSizer(core, pdk, { ...(supply ? { supply } : {}), ...(ground ? { ground } : {}) });
+  const approaches = sizer.approaches();
+  const b = core.bbox, w = b.x2 - b.x1, h = b.y2 - b.y1;
+  const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
+  // Round the core clockwise from its lower-left corner: up the west edge, along the north, down the east, back along the south.
+  const CLOCKWISE: PadSide[] = ["W", "N", "E", "S"];
+  const perimeter = 2 * (w + h);
+  const startOf: Record<PadSide, number> = { W: 0, N: h, E: h + w, S: 2 * h + w };
+  const along = (band: PadSide, px: number, py: number) => startOf[band] + (band === "W" ? py - b.y1 : band === "N" ? px - b.x1 : band === "E" ? b.y2 - py : b.x2 - px);
+
+  /** A pad wired to a core pin: the sides it may go on, the core edge it reaches its pin across from each, and where that is. */
+  interface Wired { pad: Omit<PadRequest, "side">; home: PadSide; allowed: PadSide[]; at: (side: PadSide) => number; index: number }
+  const wired: Wired[] = [];
+  const loose: Omit<PadRequest, "side">[] = [];
+  // A pin with no clear way out still gets the side nearest to it (and only that), so generating
+  // the ring says what to change instead of leaving the port without a pad.
+  const add = (pad: Omit<PadRequest, "side">, net: string | undefined) => {
     const pin = net ? core.pins.find((p) => p.net === net) : undefined;
-    if (!pin) return null;
+    if (!pin) return false;
     const px = (pin.x1 + pin.x2) / 2, py = (pin.y1 + pin.y2) / 2;
     const nearest = (["S", "E", "N", "W"] as PadSide[]).map((sd) => ({ sd, d: sd === "S" ? py - b.y1 : sd === "N" ? b.y2 - py : sd === "W" ? px - b.x1 : b.x2 - px })).sort((p, q) => p.d - q.d)[0].sd;
-    const side = approaches.get(pin.net)?.[0] ?? nearest;
-    return { side, at: isVertical(side) ? px - mx : py - my };
+    const ways = approaches.get(pin.net) ?? [];
+    const bandFor = (side: PadSide) => (ways.length ? ways.find((s) => s !== opposite[side]) : side === nearest ? nearest : undefined);
+    const home = ways[0] ?? nearest;
+    wired.push({ pad, home, allowed: CLOCKWISE.filter((sd) => bandFor(sd)), at: (side) => along(bandFor(side) ?? home, px, py), index: wired.length });
+    return true;
   };
   for (const net of core.ports) {
     if (net === supply || net === ground || !signal) continue;
-    const e = edgeOf(net);
     const dr = domainRole(net);
     const dk = dr ? kindOf(dr) : undefined;
     const md = macroDirection(net);
     const dg = md ? digital(md) : undefined;
-    if (e) out.push({ kind: dk && domainPadKind(pdk) ? dk : (dg ?? signal), net, ...e });
+    add({ kind: dk && domainPadKind(pdk) ? dk : (dg ?? signal), net }, net);
   }
-  // The core's supply and ground pads go on the side their core pin faces (their tie runs there).
+  // The core's supply and ground pads go where their tie reaches the core's rail pin, like a signal pad.
   for (const role of ["core-supply", "core-ground"] as const) {
     const kind = kindOf(role);
-    const e = edgeOf(role === "core-supply" ? supply : ground);
-    if (kind) out.push({ kind, ...(e ?? { side: "S" as PadSide, at: 0 }) });
+    if (kind && !add({ kind }, role === "core-supply" ? supply : ground)) loose.push({ kind });
   }
-  out.sort((p, q) => PAD_SIDES.indexOf(p.side) - PAD_SIDES.indexOf(q.side) || p.at - q.at);
-  const pads: PadRequest[] = out.map(({ at: _a, ...p }) => p);
-  const count = (s: PadSide) => pads.filter((p) => p.side === s).length;
   for (const role of ["io-supply", "io-ground"] as const) {
     const kind = kindOf(role);
-    if (!kind) continue;
-    const side = [...PAD_SIDES].sort((p, q) => count(p) - count(q))[0];
-    pads.push({ kind, side });
+    if (kind) loose.push({ kind });
   }
   // Every pad kind the ring needs one of.
-  for (const kind of pr.required ?? []) {
-    if (!pr.kinds[kind] || pads.some((p) => p.kind === kind)) continue;
-    pads.push({ kind, side: [...PAD_SIDES].sort((p, q) => count(p) - count(q))[0] });
+  for (const kind of pr.required ?? []) if (pr.kinds[kind] && ![...wired.map((x) => x.pad), ...loose].some((p) => p.kind === kind)) loose.push({ kind });
+
+  // The wired pads in clockwise order of their pins round the core. A plan cuts this cycle into
+  // four runs, one per side in clockwise order (west, north, east, south): side k's run is
+  // [cut[k], cut[k + 1]), the south's ending where the west's starts, once round.
+  const seq = [...wired].sort((p, q) => p.at(p.home) - q.at(q.home) || p.index - q.index);
+  const m = seq.length;
+  // What each pad adds to a plan on each side, summed along the cycle (twice round, for runs that
+  // wrap): its width, the tracks it takes in each channel, whether it may go there and whether it
+  // left its pin's side. Sides are counted in PAD_SIDES' order here, the runs in clockwise order.
+  const sideIx = CLOCKWISE.map((sd) => PAD_SIDES.indexOf(sd));
+  const width = (pad: Omit<PadRequest, "side">) => sizer.widthOf(pad.kind);
+  const sum = (f: (x: Wired) => number) => {
+    const out = new Float64Array(2 * m + 1);
+    for (let i = 0; i < 2 * m; i++) out[i + 1] = out[i] + f(seq[i % m]);
+    return out;
+  };
+  const widthSum = sum((x) => width(x.pad));
+  const trackSum = CLOCKWISE.map((sd) => PAD_SIDES.map((t) => sum((x) => sizer.connectionsOf({ ...x.pad, side: sd }).reduce((n, c) => {
+    const band = sizer.bandOf(c.net, sd);
+    return n + (sd === t ? 1 : 0) + (band && band !== sd && band === t ? 1 : 0);
+  }, 0))));
+  const refusedSum = CLOCKWISE.map((sd) => sum((x) => (x.allowed.includes(sd) ? 0 : 1)));
+  const movedSum = CLOCKWISE.map((sd) => sum((x) => (x.home === sd ? 0 : 1)));
+  const channelOf = sizer.channelFor([...wired.map((x) => ({ ...x.pad, side: x.home })), ...loose.map((p) => ({ ...p, side: "S" as PadSide }))]);
+  const maxTracks = CLOCKWISE.reduce((n, _sd, k) => n + PAD_SIDES.reduce((a, _t, t) => a + trackSum[k][t][m], 0), 0);
+  const channelTab = Float64Array.from({ length: maxTracks + 1 }, (_v, n) => channelOf(n));
+  const looseW = loose.map(width);
+
+  // A plan's cost: the die's longer side (a shuttle's die is a limit on each side), then its area,
+  // then how many pads left the side their pin faces.
+  let best: { cut: number[]; loose: number[]; area: number; moved: number; long: number } | null = null;
+  const padNeed = new Float64Array(4), cells = new Float64Array(4), tracks = new Float64Array(4), channel = new Float64Array(4), die = new Float64Array(3);
+  const looseAt = new Array<number>(loose.length);
+  const consider = (c0: number, c1: number, c2: number, c3: number) => {
+    let moved = 0;
+    tracks.fill(0);
+    for (let k = 0; k < 4; k++) {
+      const lo = k === 0 ? c0 : k === 1 ? c1 : k === 2 ? c2 : c3, hi = k === 0 ? c1 : k === 1 ? c2 : k === 2 ? c3 : c0 + m;
+      if (refusedSum[k][hi] - refusedSum[k][lo]) return;
+      const i = sideIx[k];
+      padNeed[i] = widthSum[hi] - widthSum[lo];
+      cells[i] = hi - lo;
+      moved += movedSum[k][hi] - movedSum[k][lo];
+      const ts = trackSum[k];
+      for (let t = 0; t < 4; t++) tracks[t] += ts[t][hi] - ts[t][lo];
+    }
+    for (let t = 0; t < 4; t++) channel[t] = channelTab[tracks[t]];
+    sizer.dieInto(padNeed, cells, channel, die);
+    // More pads never make the die smaller: a plan already larger than the best is done.
+    if (best && (Math.max(die[0], die[1]) > best.long || (Math.max(die[0], die[1]) === best.long && die[0] * die[1] > best.area))) return;
+    // The pads with no core pin, one by one where the die grows least (ties: the side with the fewest pads, then S, E, N, W).
+    for (let j = 0; j < looseW.length; j++) {
+      let pick = -1, pickLong = Infinity, pickArea = Infinity, pickW = 0, pickH = 0;
+      for (let i = 0; i < 4; i++) {
+        padNeed[i] += looseW[j];
+        cells[i]++;
+        sizer.dieInto(padNeed, cells, channel, die);
+        padNeed[i] -= looseW[j];
+        cells[i]--;
+        const area = die[0] * die[1], long = Math.max(die[0], die[1]);
+        if (long < pickLong || (long === pickLong && (area < pickArea || (area === pickArea && cells[i] < cells[pick])))) [pick, pickLong, pickArea, pickW, pickH] = [i, long, area, die[0], die[1]];
+      }
+      padNeed[pick] += looseW[j];
+      cells[pick]++;
+      looseAt[j] = pick;
+      die[0] = pickW;
+      die[1] = pickH;
+    }
+    const area = die[0] * die[1], long = Math.max(die[0], die[1]);
+    if (!best || long < best.long || (long === best.long && (area < best.area || (area === best.area && moved < best.moved)))) best = { cut: [c0, c1, c2, c3], loose: [...looseAt], area, moved, long };
+  };
+  // The pins' own sides first, so a plan only as good keeps them; then every other cut of the cycle.
+  const counts = CLOCKWISE.map((sd) => seq.filter((x) => x.home === sd).length);
+  consider(0, counts[0], counts[0] + counts[1], counts[0] + counts[1] + counts[2]);
+  // Every cut on a grid of `step` pads (every pad up to 40 of them; past that the plans grow as
+  // the fourth power), then, on a coarser grid, the cuts moved together by up to a step each while that helps.
+  const step = Math.max(1, Math.ceil(m / 40));
+  for (let c0 = 0; c0 < Math.max(m, 1); c0 += step)
+    for (let c1 = c0; c1 <= c0 + m; c1 = c1 < c0 + m ? Math.min(c1 + step, c0 + m) : c1 + 1)
+      for (let c2 = c1; c2 <= c0 + m; c2 = c2 < c0 + m ? Math.min(c2 + step, c0 + m) : c2 + 1)
+        for (let c3 = c2; c3 <= c0 + m; c3 = c3 < c0 + m ? Math.min(c3 + step, c0 + m) : c3 + 1) consider(c0, c1, c2, c3);
+  for (let was: unknown = null; step > 1 && best && was !== best; ) {
+    was = best;
+    const at = (best as { cut: number[] }).cut;
+    for (let d0 = -step; d0 <= step; d0++)
+      for (let d1 = -step; d1 <= step; d1++)
+        for (let d2 = -step; d2 <= step; d2++)
+          for (let d3 = -step; d3 <= step; d3++) {
+            const c = [at[0] + d0, at[1] + d1, at[2] + d2, at[3] + d3];
+            if (c[0] < 0 || c[0] >= m) for (let i = 0; i < 4; i++) c[i] += c[0] < 0 ? m : -m;
+            if (c[0] <= c[1] && c[1] <= c[2] && c[2] <= c[3] && c[3] <= c[0] + m) consider(c[0], c[1], c[2], c[3]);
+          }
   }
-  return pads;
+  const found = best as { cut: number[]; loose: number[] } | null;
+  const chosenCut = found ? found.cut : [0, 0, 0, 0];
+  const sideAt: PadSide[] = new Array(m);
+  for (let k = 0; k < 4; k++) for (let j = chosenCut[k]; j < (k < 3 ? chosenCut[k + 1] : chosenCut[0] + m); j++) sideAt[j % m] = CLOCKWISE[k];
+  const chosen = { pads: [...seq.map((x, j): PadRequest => ({ ...x.pad, side: sideAt[j] })), ...loose.map((p, i): PadRequest => ({ ...p, side: found ? PAD_SIDES[found.loose[i]] : "S" }))] };
+
+  // Each side's pads in the order generatePadRing places them (left to right, bottom to top): the
+  // clockwise order of their pins, reversed on the east and south sides, the pads with no core pin last.
+  const wiredOn = new Map(chosen.pads.slice(0, m).map((p, j) => [p, seq[j]]));
+  const rank = (p: PadRequest) => {
+    const x = wiredOn.get(p);
+    if (!x) return Infinity;
+    // Counted from where the side before this one starts, so a pad reaching its pin round a corner sorts at that corner.
+    const before = CLOCKWISE[(CLOCKWISE.indexOf(p.side) + 3) % 4];
+    const v = (x.at(p.side) - startOf[before] + perimeter) % perimeter;
+    return p.side === "E" || p.side === "S" ? -v : v;
+  };
+  const out: PadRequest[] = [];
+  for (const side of PAD_SIDES) {
+    const on = chosen.pads.filter((p) => p.side === side && wiredOn.has(p));
+    out.push(...on.map((p, i) => ({ p, i })).sort((a, c) => rank(a.p) - rank(c.p) || a.i - c.i).map((x) => x.p));
+  }
+  out.push(...chosen.pads.slice(m));
+  return out;
 }
 
 // ---------- placement ----------
@@ -286,12 +416,19 @@ export function padRingCoreBox(sizing: PadRingSizing, die: { width: number; heig
  * ring cells are not declared or its corner is deeper than the ring.
  */
 export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[], opts: { supply?: string; ground?: string; approaches?: Map<string, PadSide[]> } = {}): PadRingSizing {
+  return padRingSizer(core, pdk, opts).size(pads);
+}
+
+/**
+ * `padRingSizing` for many plans of one core: what does not depend on the pads is worked out once
+ * (the rules, the tracks' pitch, the core's pin approaches), so a planner can size plan after plan.
+ */
+function padRingSizer(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; approaches?: Map<string, PadSide[]> } = {}) {
   const pr = padRingOf(pdk);
   const rules = deriveRules(pdk);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
   const H = pr.route.horizontal as LayerName, V = pr.route.vertical as LayerName;
   const depth = pr.depth, edge = pr.edge, site = pr.site;
-  const padW = pads.map((p) => cellWidth(pdk, pr.kinds[p.kind].cell));
   // The corner: its width lies along the side that starts at it, its height along the side that ends at it.
   const corner = cellSize(pdk, pr.corner);
   const lo: Record<PadSide, number> = { S: corner.w, E: corner.w, N: corner.h, W: corner.h };
@@ -300,7 +437,6 @@ export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[], op
   // Cells every ring gets one of (they join rails inside themselves) go on the side with the fewest pads.
   const links = pr.links ?? [];
   const linkW = links.reduce((a, id) => a + cellWidth(pdk, id), 0);
-  const perSide = (s: PadSide) => pads.map((p, i) => ({ p, i })).filter((x) => x.p.side === s);
   const ceilG = (v: number) => Math.ceil(v / grid) * grid;
   // The tracks: as wide as the route asks and the layers allow, spaced for long parallel runs (wide-wire spacing included).
   const trackW = Math.max(pr.route.width, rules.minWidth[H] ?? 0, rules.minWidth[V] ?? 0);
@@ -310,62 +446,117 @@ export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[], op
 
   // Every connection, and the core edge it reaches its core pin across (as generatePadRing picks it).
   const rails = coreSupplies(core, { ...(opts.supply ? { supply: opts.supply } : {}), ...(opts.ground ? { ground: opts.ground } : {}) });
-  let approaches = opts.approaches;
+  let approachMap = opts.approaches;
+  const approachesOf = () => (approachMap ??= pinApproaches(core, trackW));
   const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
-  const tracks: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
-  const padLayers = new Set<LayerName>(), coreLayers = new Set<LayerName>();
-  for (const p of pads) {
+  const reaches = new Map<string, number>();
+  const cb = core.bbox;
+  const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
+  // Filler the library wants on both sides of every pad and link (a pad may reach over its outline into its neighbour).
+  const gap = Math.ceil(Math.max(0, pr.padGap ?? 0) / site) * site;
+  const roundUp = (v: number) => Math.ceil(v / site) * site;
+  // A side runs between two corners; the core and its channels lie inside the ring's depth.
+  const frame = 2 * edge + corners, inside = 2 * depth - corners;
+  const widths = new Map<string, number>();
+  const widthOf = (kind: string) => {
+    let w = widths.get(kind);
+    if (w === undefined) widths.set(kind, (w = cellWidth(pdk, pr.kinds[kind].cell)));
+    return w;
+  };
+  // How far a via stack's metal reaches from its centre.
+  const reachOf = (from: LayerName, to: LayerName) => {
+    const key = `${from}>${to}`;
+    let reach = reaches.get(key);
+    if (reach === undefined) {
+      const added: LayoutRect[] = [];
+      pushViaStack(added, 0, 0, from, to, "n", rules, grid);
+      reaches.set(key, (reach = Math.max(0, ...added.map((r) => Math.max(-r.x1, r.x2, -r.y1, r.y2)))));
+    }
+    return reach;
+  };
+  const half = Math.floor(trackW / 2 / grid) * grid;
+  // A pad's connections: each core pin of its kind with the net it carries, and a core supply or ground pad's tie to the rail.
+  const connectionsOf = (p: PadRequest) => {
     const k = pr.kinds[p.kind];
-    if (!k || !PAD_SIDES.includes(p.side)) continue;
+    if (!k || !PAD_SIDES.includes(p.side)) return [];
     const pins = [...new Set(k.core ?? [])].map((pin, j) => ({ pin, net: j === 0 ? p.nets?.[pin] ?? p.net : p.nets?.[pin] }));
     if (k.tie && (k.role === "core-supply" || k.role === "core-ground")) {
       const net = k.role === "core-supply" ? rails.supply : rails.ground;
       if (net && core.pins.some((q) => q.net === net)) pins.push({ pin: k.tie, net });
     }
-    const decl = pdk.layout?.cells?.[k.cell];
-    for (const { pin, net } of pins) {
-      tracks[p.side]++;
-      approaches ??= pinApproaches(core, trackW);
-      const band = net ? (approaches.get(net) ?? []).find((s) => s !== opposite[p.side]) : undefined;
-      if (band && band !== p.side) tracks[band]++;
-      // The pad's pin nearest its core edge, and the core pin: the layers the via stacks start from.
-      const near = (decl?.pins ?? []).filter((q) => q.name === pin).sort((a, b) => (pr.coreEdge === "bottom" ? a.box[1] - b.box[1] : b.box[3] - a.box[3]))[0];
-      if (near && isLayer(near.layer)) padLayers.add(near.layer as LayerName);
-      const cp = core.pins.find((q) => q.net === net);
-      if (cp) coreLayers.add(cp.layer);
-    }
-  }
-  // How far a via stack's metal reaches from its centre.
-  const reachOf = (from: LayerName, to: LayerName) => {
-    const added: LayoutRect[] = [];
-    pushViaStack(added, 0, 0, from, to, "n", rules, grid);
-    return Math.max(0, ...added.map((r) => Math.max(-r.x1, r.x2, -r.y1, r.y2)));
+    return pins;
   };
-  const half = Math.floor(trackW / 2 / grid) * grid;
-  // A pad's landing: on its pin's layer from the ring's core side to a via three track widths in, up to the routing layers.
-  const landing = 3 * trackW + Math.max(trackW - half, ...[...padLayers].flatMap((l) => [reachOf(l, V), reachOf(l, H)]));
-  // A track's metal: the wire, the via between the routing layers, and the via down to a core pin.
-  const trackReach = Math.max(half, trackW - half, reachOf(H, V), ...[...coreLayers].flatMap((l) => [reachOf(H, l), reachOf(V, l)]));
-  // Everything that runs between the tracks and the landings: the routing layers, the pads' pin layers, the core pins' layers.
-  const gapAll = Math.max(space, ...[...padLayers, ...coreLayers].map((l) => rules.minSpacing[l] ?? 0));
-  const channelOf = (n: number) => ceilG(n ? pr.route.margin + (n - 1) * pitch + trackReach + gapAll + landing : pr.route.margin);
-  const channel: Record<PadSide, number> = { S: channelOf(tracks.S), E: channelOf(tracks.E), N: channelOf(tracks.N), W: channelOf(tracks.W) };
-
-  const cb = core.bbox;
-  const coreW = cb.x2 - cb.x1, coreH = cb.y2 - cb.y1;
-  const padNeed = (s: PadSide) => perSide(s).reduce((a, x) => a + padW[x.i], 0);
-  const linkSide: PadSide | null = links.length ? [...PAD_SIDES].sort((p, q) => padNeed(p) - padNeed(q))[0] : null;
-  // Filler the library wants on both sides of every pad and link (a pad may reach over its outline into its neighbour).
-  const gap = Math.ceil(Math.max(0, pr.padGap ?? 0) / site) * site;
-  const cellsOn = (s: PadSide) => perSide(s).length + (s === linkSide ? links.length : 0);
-  const sideNeed = (s: PadSide) => padNeed(s) + (s === linkSide ? linkW : 0) + (cellsOn(s) ? (cellsOn(s) + 1) * gap : 0);
-  const roundUp = (v: number) => Math.ceil(v / site) * site;
-  // A side runs between two corners; the core and its channels lie inside the ring's depth.
-  const frame = 2 * edge + corners, inside = 2 * depth - corners;
-  const need = { S: sideNeed("S"), E: sideNeed("E"), N: sideNeed("N"), W: sideNeed("W") };
-  const width = roundUp(Math.max(coreW + channel.W + channel.E + inside, need.S, need.N)) + frame;
-  const height = roundUp(Math.max(coreH + channel.S + channel.N + inside, need.E, need.W)) + frame;
-  return { minDie: { width, height }, frame, site, gap, padW, need, lo, links, linkSide, trackW, pitch, tracks, channel, ringDepth: edge + depth, grid };
+  /** The core edge a connection from a pad on `side` reaches its core pin across (as generatePadRing picks it). */
+  const bandOf = (net: string | undefined, side: PadSide) => (net ? (approachesOf().get(net) ?? []).find((s) => s !== opposite[side]) : undefined);
+  /** Each side's channel for its number of tracks: the pads' pins' and the core pins' layers set the via stacks at its ends. */
+  const channelFor = (pads: PadRequest[]) => {
+    const padLayers = new Set<LayerName>(), coreLayers = new Set<LayerName>();
+    for (const p of pads) {
+      const decl = pdk.layout?.cells?.[pr.kinds[p.kind]?.cell ?? ""];
+      for (const { pin, net } of connectionsOf(p)) {
+        // The pad's pin nearest its core edge, and the core pin: the layers the via stacks start from.
+        const near = (decl?.pins ?? []).filter((q) => q.name === pin).sort((a, b) => (pr.coreEdge === "bottom" ? a.box[1] - b.box[1] : b.box[3] - a.box[3]))[0];
+        if (near && isLayer(near.layer)) padLayers.add(near.layer as LayerName);
+        const cp = core.pins.find((q) => q.net === net);
+        if (cp) coreLayers.add(cp.layer);
+      }
+    }
+    // A pad's landing: on its pin's layer from the ring's core side to a via three track widths in, up to the routing layers.
+    const landing = 3 * trackW + Math.max(trackW - half, ...[...padLayers].flatMap((l) => [reachOf(l, V), reachOf(l, H)]));
+    // A track's metal: the wire, the via between the routing layers, and the via down to a core pin.
+    const trackReach = Math.max(half, trackW - half, reachOf(H, V), ...[...coreLayers].flatMap((l) => [reachOf(H, l), reachOf(V, l)]));
+    // Everything that runs between the tracks and the landings: the routing layers, the pads' pin layers, the core pins' layers.
+    const gapAll = Math.max(space, ...[...padLayers, ...coreLayers].map((l) => rules.minSpacing[l] ?? 0));
+    return (n: number) => ceilG(n ? pr.route.margin + (n - 1) * pitch + trackReach + gapAll + landing : pr.route.margin);
+  };
+  /**
+   * The smallest die for each side's pads (their widths' sum and number) and channels, each given
+   * in the order of PAD_SIDES; `out` gets the width, the height and the link cells' side (its
+   * index, or -1). Allocates nothing, for a planner that sizes many plans.
+   */
+  const dieInto = (padNeed: ArrayLike<number>, cells: ArrayLike<number>, channel: ArrayLike<number>, out: Float64Array) => {
+    let ls = -1;
+    if (links.length) for (let i = 0; i < 4; i++) if (ls < 0 || padNeed[i] < padNeed[ls]) ls = i;
+    const sideNeed = (i: number) => {
+      const n = cells[i] + (i === ls ? links.length : 0);
+      return padNeed[i] + (i === ls ? linkW : 0) + (n ? (n + 1) * gap : 0);
+    };
+    // PAD_SIDES: S, E, N, W.
+    out[0] = roundUp(Math.max(coreW + channel[3] + channel[1] + inside, sideNeed(0), sideNeed(2))) + frame;
+    out[1] = roundUp(Math.max(coreH + channel[0] + channel[2] + inside, sideNeed(1), sideNeed(3))) + frame;
+    out[2] = ls;
+    return out;
+  };
+  const dieOf = (padNeed: Record<PadSide, number>, cells: Record<PadSide, number>, channel: Record<PadSide, number>) => {
+    const at = (r: Record<PadSide, number>) => PAD_SIDES.map((sd) => r[sd]);
+    const [width, height, ls] = dieInto(at(padNeed), at(cells), at(channel), new Float64Array(3));
+    const linkSide = ls >= 0 ? PAD_SIDES[ls] : null;
+    const sideNeed = (s: PadSide) => {
+      const n = cells[s] + (s === linkSide ? links.length : 0);
+      return padNeed[s] + (s === linkSide ? linkW : 0) + (n ? (n + 1) * gap : 0);
+    };
+    return { width, height, need: { S: sideNeed("S"), E: sideNeed("E"), N: sideNeed("N"), W: sideNeed("W") }, linkSide };
+  };
+  const size = (pads: PadRequest[]): PadRingSizing => {
+    const padW = pads.map((p) => widthOf(p.kind));
+    const tracks: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
+    const padNeed: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 }, cells: Record<PadSide, number> = { S: 0, E: 0, N: 0, W: 0 };
+    pads.forEach((p, i) => {
+      if (!PAD_SIDES.includes(p.side)) return;
+      padNeed[p.side] += padW[i];
+      cells[p.side]++;
+      for (const { net } of connectionsOf(p)) {
+        tracks[p.side]++;
+        const band = bandOf(net, p.side);
+        if (band && band !== p.side) tracks[band]++;
+      }
+    });
+    const channelOf = channelFor(pads);
+    const channel: Record<PadSide, number> = { S: channelOf(tracks.S), E: channelOf(tracks.E), N: channelOf(tracks.N), W: channelOf(tracks.W) };
+    const { width, height, need, linkSide } = dieOf(padNeed, cells, channel);
+    return { minDie: { width, height }, frame, site, gap, padW, need, lo, links, linkSide, trackW, pitch, tracks, channel, ringDepth: edge + depth, grid };
+  };
+  return { size, approaches: approachesOf, connectionsOf, bandOf, channelFor, dieInto, widthOf };
 }
 
 /** Why a chosen die (nm) cannot hold this pad plan, with what to do; null when it can. */
