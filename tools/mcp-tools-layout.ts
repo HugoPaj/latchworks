@@ -11,7 +11,7 @@ import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
+import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
@@ -465,7 +465,7 @@ export const layoutTools: ToolDef[] = [
       if (!c) throw new ToolError(`The ${t.pdk.manifest.name} package has no "${a.check}" check. Its checks: ${signoffChecks(t.pdk).map((x) => x.check).join(", ") || "none"}.`);
       const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: ring.layout, circuit });
       const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
-      deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) };
+      deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map(signoffFindingLine) };
     }
     const d = ring.die;
     return { json: { cell: cell.name, chip: ring.layout.name, dieUm: [(d.x2 - d.x1) / 1000, (d.y2 - d.y1) / 1000], sealRing: ring.layout.chip?.sealRing ?? false, pads: ring.layout.chip?.pads.map((p) => ({ id: p.id, kind: p.kind, side: p.side, net: p.bond })), notes: ring.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The chip is this server's session layout; pass save=true to store it in the project." } };
@@ -518,7 +518,7 @@ export const layoutTools: ToolDef[] = [
     for (const want of wanted) {
       const job = buildSignoffJob(want as SignoffCheck, { pdk: t.pdk, layout: placed.layout, circuit });
       const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
-      decks.push({ check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) });
+      decks.push({ check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map(signoffFindingLine) });
     }
     const deck = decks.length === 1 ? decks[0] : undefined;
     const hp = placed.layout.harness!;

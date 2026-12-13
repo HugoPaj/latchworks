@@ -111,7 +111,7 @@ DRC, KLayout DRC, Magic + Netgen LVS, KLayout LVS in the deck's deep mode, `hier
 qualified cells (self-tapped rows; the straps' via stacks over fillers, since the rails are on Metal1 below
 the first routing layer), a broken copy and a miswired schematic failing both DRCs and both LVS decks, a
 hardened counter clean on SS/TT/FF STA and the four decks, and the reset's recovery and removal timed (met
-at a 0.5 ns input delay, refused at 0). `test/digital-gf180-engine.test.ts` (in `npm run test:engine`) does
+at a 0.5 ns input delay, refused at −0.1 ns). `test/digital-gf180-engine.test.ts` (in `npm run test:engine`) does
 the same for GF180MCU's real `gf180mcu_fd_sc_mcu7t5v0` on its two KLayout decks (DRC; LVS in deep mode with
 the antenna cell compared flat, `flatLvsCells`): the 61 qualified cells in rows of end caps with tie fillers
 (`tapCell` under `endcap_and_filltie`, every `tapPitchNm`, also in `buildPowerGrid`), a broken copy and a
@@ -418,7 +418,9 @@ and `route`, and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_p
 `core/layout-compose.ts`: every open connection, shortest first, with the assisted router kept to
 the window around each connection's ends; the connections left open get one more direct pass once
 the others are in (when something routed), then a last pass in which a route may go round a block
-within the router's detour bound, so every direct route is drawn before any detour takes its room; each detour is in `RouteOpenResult.notes`,
+within the router's detour bound, so every direct route is drawn before any detour takes its room
+(a connection that found no path near its ends, `onlyRound`, skips that window there with
+`goRound`; one the DRC refused or closed in is not tried again); each detour is in `RouteOpenResult.notes`,
 which the composer, the CLI's `route`, MCP `route_open` and Insert → Route open nets show);
 `test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
 sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
@@ -477,7 +479,8 @@ on which none of its wires comes within spacing of another net's (or a cut withi
 its own net's), so connections that do not overlap share a track and a pad level with another
 side's tracks is passed by; a connection with no free track before the ring is refused with what
 to do. A north or south pad whose track runs on into its core pin drops to that track on the pad
-pin's own metal (when it is no higher than the track's), so the run to the gate is joined to the
+pin's own metal when it lies below the track's, else on the metal just below the track's (never on
+the track's own metal, which would block the channel's other tracks: IHP's pad pins are on Metal4), so the run to the gate is joined to the
 pad's diodes as soon as it is made (the antenna rule). `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
 chip compares the core and adds the ring's opens and shorts), extraction joins a foundry cell's
 same-named pins (bond pad to core-side pin), `padRingCircuit` makes every ring cell an
@@ -878,6 +881,14 @@ N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout
   the first window, as the autofix and the composer's port pins do); a route that went round
   carries `detourNm` and says so, and none within the bound fails saying the bound and what to do.
   With `taper`, the plain and tapered searches both run in the first window before either goes round.
+  It does not go round when an end is closed in (A* from the start, then a flood from the end, never
+  reaches the window's edge: it says so at once), and going round it leaves out every lattice point
+  whose distances to the two ends sum past the bound (a closed-in end fails as fast as a direct
+  search; a wall too long to pass, in about two thirds of the time it took before).
+  A route the DRC refuses only for the process antenna (a long low-metal run reaching a gate before a
+  diffusion or a foundry pin joins it; not a cumulative rule) is searched again with the flagged metal
+  and those below it used only within 3 pitches of either end, with tracks every pitch there
+  (`withAntennaJump`), so the long stretch runs a metal up and the message says so.
 - `routeBus`, `routeDiffPair`, `mirrorRouteSegments` with `partnerNetOf` (symmetry).
 - `addShielding`: side rails and a coaxial plate, dropping any part that would add a violation.
 - `wireParasitics`: R and C for the HUD.
@@ -1291,7 +1302,8 @@ counter through it with the bundled Yosys. The foundry digital flow it serves is
 [docs/digital-foundry-flow.md](docs/digital-foundry-flow.md). Its standard cells: a package's `layout.stdCells`
 (`PdkStdCellConfig`) and `core/digital-stdcell.ts` (pure): `buildStdCellLibrary` over the LEF's
 macros (`parseLefMacros`), `generatePinAccessTable` (up to three mutually legal access patterns
-per cell and orientation, min-area landings, unreachable cells dropped with why, a hash),
+per cell and orientation, min-area landings, a pin no track crosses where a via fits landed off
+track (at its centre, its sides and its ends) with its pad run across to the nearest track, unreachable cells dropped with why, a hash),
 `selectRowPinPatterns` (row DP over abutting cells) and `buildRowQualificationLayout` (Phase 0:
 every cell in every orientation between neighbours, with the tap policy, for the built-in DRC and
 hierarchical `buildSignoffJob`); `test/digital-stdcell.test.ts`.

@@ -8,7 +8,7 @@
 import { LAYER, METAL_STACK, newShapeId, clearanceOf, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
 import { bboxOf, flattenLayout, grow, overlaps, SpatialIndex, subtract } from "./layout-spatial.ts";
 import { extractLayout } from "./layout-extract.ts";
-import { runDrc, type DrcViolation } from "./layout-drc.ts";
+import { antennaRules, runDrc, type DrcViolation } from "./layout-drc.ts";
 import { addRouteSegment, defaultRouteWidth, type RouteSegmentOptions } from "./layout-route.ts";
 import { layerIndexInStack, pushViaStack } from "./layout-via-stack.ts";
 import { withUpdatedBounds } from "./layout-instance.ts";
@@ -206,6 +206,11 @@ export interface AssistRouteOptions {
    * distance, and at least 96 routing pitches. 0 keeps to the window around the ends.
    */
   maxDetour?: number;
+  /**
+   * Skip the window around the ends, which the caller already found holds no path (a result with
+   * `onlyRound`), and search the ways round straight away (within `maxDetour`, which must not be 0).
+   */
+  goRound?: boolean;
 }
 
 /** Where a tapered route changes width (`AssistRouteOptions.taper`). */
@@ -237,6 +242,12 @@ export interface AssistRouteResult {
    * direct way: how much longer it is than the Manhattan distance between them (nm).
    */
   detourNm?: number;
+  /**
+   * Set on a failure where nothing joined the ends in the window around them, though neither end
+   * is closed in and the DRC refused nothing: only a route that goes round could make it
+   * (`maxDetour` 0 kept it from trying). Retry with `goRound` to skip that window.
+   */
+  onlyRound?: boolean;
 }
 
 class MinHeap {
@@ -300,6 +311,9 @@ function viaFootprint(layout: LayoutCell, a: LayerName, b: LayerName, width: num
   return { pads, cuts };
 }
 
+/** How near its ends (in routing pitches) a route kept off a metal for the antenna rule may still use it. */
+const ANTENNA_REACH = 3;
+
 const metalOrMet1 = (stack: LayerName[], l: LayerName): LayerName => (stack.includes(l) ? l : stack[0]);
 
 /**
@@ -313,15 +327,45 @@ const metalOrMet1 = (stack: LayerName[], l: LayerName): LayerName => (stack.incl
  * The search keeps to a window around the two ends. Only when no path is found there (not when
  * one is found that the DRC refuses) does it search again in a window grown to the obstacles
  * between the ends, then to `maxDetour`: a route that has to go round a large block is found
- * that way, with `detourNm`, and one longer than the bound is refused with what to do.
+ * that way, with `detourNm`, and one longer than the bound is refused with what to do. It does
+ * not go round when an end is closed in (the search from it never reaches the window's edge), and
+ * going round it leaves out every point no path within the bound can pass. A route the DRC refuses
+ * only for the process antenna is searched again climbing above the flagged metal near its ends
+ * (`withAntennaJump`).
  */
 export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): AssistRouteResult {
-  const near = routeTapered(layout, opts, false);
-  if (near.res.ok || near.found || near.far || opts.maxDetour === 0) return near.res;
+  const nearOf = () => withAntennaJump(layout, opts, routeTapered(layout, opts, false), false);
+  const near = opts.goRound && opts.maxDetour !== 0 ? null : nearOf();
+  if (near && (near.res.ok || near.found || near.far || near.enclosed)) return near.res;
+  if (near && opts.maxDetour === 0) return { ...near.res, onlyRound: true };
   const wide = routeTapered(layout, opts, true);
   // Nothing wider could be searched (the bound is within the first window, or every wider window is
-  // too large for the lattice): the first window's reason.
-  return wide.skipped ? near.res : wide.res;
+  // too large for the lattice): the first window's result.
+  if (wide.skipped) return (near ?? nearOf()).res;
+  return withAntennaJump(layout, opts, wide, true).res;
+}
+
+/**
+ * A route the DRC refuses only for the process antenna (a long run on a low metal that reaches a
+ * gate before any diffusion joins it) is searched again with that metal, and every one below it,
+ * allowed only within a few pitches of either end: the long stretch then runs on the next metal
+ * up, which is built after the far end's diffusion (or pin) has joined the net. A cumulative rule
+ * (the metals summed) is not helped by a jump and is left as it is.
+ */
+function withAntennaJump(layout: LayoutCell, opts: AssistRouteOptions, first: LatticeAttempt, wide: boolean): LatticeAttempt {
+  const p = first.res.problems;
+  if (first.res.ok || !first.found || !p.length || p.some((v) => v.rule !== "antenna")) return first;
+  const stack = routingStack(layout);
+  const rules = antennaRules(layout.rules);
+  if (p.some((v) => !v.layer || !stack.includes(v.layer) || rules.find((r) => r.layer === v.layer)?.cumulative)) return first;
+  const below = p.map((v) => v.layer!).reduce((a, b) => (stack.indexOf(b) > stack.indexOf(a) ? b : a));
+  const upper = stack[stack.indexOf(below) + 1];
+  const tell = (why: string): LatticeAttempt => ({ ...first, res: { ...first.res, message: `${first.res.message} ${why}` } });
+  if (!upper) return tell(`There is no metal above ${LAYER[below].label} to jump to: add an antenna diode on the net beside the gate.`);
+  if (opts.allowedLayers?.length && !opts.allowedLayers.includes(upper)) return tell(`Allow ${LAYER[upper].label} so the router can run the long stretch above ${LAYER[below].label}.`);
+  const again = routeTapered(layout, opts, wide, below);
+  if (again.res.ok) return { ...again, res: { ...again.res, message: `${again.res.message} It stays above ${LAYER[below].label} except near its ends, for the antenna rule at the gate.` } };
+  return tell(`Climbing to ${LAYER[upper].label} near its ends did not clear it either: ${again.res.message}`);
 }
 
 /** One search, with `found` when A* reached the end (whether or not the DRC then accepts the route) and `over` when only routes longer than the detour bound were found. */
@@ -333,21 +377,30 @@ interface LatticeAttempt {
   skipped?: boolean;
   /** The ends are too far apart for the lattice. */
   far?: boolean;
+  /**
+   * No path, and the search never reached the edge of its window: other nets close round an end on
+   * every layer it may use, so no wider window can route it either.
+   */
+  enclosed?: boolean;
 }
 
-function routeTapered(layout: LayoutCell, opts: AssistRouteOptions, wide: boolean): LatticeAttempt {
-  if (!opts.taper || opts.width === undefined) return routeOnLattice(layout, opts, false, wide);
-  const plain = routeOnLattice(layout, opts, false, wide);
+function routeTapered(layout: LayoutCell, opts: AssistRouteOptions, wide: boolean, antennaBelow?: LayerName): LatticeAttempt {
+  if (!opts.taper || opts.width === undefined) return routeOnLattice(layout, opts, false, wide, antennaBelow);
+  const plain = routeOnLattice(layout, opts, false, wide, antennaBelow);
   if (plain.res.ok) return { ...plain, res: { ...plain.res, tapers: [] } };
-  const tapered = routeOnLattice(layout, opts, true, wide);
+  const tapered = routeOnLattice(layout, opts, true, wide, antennaBelow);
   if (tapered.res.ok) return tapered;
   // Neither routes: the plain search's reason, unless (going round) only the tapered one got further.
   const rank = (a: LatticeAttempt) => (a.found ? 2 : a.over ? 1 : 0);
   const pick = wide && rank(tapered) > rank(plain) ? tapered : plain;
-  return { res: { ...pick.res, tapers: [] }, found: plain.found || tapered.found, ...(pick.over ? { over: true } : {}), ...(plain.skipped ? { skipped: true } : {}), ...(plain.far ? { far: true } : {}) };
+  return { res: { ...pick.res, tapers: [] }, found: plain.found || tapered.found, ...(pick.over ? { over: true } : {}), ...(plain.skipped ? { skipped: true } : {}), ...(plain.far ? { far: true } : {}), ...(plain.enclosed && tapered.enclosed ? { enclosed: true } : {}) };
 }
 
-function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boolean, wide: boolean): LatticeAttempt {
+/**
+ * `antennaBelow`: that metal and those under it are used only within ANTENNA_REACH pitches of
+ * either end, so the route climbs above it near its ends (`withAntennaJump`).
+ */
+function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boolean, wide: boolean, antennaBelow?: LayerName): LatticeAttempt {
   const g = gridOf(layout);
   const stack = routingStack(layout);
   const fail = (message: string, pitch = 0): LatticeAttempt => ({ res: { ok: false, segments: [], message, lengthNm: 0, vias: 0, layers: [], problems: [], pitch }, found: false });
@@ -359,7 +412,7 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     layers = stack.filter((l) => opts.allowedLayers!.includes(l));
     for (const need of [startMetal, endMetal]) if (!layers.includes(need)) layers = stack.filter((l) => layers.includes(l) || l === need);
   } else {
-    const top = Math.max(stack.indexOf("MET3"), stack.indexOf(startMetal), stack.indexOf(endMetal));
+    const top = Math.max(stack.indexOf("MET3"), stack.indexOf(startMetal), stack.indexOf(endMetal), antennaBelow ? stack.indexOf(antennaBelow) + 1 : -1);
     layers = stack.slice(0, top + 1);
   }
   const nl = layers.length;
@@ -424,13 +477,23 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   const windows: Box[] = wide ? detourWindows(near, ends, maxDetour, pitch, layers.map((l) => layerObs.get(l))) : [near];
   if (!windows.length) return { ...fail(""), skipped: true };
   const P = taper ? 3 : 1;
-  type Search = { found: number; xs: number[]; ys: number[]; ny: number; came: Int32Array };
+  const lowUpTo = antennaBelow ? stack.indexOf(antennaBelow) : -1;
+  const lowReach = ANTENNA_REACH * pitch;
+  // Going round, a node no path within the bound can pass (its distances to the two ends sum past
+  // it) is left out: a wider window cannot use it either.
+  const bound = direct + maxDetour;
+  const inBound = (x: number, y: number) => !wide || Math.abs(x - from.x) + Math.abs(y - from.y) + Math.abs(x - to.x) + Math.abs(y - to.y) <= bound;
+  type Search = { found: number; xs: number[]; ys: number[]; ny: number; came: Int32Array; edge: boolean };
   const search = (win: Box): Search | null => {
     let step = pitch;
     const axis = (a: number, b: number, lo: number, hi: number) => {
       const out: number[] = [];
       for (let v = a - Math.floor((a - lo) / step) * step; v <= hi; v += step) if (v === a || Math.abs(v - b) >= pitch) out.push(v);
       if (!out.includes(b)) out.push(b);
+      // Kept off the low metals for the antenna rule: tracks every pitch near both ends, however coarse the lattice, to climb on.
+      if (lowUpTo >= 0)
+        for (let i = 1; i <= ANTENNA_REACH; i++)
+          for (const v of [a - i * pitch, a + i * pitch, b - i * pitch, b + i * pitch]) if (v >= lo && v <= hi && out.every((u) => Math.abs(u - v) >= pitch)) out.push(v);
       return out.sort((p, q) => p - q);
     };
     let xs = axis(from.x, to.x, win.x1, win.x2), ys = axis(from.y, to.y, win.y1, win.y2);
@@ -447,12 +510,15 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     const startNode = node(sx, sy, startIdx), endNode = node(ex, ey, endIdx);
 
     const half = (w: number) => [Math.floor(w / 2 / g) * g, w - Math.floor(w / 2 / g) * g] as const;
+    const nearAnEnd = (ix: number, iy: number) => Math.abs(xs[ix] - from.x) + Math.abs(ys[iy] - from.y) <= lowReach || Math.abs(xs[ix] - to.x) + Math.abs(ys[iy] - to.y) <= lowReach;
     // Free-space caches per width class: wide (the route's width) and, for a taper, narrow.
     const nodeState = new Int8Array(N); // 0 unknown, 1 free, 2 blocked
     const nodeStateN = taper ? new Int8Array(N) : nodeState;
     // In a taper the ends are free only to a narrow wire: the wide one must find room.
     const nodeFree = (id: number, ix: number, iy: number, il: number, narrow = false) => {
       if ((narrow || !taper) && (id === startNode || id === endNode)) return true;
+      if (lowUpTo >= 0 && stack.indexOf(layers[il]) <= lowUpTo && !nearAnEnd(ix, iy)) return false;
+      if (!inBound(xs[ix], ys[iy])) return false;
       const cache = narrow ? nodeStateN : nodeState;
       let st = cache[id];
       if (!st) {
@@ -518,6 +584,8 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     heap.push(h(sx, sy, startIdx), s0);
     let found = -1;
     let expanded = 0;
+    // Whether the search was stopped by the window's edge (or its node budget) anywhere.
+    let edge = false;
     while (heap.size) {
       const st = heap.pop();
       if (closed[st]) continue;
@@ -530,7 +598,10 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
         found = st;
         break;
       }
-      if (++expanded > 4 * maxNodes) break;
+      if (++expanded > 4 * maxNodes) {
+        edge = true;
+        break;
+      }
       const gHere = gScore[st];
       const relax = (nid: number, ndir: number, nph: number, cost: number, nix: number, niy: number, nil: number) => {
         const ns = (nid * 3 + ndir) * P + nph;
@@ -545,7 +616,10 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
       const steps: [number, number, number][] = [[1, 0, 1], [-1, 0, 1], [0, 1, 2], [0, -1, 2]];
       for (const [ddx, ddy, ndir] of steps) {
         const nix = ix + ddx, niy = iy + ddy;
-        if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) continue;
+        if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) {
+          edge = true;
+          continue;
+        }
         if (taper && !inPhase(ph, nix, niy)) continue;
         const nid = node(nix, niy, il);
         if (!nodeFree(nid, nix, niy, il, narrow)) continue;
@@ -573,7 +647,39 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
         if (ph === 0 && nearEnd(ix, iy)) relax(id, dir, 2, 0, ix, iy, il);
       }
     }
-    return { found, xs, ys, ny, came };
+    // A* grows from the start: when it found nothing, see whether the end's side reaches the
+    // window's edge (a flood from the end, stopped as soon as it does); if not, the end is closed in.
+    if (found < 0 && edge) {
+      const seen = new Uint8Array(N);
+      const queue = [endNode];
+      seen[endNode] = 1;
+      let out = false;
+      while (queue.length && !out) {
+        const id = queue.pop()!;
+        const il = id % nl, rest = (id - il) / nl, iy = rest % ny, ix = (rest - iy) / ny;
+        for (const [ddx, ddy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nix = ix + ddx, niy = iy + ddy;
+          if (nix < 0 || niy < 0 || nix >= nx || niy >= ny) {
+            out = true;
+            break;
+          }
+          const nid = node(nix, niy, il);
+          if (seen[nid] || !nodeFree(nid, nix, niy, il, taper) || !edgeFree(xs[ix], ys[iy], xs[nix], ys[niy], il, taper)) continue;
+          seen[nid] = 1;
+          queue.push(nid);
+        }
+        for (const dl of [1, -1]) {
+          const nil = il + dl;
+          if (out || nil < 0 || nil >= nl) continue;
+          const nid = node(ix, iy, nil);
+          if (seen[nid] || !nodeFree(nid, ix, iy, nil, taper) || !viaFree(node(ix, iy, Math.min(il, nil)), ix, iy, Math.min(il, nil), taper)) continue;
+          seen[nid] = 1;
+          queue.push(nid);
+        }
+      }
+      edge = out;
+    }
+    return { found, xs, ys, ny, came, edge };
   };
 
   // Search each window in turn; going round, a route longer than the bound is not taken.
@@ -582,6 +688,7 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   let lengthNm = 0;
   let over = Infinity;
   let searched = 0;
+  let enclosed = false;
   for (const win of windows) {
     const s = search(win);
     if (!s) {
@@ -589,7 +696,14 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
       continue;
     }
     searched++;
-    if (s.found < 0) continue;
+    if (s.found < 0) {
+      // Nothing reached the window's edge: a wider window holds no way out either.
+      if (!s.edge) {
+        enclosed = true;
+        break;
+      }
+      continue;
+    }
     // Walk back, then group into runs on one layer at one width.
     const { xs, ys, ny, came } = s;
     const walked: typeof path = [];
@@ -613,6 +727,9 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   }
   if (!hit) {
     if (wide && !searched) return { ...fail(""), skipped: true };
+    // Closed in near the ends: no way round helps. (Going round, the search also stops at the
+    // detour bound, so what stopped it is said as the bound.)
+    if (enclosed && !wide) return { ...fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}) on ${layers.map((l) => LAYER[l].label).join(", ")}: other nets close round one of its ends on every one of them. Allow more metal layers, move the blocking shapes, or route the crowded end by hand.`, pitch), enclosed: true };
     if (wide)
       return {
         ...fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}): other nets block the direct way, and no way round is within ${um(maxDetour)} longer than the ${um(direct)} between its ends${over < Infinity ? ` (the shortest found is ${um(over)} long)` : ""}. Place the blocks so its ends face each other with nothing between them, allow more metal layers, or route it by hand.`, pitch),

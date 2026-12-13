@@ -14,6 +14,7 @@ import {
   assistRoute,
   boxGap,
   computeRatsnest,
+  deriveRules,
   drdSnapAndHalos,
   extractLayout,
   generateLayoutFromCell,
@@ -37,6 +38,7 @@ import {
   type LayoutRect,
 } from "../core/layout.ts";
 import { addRectangle, gridNm } from "../core/layout-edit.ts";
+import { routeOpenNets } from "../core/layout-compose.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import type { Project } from "../core/model/types.ts";
@@ -212,11 +214,14 @@ for (const pdk of PDKS) {
     assert.equal(kept.ok, false);
     assert.match(kept.message, /other nets block every way/);
     assert.equal(kept.detourNm, undefined);
+    assert.equal(kept.onlyRound, true, "only a way round could make it");
     // By default it goes round, and says by how much.
     const r = assistRoute(l, opts);
     assert.ok(r.ok, r.message);
     assert.ok(r.detourNm !== undefined && r.detourNm >= 300 * lam && r.lengthNm === 64 * lam + r.detourNm, JSON.stringify({ detour: r.detourNm, length: r.lengthNm }));
     assert.match(r.message, /It goes round what blocks the direct way, .* longer than the .* between its ends; move the blocks so its ends face each other to shorten it\.$/);
+    // A caller that already found the window blocked goes round straight away, to the same route.
+    assert.deepEqual(assistRoute(l, { ...opts, goRound: true }), r);
     const routed = applyRouteSegments(l, r.segments);
     assert.deepEqual(drcOf(routed), [], "routed round the wall cleanly");
     assert.ok(connected(routed, { ...from, layer: "MET2" }, { ...to, layer: "MET2" }), "both ends on one net");
@@ -224,12 +229,87 @@ for (const pdk of PDKS) {
     const short = assistRoute(l, { ...opts, maxDetour: 200 * lam });
     assert.equal(short.ok, false);
     assert.match(short.message, /no way round is within .* longer than the .* between its ends.*\. Place the blocks so its ends face each other with nothing between them, allow more metal layers, or route it by hand\.$/);
+    // An end closed in on every layer: no way round helps, so it says so without searching wider.
+    let boxed = base;
+    const c = to, R = 20 * lam, T = 4 * lam;
+    for (const layer of layers)
+      for (const b of [
+        { x1: c.x - R, y1: c.y - R, x2: c.x + R, y2: c.y - R + T },
+        { x1: c.x - R, y1: c.y + R - T, x2: c.x + R, y2: c.y + R },
+        { x1: c.x - R, y1: c.y - R, x2: c.x - R + T, y2: c.y + R },
+        { x1: c.x + R - T, y1: c.y - R, x2: c.x + R, y2: c.y + R },
+      ])
+        boxed = addRectangle(boxed, layer, b, { net: "blocker" }).layout;
+    const closed = assistRoute(boxed, opts);
+    assert.equal(closed.ok, false);
+    assert.match(closed.message, /other nets close round one of its ends on every one of them\./);
+    assert.equal(closed.onlyRound, undefined);
     // A route the window already holds is the same as before, with no detour.
     let low = base;
     for (const layer of layers) low = addRectangle(low, layer, { x1: p.x + 30 * lam, y1: p.y - 40 * lam, x2: p.x + 34 * lam, y2: p.y + 40 * lam }, { net: "blocker" }).layout;
     const a = assistRoute(low, opts), b = assistRoute(low, { ...opts, maxDetour: 0 });
     assert.ok(a.ok && a.detourNm === undefined, a.message);
     assert.deepEqual(a, b);
+  });
+
+  test(`[${pdk.id}] routing open nets draws every direct route before a detour can take its room`, () => {
+    const rules = deriveRules(pdk);
+    const empty: LayoutCell = { name: "t", pdk: pdk.id, lambda: rules.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules };
+    const only = { startLayer: "MET2" as LayerName, endLayer: "MET2" as LayerName, allowedLayers: ["MET2" as LayerName] };
+    const P = assistRoute(empty, { net: "x", from: { x: 0, y: 0 }, to: { x: 10_000, y: 0 }, ...only }).pitch;
+    const g = rules.grid ?? 5;
+    const t = Math.ceil((rules.minWidth.MET2 ?? 200) / g) * g; // thin strips: never wide metal
+    const w = Math.ceil(Math.max(t, Math.sqrt(rules.minArea.MET2 ?? 0)) / 2 / g) * g;
+    const pad = (net: string, x: number, y: number): LayoutRect => ({ id: `${net}${x}`, layer: "MET2", x1: x * P - w, y1: y * P - w, x2: x * P + w, y2: y * P + w, net });
+    // On metal 2 alone: b (16 pitches) is blocked by a wall reaching 20 pitches up and has to go
+    // over it; a (76 pitches, so tried after b) runs straight through the one-track gap between
+    // the wall's top and a ceiling, the same gap b's way round needs.
+    const l: LayoutCell = {
+      ...empty,
+      shapes: [
+        pad("b", 0, 0),
+        pad("b", 16, 0),
+        { id: "wall", layer: "MET2", x1: 8 * P, y1: -200 * P, x2: 8 * P + t, y2: 20 * P, net: "wall" },
+        { id: "ceiling", layer: "MET2", x1: -100 * P, y1: 22 * P, x2: 116 * P, y2: 22 * P + t, net: "ceiling" },
+        pad("a", -30, 21),
+        pad("a", 46, 21),
+      ],
+      bbox: { x1: -100 * P, y1: -200 * P, x2: 116 * P, y2: 22 * P + t },
+    };
+    // Alone, b goes over the wall through the gap, and a has no way past it then.
+    const b = assistRoute(l, { net: "b", from: { x: 0, y: 0 }, to: { x: 16 * P, y: 0 }, ...only });
+    assert.ok(b.ok && b.detourNm !== undefined, b.message);
+    assert.equal(assistRoute(applyRouteSegments(l, b.segments), { net: "a", from: { x: -30 * P, y: 21 * P }, to: { x: 46 * P, y: 21 * P }, ...only }).ok, false);
+    // Routed together, a is drawn first (direct), and b is left open with why.
+    const r = routeOpenNets(l, { layers: ["MET2"] });
+    assert.deepEqual(r.routed.map((x) => x.net), ["a"]);
+    assert.equal(r.routed[0].detourNm, undefined);
+    assert.deepEqual(r.failed.map((f) => f.net), ["b"]);
+    assert.match(r.failed[0].why, /no way round is within/);
+    assert.deepEqual(drcOf(r.layout), []);
+  });
+
+  test(`[${pdk.id}] a long route to a gate climbs above the metal the antenna rule flags, except near its ends`, () => {
+    const { layout: base } = inverter(pdk);
+    const ex = extractLayout(base);
+    const m1 = base.shapes.find((s) => s.layer === "MET1" && ex.netOfShape.get(s.id) === "in")!;
+    const g = gridNm(base);
+    const at = (v: number) => Math.round(v / g) * g;
+    const from = { x: at((m1.x1 + m1.x2) / 2), y: at((m1.y1 + m1.y2) / 2) };
+    // The input's gate 400 µm from a foundry cell's pin on the same net (the cell protects it):
+    // a straight run on the low metals would reach the gate long before that pin joins it.
+    const to = { x: from.x + 400_000, y: at(base.bbox.y2 + 20_000) };
+    const l: LayoutCell = { ...base, shapes: [...base.shapes, { id: "far", layer: "MET2", x1: to.x - 500, y1: to.y - 500, x2: to.x + 500, y2: to.y + 500, net: "in", role: "pin" }] };
+    const r = assistRoute(l, { net: "in", from, to, startLayer: "MET1", endLayer: "MET2" });
+    assert.ok(r.ok, r.message);
+    const routed = applyRouteSegments(l, r.segments);
+    assert.deepEqual(drcOf(routed), [], r.message);
+    if (/for the antenna rule at the gate\.$/.test(r.message)) {
+      // The low metal is only near the ends: everything long is a metal up.
+      const flagged = new Set<LayerName>(["MET1"]);
+      for (const s of routed.shapes.filter((q) => q.role === "route" && q.net === "in" && flagged.has(q.layer) && !base.shapes.some((b) => b.id === q.id)))
+        assert.ok(Math.max(s.x2 - s.x1, s.y2 - s.y1) <= 4 * r.pitch + 2 * routeWidthOn(l, s.layer), `${s.id} on ${s.layer} is ${s.x2 - s.x1} × ${s.y2 - s.y1}`);
+    }
   });
 
   test(`[${pdk.id}] the assisted router finishes an unrouted inverter: DRC and LVS clean`, () => {

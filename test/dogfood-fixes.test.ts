@@ -286,3 +286,16 @@ test("a block's net is shown by its instance path, not the netlister's name", as
   assert.equal(variableLabel("v(xin)"), "XIN", "a top-level net starting with x stays");
   assert.equal(variableLabel("i(vv1)"), "I(V1)");
 });
+
+test("a block's bus bit is found as the RTL names it (dac[0]) and as the netlist does (dac_0)", () => {
+  const pin = (name: string): PatchOp => ({ op: "add_part", kind: "pin", name, props: { dir: "in" }, connections: { p: name } });
+  let r = patchProject(empty(), "sub", [pin("dac_0"), pin("q[1]"), pin("en")], pdk);
+  assert.equal(r.ok, true, r.errors.join("; "));
+  r = patchProject(r.project, "top", [{ op: "add_part", kind: "block", name: "X1", props: { cell: "sub" }, connections: { "dac[0]": "b0", q_1: "b1", en: "e" } }], pdk, { allowErrors: true });
+  assert.equal(r.ok, true, r.errors.join("; "));
+  const x1 = toCircuit(r.cell, { pdk, project: r.project }).circuit.instances.find((i) => i.id === "X1");
+  assert.deepEqual(x1 && "nets" in x1 ? x1.nets : null, ["b0", "b1", "e"]);
+  const bad = patchProject(r.project, "top", [{ op: "add_part", kind: "block", name: "X2", props: { cell: "sub" }, connections: { "dac[5]": "z" } }], pdk, { allowErrors: true });
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(" "), /X2 has no pin "dac\[5\]"/);
+});

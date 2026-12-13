@@ -247,6 +247,13 @@ export function resolvePinName(part: Part, token: string, env: Env): string {
   if (pins.length === 2 && pins.includes("p") && pins.includes("n") && TWO_PIN_ALIAS[lower]) return TWO_PIN_ALIAS[lower];
   if (part.kind === "opamp" && OPAMP_ALIAS[lower]) return OPAMP_ALIAS[lower];
   if (pins.length === 1 && (lower === "p" || lower === "pin" || lower === "1")) return pins[0];
+  // A bus bit as the RTL names it ("dac[0]") on a block whose pins are the netlist's names (dac_0), and back.
+  const bit = /^(.+)\[(\d+)\]$/.exec(t), flat = /^(.+)_(\d+)$/.exec(t);
+  const other = bit ? `${bit[1]}_${bit[2]}` : flat ? `${flat[1]}[${flat[2]}]` : null;
+  if (other) {
+    const hit = pins.find((p) => p.toLowerCase() === other.toLowerCase());
+    if (hit) return hit;
+  }
   throw new PatchError(`${part.name} has no pin "${token}". Its pins: ${pins.join(", ")}.`);
 }
 

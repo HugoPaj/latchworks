@@ -98,7 +98,8 @@ export function parseKlayoutReport(xml: string, check: SignoffCheck = "drc-klayo
     }
     const inCell = unxml(/<cell>([\s\S]*?)<\/cell>/.exec(m[1])?.[1] ?? "").trim().replace(/:.*$/, "");
     const text = describe.get(rule) ?? rule;
-    const message = text.replace(new RegExp(`^${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:\\s*`), "");
+    // The rule's name leads its description, after a section number in some decks ("5.6. AFil.g: …").
+    const message = text.replace(new RegExp(`^(?:\\d+(?:\\.\\d+)*\\.?\\s+)?${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:\\s*`), "");
     findings.push({
       id: `klayout${findings.length + 1}`,
       check,

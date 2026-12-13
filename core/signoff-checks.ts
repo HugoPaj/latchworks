@@ -251,6 +251,12 @@ export interface SignoffFinding {
   foundryRecorded?: boolean;
 }
 
+/** A finding as one line: its rule, its message as a sentence (no second full stop) and its fix. */
+export function signoffFindingLine(f: Pick<SignoffFinding, "rule" | "message" | "fix">): string {
+  const msg = f.message.trim();
+  return `${f.rule}: ${msg}${/[.!?:]$/.test(msg) ? "" : "."} ${f.fix}`;
+}
+
 export interface SignoffReport {
   check: SignoffCheck;
   title: string;

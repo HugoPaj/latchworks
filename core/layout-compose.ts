@@ -79,6 +79,10 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
   // moved; only when something was routed since). Pass 2: what is still open, now allowed to go round a block.
   const detours = opts.maxDetour !== 0;
   let pass = 0, routedBefore = 0;
+  // Each connection's last failure: in the pass that goes round, one that failed for a reason a
+  // detour does not change (the DRC refused its route, an end is closed in) is not tried again, and
+  // one that found no path near its ends skips that window (`goRound`).
+  const lastFail = new Map<string, { onlyRound: boolean; failure: RouteOpenResult["failed"][number] }>();
   for (let k = 0; k < (opts.limit ?? 500); k++) {
     let open = computeRatsnest(layout)
       .filter((r) => (!want || want.has(r.net.toLowerCase())) && !tried.has(key(r)))
@@ -101,9 +105,16 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     // An end on a metal below the routing layers (a block's metal-1 rail or pin) is reached with a via stack down to it.
     const below = (l?: LayerName) => (l && stack.indexOf(l) >= 0 && stack.indexOf(l) < stack.indexOf(start) ? l : start);
     const maxDetour = pass === 2 ? opts.maxDetour : 0;
-    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}), ...(maxDetour !== undefined ? { maxDetour } : {}) });
+    const prev = pass === 2 ? lastFail.get(key(r)) : undefined;
+    if (prev && !prev.onlyRound) {
+      failed.push(prev.failure);
+      continue;
+    }
+    const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}), ...(maxDetour !== undefined ? { maxDetour } : {}), ...(prev ? { goRound: true } : {}) });
     if (!res.ok) {
-      failed.push({ net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` });
+      const failure = { net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` };
+      failed.push(failure);
+      lastFail.set(key(r), { onlyRound: !!res.onlyRound, failure });
       continue;
     }
     layout = applyRouteSegments(layout, res.segments);

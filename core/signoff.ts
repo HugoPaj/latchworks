@@ -17,6 +17,7 @@ export {
   signoffCellName,
   signoffChecks,
   signoffCoverageNote,
+  signoffFindingLine,
   signoffRemarks,
   unprovenDeviceReasons,
   unprovenDevices,

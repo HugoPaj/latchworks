@@ -549,6 +549,32 @@ test("the qualification layout refuses a tap policy whose cells the LEF lacks, s
 
 // ---------- foundry libraries: direct access, ties, the qualified subset, the powered CDL ----------
 
+test("a pin no track crosses where a via fits gets a landing that runs across to the nearest track, DRC-clean", () => {
+  const { s, pdk } = setup("endcap");
+  // Pin A centred between two vertical tracks (IHP's a221oi A2, and4 D, xor2 X are drawn so).
+  const off = macro(s, pdk, "syn_off_1", "CORE", 3, [["A", 0.5, "INPUT"], ["Y", 2, "OUTPUT"]]);
+  const lib = buildStdCellLibrary(libraryLef(s, pdk).replace("END LIBRARY", `${off}\nEND LIBRARY`), s.cfg, pdk);
+  const t = generatePinAccessTable(lib, pdk);
+  assert.ok(!t.droppedCells.some((d) => d.cell === "syn_off_1"), JSON.stringify(t.droppedCells));
+  const route = s.cfg.routeLayers[0];
+  const onTrack = (x: number) => (x - route.offset!) % route.pitch === 0;
+  for (const o of ["N", "FN", "S", "FS"]) {
+    const e = entry(t, "syn_off_1", o);
+    if (!e) continue;
+    for (const pattern of e.patterns) {
+      const a = pattern.points.find((p) => p.pin === "A")!;
+      assert.equal(a.onTrack, false, `${o}: A is off every track`);
+      // The landing holds a whole wire on a track beside the cut, as the router lands there.
+      const tracks = [];
+      for (let x = Math.ceil((a.pad.x1 + route.width / 2 - route.offset!) / route.pitch) * route.pitch + route.offset!; x + route.width / 2 <= a.pad.x2; x += route.pitch) tracks.push(x);
+      assert.ok(tracks.length && tracks.every(onTrack), `${o}: A's landing ${JSON.stringify(a.pad)} reaches a track`);
+      assert.ok(a.pad.x1 <= a.cut.x1 && a.pad.x2 >= a.cut.x2, `${o}: and still covers its cut`);
+    }
+  }
+  const q = buildRowQualificationLayout(lib, pdk, { table: t, cells: ["syn_off_1"] });
+  assert.deepEqual(runDrc(q.layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+});
+
 test("a pin drawn only on the first routing layer is reached directly on its own metal, with no cut", () => {
   const { s, pdk } = setup("li");
   const route = pdk.layout!.layers[s.cfg.firstRouteLayer].name;

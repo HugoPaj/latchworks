@@ -484,7 +484,7 @@ function feedbackChip(pdk: Pdk): Circuit {
   } as unknown as Circuit;
 }
 
-for (const id of ["ihp-sg13g2", "gf180mcu"]) {
+for (const id of ["ihp-sg13g2", "gf180mcu", "sky130"]) {
   test(`[${id}] rows given: a net from a wide macro's west face to its east face goes round the macro, with a note`, () => {
     const pdk = PDKS.find((p) => p.id === id)!;
     const mac = macroLayoutCell(pdk, sarAbstract(pdk));

@@ -52,7 +52,7 @@ import { buildRfCell, emModelIntoCell, rfModelIntoProject, rfRequestFromArgs } f
 import { parseQuantity, patchProject, type PatchOp } from "../core/agent-ops.ts";
 import { generateRfProbeFrame } from "../core/pad-ring-rf.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
-import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, type SignoffReport } from "../core/signoff.ts";
+import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, signoffFindingLine, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
@@ -1124,7 +1124,7 @@ function cmdPadring(a: Args, io: Io): number {
     for (const r of reports) {
       io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
       if (r.note) io.out.push(`    ${r.note}`);
-      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}. ${v.fix}`);
+      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${signoffFindingLine(v)}`);
       if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
     }
     if (!info.sealRing && info.sealRingNote) io.out.push(`  ${info.sealRingNote}`);
@@ -1345,7 +1345,7 @@ function cmdHarness(a: Args, io: Io): number {
     for (const r of reports) {
       io.out.push(`  ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
       if (r.note) io.out.push(`    ${r.note}`);
-      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}. ${v.fix}`);
+      for (const v of r.findings.slice(0, 10)) io.out.push(`    ${signoffFindingLine(v)}`);
     }
     if (file) io.out.push(`  wrote ${file}`);
     io.out.push(a.flags.save ? `  saved as the layout of ${cell.name}; export, signoff and tapeout use it (harness --remove puts the core back)` : "  not saved; add --save to keep it as the cell's layout");

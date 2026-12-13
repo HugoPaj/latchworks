@@ -127,8 +127,16 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
   for (const h of order) if (h.band === opposite[h.side]) throw new Error(`${h.what} is on the ${PAD_SIDE_NAMES[h.side]} side and the core's ${h.net} pin faces the ${PAD_SIDE_NAMES[h.band]} side. Put that pad on the ${PAD_SIDE_NAMES[h.band]} side (or a side next to it), then generate again.`);
   // Each connection's pad end, at the pin's centre line (on the grid, inside the pin).
   const padAt = (h: Hookup) => (isVertical(h.side) ? snap(Math.min(Math.max((h.pin.x1 + h.pin.x2) / 2, h.pin.x1 + half), h.pin.x2 - (w - half))) : snap(Math.min(Math.max((h.pin.y1 + h.pin.y2) / 2, h.pin.y1 + half), h.pin.y2 - (w - half))));
-  /** The layer a north or south pad's drop to its track runs on (see `wiresOf`). */
-  const dropLayer = (h: Hookup): LayerName => (h.band === h.side && METAL_STACK.indexOf(h.layer) >= 0 && METAL_STACK.indexOf(h.layer) <= METAL_STACK.indexOf(H) ? h.layer : V);
+  /**
+   * The layer a north or south pad's drop to its track runs on (see `wiresOf`): the pad pin's own
+   * metal when it is below H, the metal just below H when the pin is on H (a drop on H would cut
+   * every other connection's run along the side), else V.
+   */
+  const dropLayer = (h: Hookup): LayerName => {
+    const at = METAL_STACK.indexOf(h.layer), top = METAL_STACK.indexOf(H);
+    if (h.band !== h.side || at < 0 || at > top) return V;
+    return at < top ? h.layer : top > 0 ? METAL_STACK[top - 1] : V;
+  };
   const drawn: Wire[] = [];
   // The landings: on the pad pin's layer from the pin out past the ring, and the via up to the routing layer of the side.
   for (const h of order) {
@@ -162,8 +170,8 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
       } else {
         const vy = snap(inner[h.side as "S" | "N"] + (h.side === "S" ? 1 : -1) * reach);
         // Out to a track that runs on into the core pin: the run on H reaches the gate behind that pin,
-        // so the drop from the pad goes on the pad pin's own layer when it is no higher than H, and the
-        // run is joined to the pad (its diodes) as soon as it is made, not one metal later (the antenna rule).
+        // so the drop from the pad goes below H (on the pad pin's own layer when it is), and the run
+        // is joined to the pad (its diodes) as soon as it is made, not one metal later (the antenna rule).
         const low = dropLayer(h);
         seg(low, p, vy, p, t1, n);
         via(p, t1, low, H, n);

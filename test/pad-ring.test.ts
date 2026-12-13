@@ -342,6 +342,14 @@ test("a many-port core's suggested pads spread round the die for the smallest di
     assert.deepEqual(west, [...west].sort((a, b) => a - b), `${what}: the west side, bottom to top, the pins left to right`);
     const { layout, die } = generatePadRing(core, ihp, { pads });
     assert.deepEqual({ width: die.x2, height: die.y2 }, after);
+    // Nothing of the ring runs across the sides' tracks on their own layer: a north or south pad's
+    // drop to its track (on IHP's pad pin metal, Metal4, the tracks' own) goes a metal below.
+    const H = pr.route.horizontal;
+    const cref = layout.refs!.find((r) => r.id === "CORE")!;
+    const coreS = core.bbox.y1 + cref.y, coreN = core.bbox.y2 + cref.y, innerS = die.y1 + pr.edge + pr.depth, innerN = die.y2 - pr.edge - pr.depth;
+    const inChannel = (s: Box) => (s.y1 >= coreN && s.y2 <= innerN) || (s.y1 >= innerS && s.y2 <= coreS);
+    const across = layout.shapes.filter((s) => s.layer === H && s.y2 - s.y1 > Math.max(s.x2 - s.x1, 4 * pr.route.width) && inChannel(s));
+    assert.deepEqual(across.map((s) => `${s.net} ${s.x1},${s.y1} ${s.x2},${s.y2}`), [], `${what}: no drop on ${H}`);
     assert.deepEqual(runDrc(layout).map((v) => v.message), [], `${what}: built-in DRC`);
     const lvs = runLvs(circuit, layout, { pdk: ihp });
     assert.equal(lvs.clean, true, `${what}: ${lvs.summary}`);

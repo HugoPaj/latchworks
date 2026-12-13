@@ -342,6 +342,7 @@ export interface PinAccessTable {
 /** Up to this many patterns per cell and orientation. */
 export const MAX_PATTERNS = 3;
 const MAX_CANDIDATES = 12;
+const MAX_OFFTRACK_CANDIDATES = 72;
 const MAX_SOLUTIONS = 48;
 const NODE_BUDGET = 40000;
 const MARGIN_CAP = 200;
@@ -505,12 +506,21 @@ function pinCandidates(cell: StdCellMaster, o: RowOrientation, pin: StdCellPin, 
               { ext: "minus", lo: aLo - extra, hi: aHi },
               { ext: "center", lo: aLo - Math.floor(extra / 2 / g) * g, hi: aHi + (extra - Math.floor(extra / 2 / g) * g) },
             ];
-      for (const opt of options) {
+      // Off every track (the fallback below): the landing runs across, on its own metal, to the
+      // nearest track on either side, where the router joins it.
+      const at = horizontal ? c.y : c.x;
+      const k0 = Math.floor((at - ctx.trackOffset) / ctx.route.pitch);
+      const jogs: (number | null)[] = c.onTrack ? [null] : [k0, k0 + 1].map((k) => ctx.trackOffset + k * ctx.route.pitch).sort((p, q) => Math.abs(p - at) - Math.abs(q - at) || p - q);
+      for (const jog of jogs) for (const opt of options) {
         let pad = mk(opt.lo, opt.hi, cLo, cHi);
+        if (jog !== null) {
+          const wLo = Math.floor((jog - across / 2) / g) * g, wHi = wLo + Math.ceil(across / g) * g;
+          pad = mk(opt.lo, opt.hi, Math.min(cLo, wLo), Math.max(cHi, wHi));
+        }
         // The way up: the via to the layer above lands on a cross track; the landing grows to hold
         // the nearest one's pad, so the checks below (and between pins) see the metal the router draws.
         if (ctx.cross && ctx.upPad) {
-          const centre = horizontal ? c.x : c.y, track = horizontal ? c.y : c.x;
+          const centre = horizontal ? c.x : c.y, track = jog ?? (horizontal ? c.y : c.x);
           const k = Math.round((centre - ctx.cross.offset) / ctx.cross.pitch);
           const span = horizontal ? W : H, half = ctx.upPad.along / 2;
           const tracks = [k - 2, k - 1, k, k + 1, k + 2].map((i) => ctx.cross!.offset + i * ctx.cross!.pitch).sort((a, b) => Math.abs(a - centre) - Math.abs(b - centre) || a - b);
@@ -542,9 +552,22 @@ function pinCandidates(cell: StdCellMaster, o: RowOrientation, pin: StdCellPin, 
   };
   let out = build(centres);
   if (!out.length) {
-    // No track crosses the pin where a via fits: the pin's centre, on the manufacturing grid.
+    // No track crosses the pin where a via fits: the via off track, at the pin's centre and as far
+    // to either side across the tracks as the pin holds it (nearer the track it jogs to, or clear of a
+    // neighbour's landing), at each place along the pin a via could go up and at its two ends.
     const fallback: { x: number; y: number; onTrack: boolean }[] = [];
-    for (const r of rects) fallback.push({ x: snap((r.x1 + r.x2) / 2, g), y: snap((r.y1 + r.y2) / 2, g), onTrack: false });
+    const edge = half + ctx.encPin.value;
+    for (const r of rects) {
+      const [tLo, tHi, aLo, aHi] = horizontal ? [r.y1, r.y2, r.x1, r.x2] : [r.x1, r.x2, r.y1, r.y2];
+      const across = [snap((tLo + tHi) / 2, g), Math.ceil((tLo + edge) / g) * g, Math.floor((tHi - edge) / g) * g].filter((t) => t >= tLo && t <= tHi);
+      const along = ctx.cross ? gridIn(aLo, aHi, ctx.cross.pitch, ctx.cross.offset) : [];
+      along.push(snap((aLo + aHi) / 2, g), Math.ceil((aLo + edge) / g) * g, Math.floor((aHi - edge) / g) * g);
+      for (const t of across) for (const a of along) {
+        const k = `${horizontal ? a : t},${horizontal ? t : a}`;
+        if (fallback.some((f) => `${f.x},${f.y}` === k)) continue;
+        fallback.push({ x: horizontal ? a : t, y: horizontal ? t : a, onTrack: false });
+      }
+    }
     out = build(fallback);
   }
   // A pin drawn on the first routing layer: the landing on its own metal, on a track that crosses it, no cut.
@@ -580,7 +603,9 @@ function pinCandidates(cell: StdCellMaster, o: RowOrientation, pin: StdCellPin, 
   if (!direct.length) direct = directs(ownRoute.map((r) => ({ r, t: snap(horizontal ? (r.y1 + r.y2) / 2 : (r.x1 + r.x2) / 2, g), onTrack: false })));
   out.push(...direct);
   out.sort((a, b) => b.score - a.score || a.x - b.x || a.y - b.y || cmp(a.extension, b.extension));
-  return out.slice(0, MAX_CANDIDATES);
+  // Off-track points tie on score far more often (no track to prefer), so a pin reached only off
+  // track keeps more of them for the search over the cell's pins.
+  return out.slice(0, out.some((c) => c.onTrack) ? MAX_CANDIDATES : MAX_OFFTRACK_CANDIDATES);
 }
 
 /** Two access points of different pins are mutually legal: their cuts and their landings keep the spacing. */

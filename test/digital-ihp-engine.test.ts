@@ -177,7 +177,7 @@ test("IHP hardened counter: clean SS/TT/FF STA, Magic DRC, KLayout DRC, Netgen L
   }
 });
 
-test("IHP hardening times the reset's recovery and removal: met with its input delay, refused when it comes with the clock edge", { skip: assetSkip, timeout: 600_000 }, () => {
+test("IHP hardening times the reset's recovery and removal: met with its input delay, refused when it comes before the clock edge", { skip: assetSkip, timeout: 600_000 }, () => {
   const a = assets();
   const harden = (sdc: string) => hardenDigitalBlock({ netlist: counterJson(), context: a.context, timing: { corners: a.corners, sdc }, name: "ctr", floorplan: { utilization: 0.4 }, cdl: a.cdl, cellLef: a.cellLef });
   // IHP's flops have short removal times: 0.5 ns after the edge meets them on every corner.
@@ -187,7 +187,9 @@ test("IHP hardening times the reset's recovery and removal: met with its input d
     for (const k of ["recovery", "removal"] as const) assert.ok(c.checks[k].violations === 0 && c.checks[k].wns! > 0, `${c.corner} ${k} ${c.checks[k].wns}`);
     console.log(`# ${c.corner}: recovery WNS ${c.checks.recovery.wns!.toFixed(3)} ns, removal WNS ${c.checks.removal.wns!.toFixed(3)} ns`);
   }
-  const h = harden(SDC.replace(/set_false_path.*\n/, "set_input_delay 0 -clock clk [get_ports rst_n]\n"));
+  // Released before the edge, the reset breaks removal on every flop. (At 0 the slack is within a few
+  // picoseconds of zero either way, set by how the reset is routed against the clock tree.)
+  const h = harden(SDC.replace(/set_false_path.*\n/, "set_input_delay -0.1 -clock clk [get_ports rst_n]\n"));
   assert.equal(h.ok, false);
   assert.match(String(h.error?.reason), /removal (cnt|sr)_reg\[\d\]\/RESET_B/);
   assert.match(String(h.error?.fix), /set_false_path/);

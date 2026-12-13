@@ -15,7 +15,7 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, flatLvsStructures, inlineSubcktInstances, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { buildSignoffJob, flatLvsStructures, inlineSubcktInstances, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import type { Project } from "../core/model/types.ts";
@@ -411,4 +411,15 @@ test("a cell compared flat: its calls are opened up into its elements and its de
   const cell = (name: string, foundry: Record<string, unknown>) => ({ name, shapes: [], foundry: { structure: name, ...foundry } });
   const layout = { name: "top", shapes: [], refs: [], library: { a: cell("ant", { hierarchicalLvs: false }), b: cell("inv", { hierarchicalLvs: true }), c: cell("seal", { hierarchicalLvs: false, drawn: true }) } } as unknown as LayoutCell;
   assert.deepEqual(flatLvsStructures(layout), ["ant"]);
+});
+
+test("a finding's line ends its message with one full stop", () => {
+  assert.equal(signoffFindingLine({ rule: "lvs", message: "Net a of the layout matches no net of the schematic.", fix: "Check a." }), "lvs: Net a of the layout matches no net of the schematic. Check a.");
+  assert.equal(signoffFindingLine({ rule: "M1.a", message: "Metal1 too narrow", fix: "Widen it." }), "M1.a: Metal1 too narrow. Widen it.");
+});
+
+test("a KLayout description that starts with a section number before the rule reads without either", () => {
+  const xml = `<report-database><top-cell>top</top-cell><categories><category><name>AFil.g</name><description>5.6. AFil.g: Min. global Activ density [%]: 35.00.</description></category></categories><items><item><category>'AFil.g'</category><cell>top</cell><values><value>polygon: (0,0;1,0;1,1;0,1)</value></values></item></items></report-database>`;
+  const [f] = parseKlayoutReport(xml, "density-klayout");
+  assert.equal(f.message, "Min. global Activ density [%]: 35.00. (AFil.g)");
 });
