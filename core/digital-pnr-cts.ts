@@ -315,7 +315,7 @@ export function synthesizeClockTree(design: PnrDesign, context: PnrContext, opts
   const bm = master(ctx, bufName);
   const bp = bufferPins(bm);
   // A tree buffer drives no more than the sign-off STA allows it (the Liberty's max_fanout or
-  // default_max_fanout, the SDC's set_max_fanout): IHP's library allows 8.
+  // default_max_fanout, the SDC's set_max_fanout), whichever is least.
   const F = opts.maxFanout ?? Math.max(2, Math.min(16, clockBufferFanoutLimit(bufName, bp.output, opts.timing, sdc) ?? 16));
 
   const out = cloneDesign(design);
