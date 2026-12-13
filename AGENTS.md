@@ -52,6 +52,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 ## Headless CLI
 
 ```
+node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
@@ -207,7 +208,12 @@ tapeout bundle, `provideMacroFiles` (in the app, `loadPlacedMacros` inside `load
 files fail their hash or its hash differs from the placement's: `placedMacroFileProblem`) and `macroLvsSchematic` in
 `core/signoff-job.ts` swaps the block's model for the macro's CDL with the standard cells' netlist
 (`job.macros`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
-net against the schematic block's, by port name); the decks compare its inside.
+net against the schematic block's, by port name); the decks compare its inside. It also fails a port
+the laid-out devices or placed cells use that has no pin in the layout (supplies and ground aside);
+MCP `layoutPorts` counts a block on a raw `.subckt` (the macro's XSPICE view), so a port only the
+macro uses gets its pin. `foundry.macro.pinDirections` (from the LEF) lets `suggestPads` put a port
+on a macro input or output on the library's digital input or output pad (a signal kind whose label
+says input or output and not analog; IHP's `io_in` / `io_out4`).
 Tests: `test/layout-macro.test.ts` (stand-in abstracts on every PDK: hookups DRC-clean, generated,
 routed and built-in LVS-clean, a swap failing), the views and `signoff_macro` in
 `test/dogfood-sar-adc.test.ts` and `test/digital-cli-mcp.test.ts`, and each
@@ -216,6 +222,9 @@ every deck on the parent and on a parent with the inverter's transistors in the 
 inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-macros.test.ts` and
 `cargo test` (`macros::tests`) for the record, `app/test/macros-live.test.ts` for the badges and
 `app/test/macro-place.e2e.ts` for Insert → Cell, undo, a turn, the Foundry tab's sign-off and Place in layout.
+
+`new` starts a project (the PDK's default corner, one empty cell `top`); every other command on a
+folder without `project.json` says to run it.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -715,7 +724,7 @@ on a mirrored net, leaves those tracks unmirrored with a note; any other floorpl
 symmetry constraint says in a note that the pairs are not mirrored.
 `core/layout-eco.ts` (pure) diffs a layout against its schematic (`diffLayoutAgainstSource`)
 and updates it in place (`updateLayoutFromSource`: devices and blocks added, removed, resized
-and rewired, with the rest of the layout and its hand edits kept; `regenerateDevice` redraws
+and rewired, with the rest of the layout and its hand edits kept (a pin on a placed block's metal too); `regenerateDevice` redraws
 one device with its overrides) and abuts two transistors (`abutInstances`). In the app,
 `app/src/model/layout-xl-store.ts` wires them (each one undo step), `LayoutInspector.tsx` is the
 inspector (Q), and the toolbar and ribbon show "Update from schematic" with a badge while the
@@ -798,7 +807,9 @@ Spacing to wide metal (`rules.wideSpacing`) is `spacingBetween` / `clearanceOf` 
 `core/layout-types.ts`: the assisted router, the DRD halos, shields, the pad ring's wiring and the
 array, duplicate and placement pitches use it, and `defaultRouteWidth` and the channel's tracks
 stay at most a package's narrowest wide-wire width (`wideWireThreshold`), so plain routing never
-needs the wider spacing.
+needs the wider spacing. `spacingBetween(…, {parallelRun: true})` applies a rule with a `runLength`
+only where the two run side by side past it, as the built-in DRC does: the pad ring's
+`pinApproaches` and `checkRouteWires` use it, so a pin between risers at a 2 µm pitch gets out.
 
 Keys 1–7 pick the package's metals bottom up. `commitRouteInMode` in `LayoutCanvas.tsx` commits
 a drawn route in the current mode. Above 20 000 shapes the canvas draws the mask shapes with the
@@ -1202,7 +1213,9 @@ the straps, nothing above `maxRouteLayer`), `buildPowerGrid` (rails, straps, via
 caps by the tap policy), `placeStandardCells` (barycentre attraction with bin-capped recursive
 spreading, `maxBinDensity` 0.75, Abacus legalisation in x order, or widest first into segments when the taps leave
 a wide cell no room, `selectRowPinPatterns` per row with a flip or a
-one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, `FIXED`
+one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, each buffer's
+fanout at most 16 or the buffer's Liberty `max_fanout` / `default_max_fanout` and the SDC's
+`set_max_fanout`, `clockBufferFanoutLimit`: IHP allows 8, `FIXED`
 trunks within `maxRouteLayer`, each L on the nearest tracks clear of the power grid, the I/O pins, cell
 metal and the tree's other trunks, so the router drops none), `estimateNetRcs` (MST RC from `layout.parasitics`), `repairPreRoute`
 (fanout/cap/slew buffering, then delay cells only where hold slack across SS/TT/FF is under skew

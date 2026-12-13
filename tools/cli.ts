@@ -1897,7 +1897,8 @@ async function cmdHarden(a: Args, io: Io): Promise<number> {
     const s = macroSummary(m.manifest);
     io.out.push(`${s.cell}: hardened on ${pdk.manifest.name} with ${r.engine}: ${s.sizeUm[0]} × ${s.sizeUm[1]} µm, ${s.cells} cells`);
     for (const st of r.harden.steps) io.out.push(`  ${st.step.padEnd(12)} ${st.detail}`);
-    for (const [c, w] of Object.entries(worst)) io.out.push(`  ${c.padEnd(12)} worst setup slack ${w.setup ?? "–"} ns, hold ${w.hold ?? "–"} ns`);
+    const ns = (v: number | null | undefined) => (typeof v === "number" ? String(Number(v.toFixed(3))) : "–");
+    for (const [c, w] of Object.entries(worst)) io.out.push(`  ${c.padEnd(12)} worst setup slack ${ns(w.setup)} ns, hold ${ns(w.hold)} ns`);
     io.out.push(`  equivalence  ${r.equivalence.ran ? (r.equivalence.equivalent ? "proven by Yosys" : "failed") : "structural only"}`);
     io.out.push(`  content hash ${s.contentHash}`);
     for (const w of r.warnings) io.out.push(`  warning: ${w}`);

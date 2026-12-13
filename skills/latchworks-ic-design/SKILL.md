@@ -118,7 +118,11 @@ Make risky changes in an experiment (below), not on the live design.
    `generate_and_verify_layout` with `useSavedBlocks`: the macro goes in as an opaque cell, its
    pins brought out and routed, and `signoff: true` compares its inside against its CDL. By hand,
    `patch_layout`'s `place_cell` takes the macro's name; its access wiring moves with it. The
-   tapeout precheck fails a macro that is not signed off for its current files.
+   tapeout precheck fails a macro that is not signed off for its current files. The block's
+   connections name the macro's supply pins too (IHP `VDD`/`VSS`, SKY130 `VPWR`/`VGND`: wire them
+   to `vdd` and `0`) and its buses as the model writes them (`d_0`). In the pad ring, a port on a
+   macro's input or output takes a digital input or output pad (`pad_ring` suggests it), not an
+   analog one: the output pad's buffer drives the bond pad, not the macro's smallest cell.
 10. **`export_design` and `build_tapeout_bundle`.** Use `export_design` to export a single
     format (`spice`, `xschem`, `cace`, `gds`, `oasis`, `lef`, or `lib`; outputs must stay
     inside the project or `--out` root). Use `build_tapeout_bundle` to write a ZIP with
