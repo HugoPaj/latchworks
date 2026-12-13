@@ -619,9 +619,39 @@ export function macroLvsSchematic(pdk: Pdk, layout: LayoutCell, circuit: Circuit
   return { circuit: { ...circuit, instances, subcircuits, rawSubckts }, text: [dec.decode(lib), ...cdls].join("\n"), flat, cells: macros.map((f) => f.cell) };
 }
 
+/**
+ * A netlist without the instances of its empty subcircuits (a standard-cell filler, `sg13g2_fill_1`):
+ * Netgen in black-box mode (a chip with a pad ring) keeps an empty subcircuit as a box to match,
+ * while Magic's extraction has nothing of such a cell, so every filler would be one too many.
+ */
+export function withoutEmptyCellInstances(text: string): string {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const empty = new Set<string>();
+  let cur: string | null = null, body = false;
+  for (const l of lines) {
+    const m = /^\s*\.subckt\s+(\S+)/i.exec(l);
+    if (m) [cur, body] = [m[1].toLowerCase(), false];
+    else if (/^\s*\.ends\b/i.test(l)) {
+      if (cur && !body) empty.add(cur);
+      cur = null;
+    } else if (cur && l.trim() && !/^\s*[*+]/.test(l)) body = true;
+  }
+  if (!empty.size) return text;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let j = i;
+    while (j + 1 < lines.length && /^\s*\+/.test(lines[j + 1])) j++;
+    const words = lines.slice(i, j + 1).join(" ").replace(/^\s*\+/gm, " ").split(/\s+/).filter((w) => w && w !== "/" && w !== "+" && !w.includes("="));
+    const drop = /^x/i.test(words[0] ?? "") && words.length > 1 && empty.has(words[words.length - 1].toLowerCase());
+    if (!drop) out.push(...lines.slice(i, j + 1));
+    i = j;
+  }
+  return out.join("\n");
+}
+
 /** A schematic netlist with the macros' netlists (in the deck's form) before the cell's own subcircuit, the flat cells opened up. */
 function withMacroNetlists(schematic: string, macro: NonNullable<ReturnType<typeof macroLvsSchematic>>, pdk: Pdk, cell: string, deck: "netgen" | "klayout"): string {
-  const conv = deck === "klayout" ? klayoutElementNetlist(macro.text, pdk) : subcircuitDeviceNetlist(macro.text, pdk);
+  const conv = deck === "klayout" ? klayoutElementNetlist(macro.text, pdk) : withoutEmptyCellInstances(subcircuitDeviceNetlist(macro.text, pdk));
   const lines = schematic.split("\n");
   const at = lines.findIndex((l) => new RegExp(`^\\.subckt\\s+${cell.replace(/[$]/g, "\\$")}(\\s|$)`, "i").test(l));
   const out = [...lines.slice(0, Math.max(0, at)), `* hardened macros (${macro.cells.join(", ")}): the standard-cell netlist and each macro's powered CDL`, conv, ...lines.slice(Math.max(0, at))].join("\n");

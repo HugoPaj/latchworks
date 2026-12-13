@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { layoutPorts } from "../tools/mcp-tools-layout.ts";
 import type { Cell } from "../core/model/types.ts";
+import { withoutEmptyCellInstances } from "../core/signoff-job.ts";
 import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
 import { faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
@@ -331,6 +332,28 @@ test("a macro turns to face the blocks its edge pins connect to", () => {
   L = placeSubcell(L, cell, { x: 10_000, y: 0 }, { id: "XM", nets: { "y[0]": "y0", "y[1]": "y0" } }).layout;
   const turned = faceMacros(L).refs!.find((r) => r.id === "XM")!;
   assert.deepEqual([turned.rot, turned.mirror, turned.x], [180, true, 10_000 + um(30)], "turned left for right in place");
+});
+
+test("Netgen's schematic leaves out a macro's instances of empty cells (fillers), which Magic's extraction has nothing of", () => {
+  const cdl = [
+    ".SUBCKT fill_1 VDD VSS",
+    "*.PININFO VDD:B VSS:B",
+    ".ENDS",
+    ".SUBCKT inv A Y VDD VSS",
+    "M0 Y A VSS VSS nmos W=1 L=0.13",
+    ".ENDS",
+    ".SUBCKT mac a y VDD VSS",
+    "XI0 a y VDD VSS inv",
+    "XFILLER_0_1 VDD VSS fill_1",
+    "XFILLER_0_2 VDD",
+    "+ VSS / fill_1",
+    ".ENDS",
+  ].join("\n");
+  const out = withoutEmptyCellInstances(cdl);
+  assert.doesNotMatch(out, /XFILLER|^\+ VSS/m);
+  assert.match(out, /^XI0 a y VDD VSS inv$/m);
+  assert.match(out, /^\.SUBCKT fill_1 VDD VSS$/m, "the empty subcircuit itself stays");
+  assert.equal(withoutEmptyCellInstances(".SUBCKT inv A Y\nM0 Y A 0 0 n\n.ENDS\nX1 a b inv\n"), ".SUBCKT inv A Y\nM0 Y A 0 0 n\n.ENDS\nX1 a b inv\n");
 });
 
 const sky = PDKS.find((p) => p.id === "sky130")!;

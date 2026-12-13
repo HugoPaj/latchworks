@@ -207,7 +207,8 @@ tapeout bundle, `provideMacroFiles` (in the app, `loadPlacedMacros` inside `load
 `listMacros` / `readMacro`) hands each placed macro's GDS and CDL over (refused when it is missing, its
 files fail their hash or its hash differs from the placement's: `placedMacroFileProblem`) and `macroLvsSchematic` in
 `core/signoff-job.ts` swaps the block's model for the macro's CDL with the standard cells' netlist
-(`job.macros`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
+(`job.macros`; for Netgen without its instances of cells that hold no device, such as fillers, which
+Magic's black-box extraction drops: `withoutEmptyCellInstances`). The built-in LVS compares the macro's pins and nets (`macroPinMismatches`: each pin's
 net against the schematic block's, by port name); the decks compare its inside. It also fails a port
 the laid-out devices or placed cells use that has no pin in the layout (supplies and ground aside);
 MCP `layoutPorts` counts a block on a raw `.subckt` (the macro's XSPICE view), so a port only the
