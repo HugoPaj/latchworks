@@ -469,9 +469,9 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
   assert.ok(tcl.includes("ext2spice blackbox on"));
   assert.equal(job.steps[1].args[job.steps[1].args.length - 1], "-blackbox");
   // The GDS: each boxed cell's structure is there by name only (Magic keeps the LEF's view), placed as before;
-  // the full-chip decks (DRC) still get the foundry's geometry.
+  // the full-chip decks (KLayout DRC) still get the foundry's geometry.
   const gdsOf = (j: SignoffJob) => readGds(Uint8Array.from(atob(j.files.find((f) => f.name.endsWith(".gds"))!.base64!), (ch) => ch.charCodeAt(0)));
-  const slim = gdsOf(job), full = gdsOf(buildSignoffJob("drc-magic", { pdk: ihp, layout: chip }));
+  const slim = gdsOf(job), full = gdsOf(buildSignoffJob("drc-klayout", { pdk: ihp, layout: chip }));
   for (const name of boxed) {
     const st = slim.cells.find((x) => x.name === name)!;
     assert.ok(st && !st.boxes?.length && !st.polygons?.length && !st.paths?.length && !st.refs?.length, `${name} written empty`);
@@ -480,7 +480,7 @@ test("Netgen LVS of a chip compares the pad, corner and filler cells as closed b
   const topRefs = (lib: typeof slim) => lib.cells.find((x) => x.name === chip.name)!.refs!.map((r) => `${r.cell}@${r.x},${r.y},${r.angle ?? 0},${!!r.reflect}`).sort();
   assert.deepEqual(topRefs(slim), topRefs(full), "the same placements");
   const gdsSize = (j: SignoffJob) => j.files.find((f) => f.name.endsWith(".gds"))!.base64!.length;
-  assert.ok(gdsSize(job) < gdsSize(buildSignoffJob("drc-magic", { pdk: ihp, layout: chip })), "a smaller GDS");
+  assert.ok(gdsSize(job) < gdsSize(buildSignoffJob("drc-klayout", { pdk: ihp, layout: chip })), "a smaller GDS");
   // The schematic side: each ring cell its pins only, nothing of the foundry's inside (no helper cell, no substrate threaded).
   const sch = file("schematic.spice");
   assert.match(sch, /^\.subckt sg13g2_IOPadVss vdd vss iovdd iovss\n\.ends sg13g2_IOPadVss$/m);
@@ -546,7 +546,39 @@ test("KLayout LVS of a chip compares the core alone first; the captured full-chi
   assert.match(badCore.note!, /^The core alone does not match its schematic/);
 });
 
+test("Magic DRC reads IHP's I/O cells as abstract views (its rules do not describe them from the inside), with nothing recorded inside them expected", () => {
+  const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
+  const job = buildSignoffJob("drc-magic", { pdk: ihp, layout: chip });
+  assert.match(ihp.layout!.lvsBlackBox!.magicOpaque!, /can't abut or partially overlap between subcells/);
+  assert.ok(job.abstractCells!.structures.includes("sg13g2_IOPadIOVdd"), JSON.stringify(job.abstractCells));
+  assert.ok(job.foundryCells!.length && job.foundryCells!.every((c) => !c.expected), "the supply pads' full-geometry records are not expected of an abstract view");
+  const rep = readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", "done", ""].join("\n") }));
+  assert.equal(rep.clean, true, rep.summary);
+  assert.match(rep.note!, /read as abstract views, their pins only/);
+  // Wholly inside a ring cell: the abstract view's own pins (the corner's rails meet only at a point
+  // there), left out and said. Across a cell's edge: a shape of the user's, kept.
+  const um = (v: number) => (v / 1000).toString();
+  const corner = job.foundryCells!.find((c) => c.structure === "sg13g2_Corner")!.box;
+  const pad = job.foundryCells!.find((c) => /IOPad/.test(c.structure))!.box;
+  const inCorner = ["rule", "TopMetal1 spacing < 1.64um (TM1.b)", um(corner.x1 + 176950), um(corner.y1 + 177000), um(corner.x1 + 178000), um(corner.y1 + 178050)].join("\t");
+  const across = ["rule", "TopMetal1 spacing < 1.64um (TM1.b)", um(pad.x1 - 500), um(pad.y1 + 1000), um(pad.x1 + 500), um(pad.y1 + 2000)].join("\t");
+  const read = (lines: string[]) => readSignoffRun(job, ranWith(job, { "drc.txt": ["style\tdrc(full)", ...lines, "done", ""].join("\n") }));
+  const inside = read([inCorner, inCorner]);
+  assert.equal(inside.clean, true, inside.summary);
+  assert.deepEqual(inside.findings, []);
+  assert.match(inside.summary, /\(foundry ring cells as abstract views; 2 inside them left out\)\.$/);
+  assert.match(inside.note!, /2 findings wholly inside them \(sg13g2_Corner\) are of the abstract views' own pins, which leave out the metal joining them, and were left out\./);
+  const ours = read([inCorner, across]);
+  assert.equal(ours.clean, false);
+  assert.equal(ours.findings.length, 1);
+  assert.equal(ours.findings[0].foundryCell, undefined);
+});
+
+// The record mechanics, on the package as it would be with Magic reading the I/O cells in full.
+const ihpFull: Pdk = { ...ihp, layout: { ...ihp.layout!, lvsBlackBox: { ...ihp.layout!.lvsBlackBox!, magicOpaque: undefined } } };
+
 test("DRC findings inside the foundry's cells are labelled as the foundry's, apart from the user's own; inside pad cells the package records none for, the check fails", () => {
+  const ihp = ihpFull;
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
   const cells = signoffFoundryCells(chip, { pdk: ihp, check: "drc-magic" });
   assert.equal(cells.length, chip.refs!.filter((r) => chip.library![r.cell].foundry && !chip.library![r.cell].foundry!.drawn).length);

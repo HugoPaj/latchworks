@@ -356,7 +356,8 @@ when every placement matches it exactly (count and rules, `foundryRecord`; findi
 code and the MCP results follow `clean` (the engine tests hold every run to it). A fixed cell
 whose findings depend on its neighbours records them on the cell itself
 (`layout.cells.<id>.foundryFindings.<check>`): `findings` by rule and box in the cell's own
-coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC) and
+coordinates (`cellLocalBox` turns a run's box back; IHP's supply pads under Magic DRC, kept for a
+run that reads them in full: a cell read as its abstract view expects none) and
 `devices`, KLayout LVS device differences by class with the layout's and the schematic's values
 (`klayoutLvsDeviceDifferences` reads them from the lvsdb, `lvsDeviceRecord` matches the layout
 side inside the placement and the schematic side from the records, each exactly; IHP's ground
@@ -473,8 +474,11 @@ says where it comes from and every chip carries the note); GF180MCU refuses with
   (`padNetlistFiles`), and a source's `subset.also` (`gdsSubset` over several files).
 - `lvsBlackBox.magicOpaque` (Magic's rules do not describe the cells from the inside): Magic DRC
   reads the ring cells as the LEF's abstract views (`magicDrcAbstracts`, `signoffAbstractLef`,
-  `SignoffJob.abstractCells`) and Magic's antenna check, which reads them in full for their
-  diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so.
+  `SignoffJob.abstractCells`; a finding wholly inside one is of the view's own pins, which leave out
+  the metal joining them, and is left out and said) and Magic's antenna check, which reads them in full for their
+  diodes, leaves out what it reports inside them (`opaqueCells`); both reports say so. SKY130
+  and IHP SG13G2 (Magic flags every seam where an IHP input, output or I/O ground pad meets its
+  neighbour, which IHP's KLayout deck passes) declare it.
 A hierarchical KLayout deck reports a finding in the cell it lies in, in that cell's coordinates:
 `parseKlayoutReport` keeps the cell (`SignoffFinding.inCell`) and `inFoundryCells` places it
 (`cellTopBox`); one in a structure inside the foundry's cells always fails the run.

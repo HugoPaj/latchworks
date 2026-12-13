@@ -826,7 +826,8 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   // An inductor this check cannot compare goes without its coil (Magic reads one as a wire joining its ports).
   const cutCoils = check === "lvs-netgen" && uncomparedDevices(pdk, layout, check).some((u) => pdk.layout?.devices?.[u.device]?.spiral);
   const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(input.gds ? input.gds.bytes : exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}), ...(cutCoils ? { cutCoils } : {}) })) };
-  const cells = signoffFoundryCells(layout, { pdk, check });
+  // A cell read as its abstract view shows nothing of its inside: what the package records there is not expected.
+  const cells = signoffFoundryCells(layout, { pdk, check }).map((c) => (drcBoxed.includes(c.structure) && c.expected ? (({ expected: _, ...rest }) => rest)(c) : c));
   const texts = check === "lvs-klayout" ? devicePortTexts(pdk, layout) : [];
   const exempt = markerExemptAreas(pdk, layout, check);
   const base = { check, pdkId: pdk.id, title: info.title, ...(cells.length ? { foundryCells: cells } : {}), ...(kept.length ? { hierarchical: kept } : {}), ...(cutCoils ? { coilsCut: true } : {}), ...(texts.length ? { portTexts: texts } : {}), ...(exempt.length ? { exemptAreas: exempt } : {}) };

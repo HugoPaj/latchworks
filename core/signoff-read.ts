@@ -377,11 +377,20 @@ function readRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   if (job.check === "drc-magic") {
     const { findings, done } = parseMagicDrc(run.outputs[MAGIC_DRC_OUT] ?? "", job.check);
     if (!done) return failedStep("stopped before the check finished");
-    const report = drcReport(findings);
-    if (!job.abstractCells?.structures.length || report.status !== "ran") return report;
+    if (!job.abstractCells?.structures.length) return drcReport(findings);
+    // A finding wholly inside a cell read as its abstract view is of the view's own pins (an
+    // abstract leaves out the metal that joins them: IHP's corner rails meet only at a point);
+    // anything of yours near a pin straddles the cell's edge and stays. Left out, and said.
+    const abstract = new Set(job.abstractCells.structures);
+    const where = inFoundryCells(findings, job.foundryCells);
+    const kept = findings.filter((_, i) => !abstract.has(where[i].foundryCell ?? ""));
+    const left = findings.length - kept.length;
+    const report = drcReport(kept);
+    if (report.status !== "ran") return report;
     // The foundry's ring cells were read as abstract views: say what that covers.
-    const said = `The foundry's ring cells (${job.abstractCells.structures.join(", ")}) were read as abstract views, their pins only, so this run checked your own wiring and the core against the cells' pins. ${job.abstractCells.why}`;
-    return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells as abstract views).`, note: report.note ? `${report.note} ${said}` : said };
+    const leftOut = left ? ` ${left} finding${left === 1 ? "" : "s"} wholly inside them (${[...new Set(where.map((f) => f.foundryCell).filter((c): c is string => !!c && abstract.has(c)))].join(", ")}) ${left === 1 ? "is" : "are"} of the abstract views' own pins, which leave out the metal joining them, and ${left === 1 ? "was" : "were"} left out.` : "";
+    const said = `The foundry's ring cells (${job.abstractCells.structures.join(", ")}) were read as abstract views, their pins only, so this run checked your own wiring and the core against the cells' pins.${leftOut} ${job.abstractCells.why}`;
+    return { ...report, summary: `${report.summary.replace(/\.$/, "")} (foundry ring cells as abstract views${left ? `; ${left} inside them left out` : ""}).`, note: report.note ? `${report.note} ${said}` : said };
   }
   if (job.check === "antenna-magic") {
     const { findings, done } = parseMagicAntenna(run.outputs[MAGIC_ANTENNA_OUT] ?? "", job.check);
