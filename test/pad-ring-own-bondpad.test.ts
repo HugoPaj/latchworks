@@ -292,10 +292,7 @@ test("plans that cannot be built are refused with what to do; a given die and mo
   const more: PadRequest[] = [...ok, { kind: "vdda", side: "W" }, { kind: "vssa", side: "W" }, { kind: "vccd", side: "S" }, { kind: "vssd", side: "E" }, { kind: "analog_bare", side: "S", net: "out" }];
   const big = generatePadRing(core, sky, { pads: more, die: { width: 1_200_000, height: 1_000_000 } });
   assert.deepEqual(big.die, { x1: 0, y1: 0, x2: 1_200_000, y2: 1_000_000 });
-  // Clean but for the built-in antenna rule on the inverter's input: on this die its pad sits far
-  // from the core, and the rule cannot see the pad's diode, which joins the net inside the foundry's
-  // cell (Magic's antenna check reads the pads in full and passes such a chip: test/signoff-engine.test.ts).
-  assert.deepEqual(runDrc(big.layout).filter((v) => !(v.rule === "antenna" && v.message.includes("net in "))).map((v) => v.message), []);
+  assert.deepEqual(runDrc(big.layout).map((v) => v.message), []);
   assert.deepEqual(checkChipRing(big.layout), []);
   assert.equal(runLvs(circuit, big.layout, { pdk: sky }).clean, true);
   // Each bond pin is a terminal of its own: a second pad of a supply gets a number, as a second pad of a net does.
@@ -502,9 +499,9 @@ test("cli padring on such a package: plans, checks and saves the chip without a 
     const bad = await runCli(["padring", dir, "--pads", "S:analog:in"]);
     assert.equal(bad.code, 2);
     assert.match(bad.stderr, /needs at least one Core supply/);
-    const saved = await runCli(["padring", dir, "--save", "--die", "800x700", "--out", join(dir, "out")]);
+    const saved = await runCli(["padring", dir, "--save", "--die", "1000x900", "--out", join(dir, "out")]);
     assert.equal(saved.code, 0, saved.stderr + saved.stdout);
-    assert.match(saved.stdout, /800 × 700 µm die/);
+    assert.match(saved.stdout, /1000 × 900 µm die/);
     const chip = readProjectDir(dir).cells[0].layout;
     assert.ok(chip?.chip, "saved as the cell's layout");
     const names = readGds(new Uint8Array(readFileSync(join(dir, "out", `${chip!.name}.gds`)))).cells.map((c) => c.name);

@@ -202,7 +202,7 @@ macro (`blockLayouts`, from `projectMacroCells` in `core/digital-macro-node.ts`,
 the shortest nets (`shortestBlockOrder`); a cell that also has devices of its own gets them as a
 block of their own, `<cell>_devices` (`devicesBesideMacros`), so it is made of blocks; it turns a macro so its pins face their blocks (`faceMacros`)
 and routes from the access points; `routeOpenNets` retries a failed connection once after the
-others, and on that pass lets it go round a block (a net between a wide macro's two faces).
+others, then lets what is still open go round a block (a net between a wide macro's two faces).
 `placeMacro` (`layout-hierarchy.ts`) places one by hand, its nets from the schematic's
 first unplaced block of it, then the hookups: the app's Insert → Cell (`layoutActions.placeMacro`, one
 undo step) and the Macro tab's Place in layout (`macroPlaceTargets` in `app/src/model/macros.ts`: the
@@ -416,9 +416,9 @@ Shift+click or a box to select several, `selectedRefIds` in `layout-store.ts`), 
 and `route`, and MCP `patch_layout` ops `place_cell`, `remove_placement`, `set_placement`,
 `array_placement`, `align`, `distribute` and `route_open` (`routeOpenNets` in
 `core/layout-compose.ts`: every open connection, shortest first, with the assisted router kept to
-the window around each connection's ends; the connections left open get one more pass once the
-others are in, in which a route may go round a block within the router's detour bound, so direct
-routes are drawn before any detour takes their room; each detour is in `RouteOpenResult.notes`,
+the window around each connection's ends; the connections left open get one more direct pass once
+the others are in (when something routed), then a last pass in which a route may go round a block
+within the router's detour bound, so every direct route is drawn before any detour takes its room; each detour is in `RouteOpenResult.notes`,
 which the composer, the CLI's `route`, MCP `route_open` and Insert → Route open nets show);
 `test/layout-hierarchy.test.ts` keeps them DRC/LVS/PEX-clean on every PDK, the "placed
 sub-cells" tests in `test/signoff-engine.test.ts` run the foundry decks on them, and
@@ -476,7 +476,9 @@ Pads the caller gives are placed as given. `routeHookups` draws every landing fi
 on which none of its wires comes within spacing of another net's (or a cut within cut spacing of
 its own net's), so connections that do not overlap share a track and a pad level with another
 side's tracks is passed by; a connection with no free track before the ring is refused with what
-to do. `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
+to do. A north or south pad whose track runs on into its core pin drops to that track on the pad
+pin's own metal (when it is no higher than the track's), so the run to the gate is joined to the
+pad's diodes as soon as it is made (the antenna rule). `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
 chip compares the core and adds the ring's opens and shorts), extraction joins a foundry cell's
 same-named pins (bond pad to core-side pin), `padRingCircuit` makes every ring cell an
 instance of the foundry's CDL subcircuit for the decks (`buildSignoffJob`), and the tapeout

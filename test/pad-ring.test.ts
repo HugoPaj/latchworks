@@ -366,6 +366,10 @@ test("past forty pads the suggestion still spreads them evenly round the die, an
   assert.ok(Math.max(...counts) - Math.min(...counts) <= 2, counts.join(" "));
   const { layout, die } = generatePadRing(block, ihp, { pads });
   assert.ok(Math.abs(die.x2 - die.y2) <= 2 * cellWidthOf("analog"), `${die.x2} × ${die.y2}`);
+  // As small a die as trying every cut gives.
+  const every = padRingSizing(block, ihp, suggestPads(block, ihp, { exhaustive: true })).minDie;
+  const ours = padRingSizing(block, ihp, pads).minDie;
+  assert.deepEqual([Math.max(ours.width, ours.height), ours.width * ours.height], [Math.max(every.width, every.height), every.width * every.height]);
   assert.deepEqual(checkChipRing(layout), []);
 });
 

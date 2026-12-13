@@ -60,9 +60,10 @@ const lengthOf = (r: RatsnestLine) => Math.abs(r.to.x - r.from.x) + Math.abs(r.t
  * can be routed. A connection the router cannot make stays open and is listed with why.
  *
  * The first pass keeps each route to the window around its ends. The connections it left open
- * get one more pass once the others are in (what blocked one may have moved), in which a route
- * may go round a block (`maxDetour`): so the direct routes are drawn before any detour takes
- * their room, and each detour is said in `notes`.
+ * get one more pass once the others are in (what blocked one may have moved; skipped when nothing
+ * routed, since nothing moved), still direct, then a last pass in which a route may go round a block
+ * (`maxDetour`): so every direct route is drawn before any detour takes its room, and each detour
+ * is said in `notes`.
  */
 export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): RouteOpenResult {
   const layers = opts.layers?.length ? opts.layers : blockRoutingLayers(layout);
@@ -74,16 +75,19 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
   const tried = new Set<string>();
   const key = (r: RatsnestLine) => `${r.net}|${r.from.x},${r.from.y}|${r.to.x},${r.to.y}`;
   const widths = new Map(Object.entries(opts.widths ?? Object.fromEntries(netWidthRules(layout.layoutConstraints, layout.rules))));
-  // A connection that failed gets one more try once others are in (what blocked it may have moved),
-  // now allowed to go round a block.
+  // Pass 0: direct. Pass 1: what failed, direct again once others are in (what blocked it may have
+  // moved; only when something was routed since). Pass 2: what is still open, now allowed to go round a block.
   const detours = opts.maxDetour !== 0;
-  let retried = false;
+  let pass = 0, routedBefore = 0;
   for (let k = 0; k < (opts.limit ?? 500); k++) {
     let open = computeRatsnest(layout)
       .filter((r) => (!want || want.has(r.net.toLowerCase())) && !tried.has(key(r)))
       .sort((a, b) => lengthOf(a) - lengthOf(b));
-    if (!open.length && failed.length && (routed.length || detours) && !retried) {
-      retried = true;
+    while (!open.length && failed.length && pass < 2) {
+      const next = pass === 0 && routed.length > routedBefore ? 1 : detours ? 2 : 3;
+      if (next > 2) break;
+      pass = next;
+      routedBefore = routed.length;
       tried.clear();
       failed.length = 0;
       open = computeRatsnest(layout)
@@ -96,7 +100,7 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     const width = widths.get(r.net);
     // An end on a metal below the routing layers (a block's metal-1 rail or pin) is reached with a via stack down to it.
     const below = (l?: LayerName) => (l && stack.indexOf(l) >= 0 && stack.indexOf(l) < stack.indexOf(start) ? l : start);
-    const maxDetour = retried ? opts.maxDetour : 0;
+    const maxDetour = pass === 2 ? opts.maxDetour : 0;
     const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}), ...(maxDetour !== undefined ? { maxDetour } : {}) });
     if (!res.ok) {
       failed.push({ net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` });

@@ -2,7 +2,7 @@
 // in tracks around the core, with via stacks, merged cuts and notch fills; and which core edges
 // each core pin can be reached across (`pinApproaches`). Pure and PDK-agnostic.
 
-import { LAYER, deriveRules, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { LAYER, METAL_STACK, deriveRules, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { um } from "./pad-ring-package.ts";
 import { flattenLayout, overlaps, refBoxOf, SpatialIndex } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
@@ -127,6 +127,8 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
   for (const h of order) if (h.band === opposite[h.side]) throw new Error(`${h.what} is on the ${PAD_SIDE_NAMES[h.side]} side and the core's ${h.net} pin faces the ${PAD_SIDE_NAMES[h.band]} side. Put that pad on the ${PAD_SIDE_NAMES[h.band]} side (or a side next to it), then generate again.`);
   // Each connection's pad end, at the pin's centre line (on the grid, inside the pin).
   const padAt = (h: Hookup) => (isVertical(h.side) ? snap(Math.min(Math.max((h.pin.x1 + h.pin.x2) / 2, h.pin.x1 + half), h.pin.x2 - (w - half))) : snap(Math.min(Math.max((h.pin.y1 + h.pin.y2) / 2, h.pin.y1 + half), h.pin.y2 - (w - half))));
+  /** The layer a north or south pad's drop to its track runs on (see `wiresOf`). */
+  const dropLayer = (h: Hookup): LayerName => (h.band === h.side && METAL_STACK.indexOf(h.layer) >= 0 && METAL_STACK.indexOf(h.layer) <= METAL_STACK.indexOf(H) ? h.layer : V);
   const drawn: Wire[] = [];
   // The landings: on the pad pin's layer from the pin out past the ring, and the via up to the routing layer of the side.
   for (const h of order) {
@@ -138,7 +140,7 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
       out.push({ layer: h.layer, net: n, box: over });
       const vy = snap(inner[h.side as "S" | "N"] + (h.side === "S" ? 1 : -1) * reach);
       out.push({ layer: h.layer, net: n, box: h.side === "S" ? { x1: over.x1, x2: over.x2, y1: h.pin.y2, y2: vy + w - half } : { x1: over.x1, x2: over.x2, y1: vy - half, y2: h.pin.y1 } });
-      via(p, vy, h.layer, V, n);
+      via(p, vy, h.layer, dropLayer(h), n);
     } else {
       const over = { y1: Math.max(h.pin.y1, p - half), y2: Math.min(h.pin.y2, p + w - half), x1: h.pin.x1, x2: h.pin.x2 };
       out.push({ layer: h.layer, net: n, box: over });
@@ -159,8 +161,12 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
         via(p, t1, h.layer, H, n);
       } else {
         const vy = snap(inner[h.side as "S" | "N"] + (h.side === "S" ? 1 : -1) * reach);
-        seg(V, p, vy, p, t1, n);
-        via(p, t1, V, H, n);
+        // Out to a track that runs on into the core pin: the run on H reaches the gate behind that pin,
+        // so the drop from the pad goes on the pad pin's own layer when it is no higher than H, and the
+        // run is joined to the pad (its diodes) as soon as it is made, not one metal later (the antenna rule).
+        const low = dropLayer(h);
+        seg(low, p, vy, p, t1, n);
+        via(p, t1, low, H, n);
       }
       if (h.band === h.side) {
         seg(H, p, t1, cxp, t1, n);

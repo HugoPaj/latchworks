@@ -121,9 +121,10 @@ export function domainPadKind(pdk: Pdk): string | undefined {
  * keeps them there. Round the die clockwise, the pads keep their pins' order round
  * the core, so no two connections cross. The pads with no core pin (the I/O supplies, the kinds the
  * ring needs one of) go where the die grows least. Up to 40 wired pads every cut is tried; past that
- * every few pads, then each cut refined. Deterministic: the same core gives the same plan.
+ * every few pads, then the cuts refined two at a time (`exhaustive` tries every cut however many
+ * there are: for tests). Deterministic: the same core gives the same plan.
  */
-export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[] } = {}): PadRequest[] {
+export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[]; exhaustive?: boolean } = {}): PadRequest[] {
   const pr = padRingOf(pdk);
   const { supply, ground, supplies, grounds } = coreSupplies(core, opts);
   // A further supply or ground domain comes in on a supply or ground pad naming it (generatePadRing gives it its own pad).
@@ -268,8 +269,9 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
   const counts = CLOCKWISE.map((sd) => seq.filter((x) => x.home === sd).length);
   consider(0, counts[0], counts[0] + counts[1], counts[0] + counts[1] + counts[2]);
   // Every cut on a grid of `step` pads (every pad up to 40 of them; past that the plans grow as
-  // the fourth power), then, on a coarser grid, the cuts moved together by up to a step each while that helps.
-  const step = Math.max(1, Math.ceil(m / 40));
+  // the fourth power), then, on that grid, two cuts at a time moved by up to a step each while that
+  // helps (each pass (2·step+1)² plans per pair, so a thousand pads still plan in well under a second).
+  const step = opts.exhaustive ? 1 : Math.max(1, Math.ceil(m / 40));
   for (let c0 = 0; c0 < Math.max(m, 1); c0 += step)
     for (let c1 = c0; c1 <= c0 + m; c1 = c1 < c0 + m ? Math.min(c1 + step, c0 + m) : c1 + 1)
       for (let c2 = c1; c2 <= c0 + m; c2 = c2 < c0 + m ? Math.min(c2 + step, c0 + m) : c2 + 1)
@@ -277,12 +279,16 @@ export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string;
   for (let was: unknown = null; step > 1 && best && was !== best; ) {
     was = best;
     const at = (best as { cut: number[] }).cut;
-    for (let d0 = -step; d0 <= step; d0++)
-      for (let d1 = -step; d1 <= step; d1++)
-        for (let d2 = -step; d2 <= step; d2++)
-          for (let d3 = -step; d3 <= step; d3++) {
-            const c = [at[0] + d0, at[1] + d1, at[2] + d2, at[3] + d3];
-            if (c[0] < 0 || c[0] >= m) for (let i = 0; i < 4; i++) c[i] += c[0] < 0 ? m : -m;
+    for (let a = 0; a < 4; a++)
+      for (let b = a + 1; b < 4; b++)
+        for (let da = -step; da <= step; da++)
+          for (let db = -step; db <= step; db++) {
+            const c = [...at];
+            c[a] += da;
+            c[b] += db;
+            // The first cut back on [0, m), the others shifted with it.
+            const shift = c[0] < 0 ? m : c[0] >= m ? -m : 0;
+            for (let i = 0; i < 4; i++) c[i] += shift;
             if (c[0] <= c[1] && c[1] <= c[2] && c[2] <= c[3] && c[3] <= c[0] + m) consider(c[0], c[1], c[2], c[3]);
           }
   }

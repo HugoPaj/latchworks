@@ -319,6 +319,8 @@ export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): Assis
   const near = routeTapered(layout, opts, false);
   if (near.res.ok || near.found || near.far || opts.maxDetour === 0) return near.res;
   const wide = routeTapered(layout, opts, true);
+  // Nothing wider could be searched (the bound is within the first window, or every wider window is
+  // too large for the lattice): the first window's reason.
   return wide.skipped ? near.res : wide.res;
 }
 
@@ -579,12 +581,14 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
   let path: { x: number; y: number; il: number; narrow: boolean; end: boolean }[] = [];
   let lengthNm = 0;
   let over = Infinity;
+  let searched = 0;
   for (const win of windows) {
     const s = search(win);
     if (!s) {
       if (!wide) return { ...fail(`The two points are too far apart for the assisted router (${um(span)}). Route the long stretch by hand, then use the assisted router for the ends.`, pitch), far: true };
       continue;
     }
+    searched++;
     if (s.found < 0) continue;
     // Walk back, then group into runs on one layer at one width.
     const { xs, ys, ny, came } = s;
@@ -608,6 +612,7 @@ function routeOnLattice(layout: LayoutCell, opts: AssistRouteOptions, taper: boo
     break;
   }
   if (!hit) {
+    if (wide && !searched) return { ...fail(""), skipped: true };
     if (wide)
       return {
         ...fail(`No DRC-clean route for ${opts.net || "this net"} from (${um(from.x)}, ${um(from.y)}) to (${um(to.x)}, ${um(to.y)}): other nets block the direct way, and no way round is within ${um(maxDetour)} longer than the ${um(direct)} between its ends${over < Infinity ? ` (the shortest found is ${um(over)} long)` : ""}. Place the blocks so its ends face each other with nothing between them, allow more metal layers, or route it by hand.`, pitch),

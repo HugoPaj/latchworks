@@ -380,7 +380,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       }
       // No endpoints: route the net's open ratsnest connections, shortest first.
       let cur = L;
-      let routed = 0, length = 0;
+      let routed = 0, length = 0, detour = 0;
       for (let k = 0; k < 24; k++) {
         const open = computeRatsnest(cur).filter((x) => x.net === net).sort((a, b) => Math.abs(a.to.x - a.from.x) + Math.abs(a.to.y - a.from.y) - (Math.abs(b.to.x - b.from.x) + Math.abs(b.to.y - b.from.y)));
         if (!open.length) break;
@@ -388,10 +388,12 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
         cur = layout;
         routed++;
         length += r.lengthNm;
+        detour += r.detourNm ?? 0;
       }
       if (!routed) throw new ToolError(`assist_route: ${net} has no open connections; give fromUm and toUm to route a new path.`);
       const tapered = tapers.length ? ` Tapered at ${tapers.map((t) => `(${t.atUm[0]}, ${t.atUm[1]}) µm (${t.fromWidthUm} to ${t.toWidthUm} µm)`).join(", ")}.` : "";
-      return ok(cur, `Routed ${routed} open connection${routed > 1 ? "s" : ""} of ${net} (${length / 1000} µm)${width ? ` at ${width / 1000} µm` : ""}.${tapered}`, { connections: routed, lengthUm: length / 1000, ...wide });
+      const round = detour ? ` It goes round what blocks the direct way, ${detour / 1000} µm longer than the distance between its ends; place its ends so they face each other to shorten it.` : "";
+      return ok(cur, `Routed ${routed} open connection${routed > 1 ? "s" : ""} of ${net} (${length / 1000} µm)${width ? ` at ${width / 1000} µm` : ""}.${tapered}${round}`, { connections: routed, lengthUm: length / 1000, ...wide, ...(detour ? { detourUm: detour / 1000 } : {}) });
     }
     case "route_open": {
       const allowed = Array.isArray(op.layers) ? op.layers.map((l: unknown, i: number) => layerArg(L, l, `layers[${i}]`)) : undefined;
