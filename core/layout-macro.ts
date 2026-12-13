@@ -9,8 +9,9 @@
 //
 // `hookUpMacro` gives a placed macro its access in the parent: a stub out of each edge pin past the
 // keep-out, and a strap one metal above each pin inside the outline (the supply straps) run out past
-// the outline, each ending in a via stack down to the routing metal with a terminal there, so the
-// ratsnest and the assisted router (`routeOpenNets`) reach the macro without entering it.
+// the outline on the side facing what the net connects to, each ending in a via stack down to the
+// routing metal with a terminal there, so the ratsnest and the assisted router (`routeOpenNets`)
+// reach the macro without entering it.
 //
 // Pure; nothing here names a PDK.
 
@@ -173,6 +174,27 @@ export function macroBlockNets(cell: LayoutCell, ports: string[], nets: string[]
   return { nets: out, missing: ports.filter((p) => !have.has(macroPortName(p).toLowerCase())) };
 }
 
+/**
+ * Which of two exits of a placed macro's strap lies nearer what `net` connects to in the parent
+ * (other placements' pins on it, the parent's terminals and pins on it): true for `a`, false for
+ * `b`, null when nothing else is on the net or both are as near (within a grid step).
+ */
+function towardNet(layout: LayoutCell, refId: string, net: string, a: { x: number; y: number }, b: { x: number; y: number }, g: number): boolean | null {
+  const anchors: Box[] = [];
+  for (const o of layout.refs ?? []) {
+    if (o.id === refId) continue;
+    const child = layout.library?.[o.cell];
+    if (!child) continue;
+    for (const q of child.pins) if (o.nets?.[q.net] === net) anchors.push(refBoxOf(o, q));
+  }
+  for (const t of layout.terminals ?? []) if (t.device !== refId && t.net === net) anchors.push({ x1: t.x, y1: t.y, x2: t.x, y2: t.y });
+  for (const q of layout.pins) if (q.net === net) anchors.push(q);
+  if (!anchors.length) return null;
+  const gap = (pt: { x: number; y: number }) => Math.min(...anchors.map((k) => Math.max(0, k.x1 - pt.x, pt.x - k.x2) + Math.max(0, k.y1 - pt.y, pt.y - k.y2)));
+  const da = gap(a), db = gap(b);
+  return Math.abs(da - db) <= g ? null : da < db;
+}
+
 export interface MacroHookup {
   layout: LayoutCell;
   /** One per pin reached: the net and the access point (on `layer`). */
@@ -230,16 +252,22 @@ export function hookUpMacro(layout: LayoutCell, refId: string, opts: { layer?: L
     else if (edge === "S") (wire = { x1: p.x1, y1: bb.y1 - reach, x2: p.x2, y2: p.y2 }), (end = { x: cxp, y: bb.y1 - reach });
     else if (edge === "N") (wire = { x1: p.x1, y1: p.y1, x2: p.x2, y2: bb.y2 + reach }), (end = { x: cxp, y: bb.y2 + reach });
     else {
-      // A pin inside the outline (a supply strap): a strap on the metal above it, along its length, out of the nearer end.
+      // A pin inside the outline (a supply strap): a strap on the metal above it, along its length,
+      // out of the end that faces what the net connects to in the parent (the far end would leave
+      // the wire to go round the whole macro), else out of the nearer end.
       const tall = p.y2 - p.y1 >= p.x2 - p.x1;
       const w = Math.max(tall ? p.x2 - p.x1 : p.y2 - p.y1, rules.minWidth[up] ?? 0);
+      const cxp0 = Math.round((p.x1 + p.x2) / 2 / g) * g, cyp0 = Math.round((p.y1 + p.y2) / 2 / g) * g;
+      const facing = tall
+        ? towardNet(layout, refId, net, refPoint(ref, cxp0, bb.y2 + reach), refPoint(ref, cxp0, bb.y1 - reach), g)
+        : towardNet(layout, refId, net, refPoint(ref, bb.x2 + reach, cyp0), refPoint(ref, bb.x1 - reach, cyp0), g);
       if (tall) {
-        const north = bb.y2 - p.y2 <= p.y1 - bb.y1;
+        const north = facing ?? bb.y2 - p.y2 <= p.y1 - bb.y1;
         const x1 = cxp - Math.floor(w / 2 / g) * g;
         wire = north ? { x1, y1: p.y1, x2: x1 + w, y2: bb.y2 + reach } : { x1, y1: bb.y1 - reach, x2: x1 + w, y2: p.y2 };
         end = { x: cxp, y: north ? bb.y2 + reach : bb.y1 - reach };
       } else {
-        const east = bb.x2 - p.x2 <= p.x1 - bb.x1;
+        const east = facing ?? bb.x2 - p.x2 <= p.x1 - bb.x1;
         const y1 = cyp - Math.floor(w / 2 / g) * g;
         wire = east ? { x1: p.x1, y1, x2: bb.x2 + reach, y2: y1 + w } : { x1: bb.x1 - reach, y1, x2: p.x2, y2: y1 + w };
         end = { x: east ? bb.x2 + reach : bb.x1 - reach, y: cyp };

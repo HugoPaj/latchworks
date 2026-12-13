@@ -379,6 +379,114 @@ test("a macro's port with no way out to its edge goes to the other edge, else ge
   assert.deepEqual(runDrc(both.layout).filter((v) => v.rule === "pin"), []);
 });
 
+/** A 52 x 49 µm stand-in for a hardened SAR controller: inputs on the west edge, outputs on the east, its supply straps down the middle on the top metal it draws. */
+function sarAbstract(pdk: Pdk): MacroPlacementAbstract {
+  const name = (l: string) => pdk.layout?.layers?.[l as "MET2"]?.name ?? l;
+  const W = 51.84, H = 49.14;
+  const ins = ["clk", "cmp", "rst_n", "start"], outs = ["d[0]", "d[1]", "d[2]", "d[3]", "done"];
+  const pin = (n: string, x1: number, y: number, direction: "INPUT" | "OUTPUT") => ({ name: n, direction, use: "SIGNAL" as const, layer: name("MET3"), box: { x1, y1: um(y), x2: x1 + 720, y2: um(y) + 200 } });
+  return {
+    cellName: "sar",
+    structure: "sar",
+    contentHash: "cd".repeat(32),
+    bbox: { x1: 0, y1: 0, x2: um(W), y2: um(H) },
+    halo: { x1: -1800, y1: -1800, x2: um(W) + 1800, y2: um(H) + 1800 },
+    powerNet: "VDD",
+    groundNet: "VSS",
+    pins: [
+      ...ins.map((n, i) => pin(n, 0, 12 + 8.4 * i, "INPUT")),
+      ...outs.map((n, i) => pin(n, um(W) - 720, 11.2 + 6.72 * i, "OUTPUT")),
+      // As far from the top as from the bottom of the outline.
+      { name: "VDD", direction: "INOUT", use: "POWER", layer: name("MET4"), box: { x1: um(18.84), y1: um(7.34), x2: um(20.84), y2: um(41.8) } },
+      { name: "VSS", direction: "INOUT", use: "GROUND", layer: name("MET4"), box: { x1: um(31), y1: um(7.34), x2: um(33), y2: um(41.8) } },
+    ],
+    obs: ["MET1", "MET2", "MET3", "MET4"].map((l) => ({ layer: name(l), box: { x1: 0, y1: 0, x2: um(W), y2: um(H) } })),
+    hierarchicalLvs: true,
+  };
+}
+
+/** The SAR controller beside an analog front end (a comparator's devices on vdd and ground, the DAC bits on its gates). */
+function sarChip(pdk: Pdk): Circuit {
+  const afe = {
+    name: "afe",
+    ports: ["vin", "d0", "d1", "d2", "d3", "cmp"],
+    instances: [
+      mos(pdk, "M1", "nmos", { d: "x", g: "vin", s: "0", b: "0" }, 2),
+      mos(pdk, "M2", "nmos", { d: "cmp", g: "d0", s: "0", b: "0" }, 2),
+      mos(pdk, "M3", "pmos", { d: "x", g: "x", s: "vdd", b: "vdd" }, 2),
+      mos(pdk, "M4", "pmos", { d: "cmp", g: "x", s: "vdd", b: "vdd" }, 2),
+      mos(pdk, "M5", "nmos", { d: "cmp", g: "d1", s: "0", b: "0" }, 1),
+      mos(pdk, "M6", "nmos", { d: "cmp", g: "d2", s: "0", b: "0" }, 1),
+      mos(pdk, "M7", "nmos", { d: "cmp", g: "d3", s: "0", b: "0" }, 1),
+    ],
+  };
+  return {
+    format: "latchworks.circuit/0",
+    name: "chip",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["clk", "rst_n", "start", "vin", "d0", "d1", "d2", "d3", "done"],
+    instances: [
+      { id: "XSAR", block: "sar", nets: ["clk", "cmp", "rst_n", "start", "d0", "d1", "d2", "d3", "done", "vdd", "0"] },
+      { id: "XAFE", block: "afe", nets: ["vin", "d0", "d1", "d2", "d3", "cmp"] },
+    ],
+    subcircuits: [afe],
+    rawSubckts: [".subckt sar clk cmp rst_n start d_0 d_1 d_2 d_3 done VDD VSS\n* stand-in model\n.ends sar\n"],
+    analyses: [],
+  } as unknown as Circuit;
+}
+
+test("[ihp-sg13g2] a large macro over an analog block: its supply straps leave toward the block, so vdd and ground route between the rows", () => {
+  const pdk = PDKS.find((p) => p.id === "ihp-sg13g2")!;
+  const mac = macroLayoutCell(pdk, sarAbstract(pdk));
+  // Rows the composer makes (the macro first, too wide to share a row) and the same rows given.
+  for (const opts of [{ maxWidth: um(80) }, { blockRows: [["XSAR"], ["XAFE"]] }]) {
+    const what = JSON.stringify(opts);
+    const layout = generateLayoutFromCell(sarChip(pdk), { pdk }, { blockLayouts: { sar: mac }, ...opts });
+    const sar = layout.refs!.find((r) => r.id === "XSAR")!, afe = layout.refs!.find((r) => r.id === "XAFE")!;
+    const sarBox = refBounds(layout, sar)!, afeBox = refBounds(layout, afe)!;
+    assert.ok(sarBox.y1 > afeBox.y2, `${what}: the macro stays in the top row`);
+    assert.ok(!layout.notes.some((n) => /^Rows: in the order/.test(n)), `${what}: ${layout.notes.join("\n")}`);
+    // Both straps are reached under the macro, facing the block they feed.
+    for (const pin of ["VDD", "VSS"]) {
+      const t = layout.terminals.find((x) => x.device === "XSAR" && x.pin === pin)!;
+      assert.ok(t && t.y < sarBox.y1 && t.y > afeBox.y2, `${what}: ${pin} is reached between the rows (${JSON.stringify(t)})`);
+    }
+    assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], `${what}: ${layout.notes.join("\n")}`);
+    assert.deepEqual(runDrc(layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), [], what);
+    const lvs = runLvs(sarChip(pdk), layout, { pdk });
+    assert.equal(lvs.verdict, "clean", `${what}: ${lvs.summary}`);
+  }
+  // Alone in a layout a strap leaves by the nearer end of the outline, as before (north on a tie).
+  const L0: LayoutCell = { name: "t", pdk: pdk.id, lambda: mac.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules: mac.rules };
+  const alone = hookUpMacros(placeSubcell(L0, mac, { x: 0, y: 0 }, { id: "XSAR", nets: { VDD: "vdd", VSS: "0" } }).layout);
+  assert.ok(alone.access.every((a) => a.y > um(49.14)), JSON.stringify(alone.access));
+});
+
+test("rows the composer chooses that leave a net open are tried in another order, with a note; rows given are kept", () => {
+  const pdk = PDKS.find((p) => p.id === "ihp-sg13g2")!;
+  const rules = deriveRules(pdk);
+  const cell = (name: string, shapes: LayoutCell["shapes"], pins: LayoutCell["pins"], h: number): LayoutCell => ({ name, pdk: pdk.id, lambda: rules.lambda, shapes, labels: [], pins, devices: [], terminals: [], ports: pins.map((p) => p.net), refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: um(400), y2: h }, rules });
+  // Two blocks joined by n at the middle of their long edges, and a wall of metal on every routing layer as wide as they are.
+  const pad = (id: string, y1: number) => ({ id, layer: "MET2" as const, x1: um(199.5), y1, x2: um(200.5), y2: y1 + 1000, net: "n" });
+  const a = cell("a", [pad("a0", 0)], [{ name: "n", net: "n", layer: "MET2", x1: um(199.5), y1: 0, x2: um(200.5), y2: 1000 }], um(2));
+  const b = cell("b", [pad("b0", 1000)], [{ name: "n", net: "n", layer: "MET2", x1: um(199.5), y1: 1000, x2: um(200.5), y2: 2000 }], um(2));
+  const wall = cell("w", (["MET2", "MET3", "MET4"] as const).map((l) => ({ id: `w${l}`, layer: l, x1: 0, y1: 0, x2: um(400), y2: um(6), net: `w${l}` })), [], um(6));
+  const top = { ...wall, name: "top", shapes: [], pins: [] } as LayoutCell;
+  const blocks = [{ id: "A", child: a, nets: { n: "n" } }, { id: "W", child: wall, nets: {} }, { id: "B", child: b, nets: { n: "n" } }];
+  const order = (L: LayoutCell) => [...L.refs!].sort((p, q) => q.y - p.y).map((r) => r.id);
+  // One block a row, A / W / B: the wall stands between A and B, so the composer moves it.
+  const auto = composeBlockRows(top, blocks, { maxWidth: um(100) });
+  assert.deepEqual(computeRatsnest(auto.layout), [], auto.notes.join("\n"));
+  assert.deepEqual(order(auto.layout), ["A", "B", "W"]);
+  assert.ok(auto.notes.includes("Rows: in the order A / W / B the router left n open, so the rows are A / B / W (top first). Give blockRows to choose the order yourself."), auto.notes.join("\n"));
+  // Given, the rows stay as they are, and n is left open with why.
+  const given = composeBlockRows(top, blocks, { rows: [["A"], ["W"], ["B"]] });
+  assert.deepEqual(order(given.layout), ["A", "W", "B"]);
+  assert.deepEqual(computeRatsnest(given.layout).map((r) => r.net), ["n"]);
+  assert.ok(given.notes.some((n) => /^Routing n: /.test(n)) && !given.notes.some((n) => /^Rows: in the order/.test(n)), given.notes.join("\n"));
+});
+
 test("Netgen's schematic leaves out a macro's instances of empty cells (fillers), which Magic's extraction has nothing of", () => {
   const cdl = [
     ".SUBCKT fill_1 VDD VSS",

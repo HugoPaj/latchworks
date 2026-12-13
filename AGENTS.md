@@ -190,7 +190,10 @@ well keep-out, refused when it reaches the top metal), `foundry.macro` holding i
 CDL and supplies, and `hierarchicalLvs` so the decks keep it whole; `hookUpMacro` brings each pin out
 past the keep-out (a stub on the pin's own layer from an edge pin, a strap one metal up from an inner
 one, via stacks down to the route layer) and adds an access terminal there for the ratsnest and the
-router. Its shapes carry `owner` (the placement), so moving, turning, mirroring, renaming,
+router. An inner pin (a supply strap) leaves by the end of the outline nearer what its net connects
+to in the parent (other placements' pins, terminals, pins: `towardNet`), else by the nearer end, so
+a macro in the row over its analog block reaches its supplies between the rows instead of round
+the whole macro, which the assisted router's search window cannot see. Its shapes carry `owner` (the placement), so moving, turning, mirroring, renaming,
 rewiring, arraying or removing the placement (`rehookPlacement` in `layout-hierarchy.ts` and
 `translateItems`) strips and redraws them. The generator places a raw block whose cell has a saved
 macro (`blockLayouts`, from `projectMacroCells` in `core/digital-macro-node.ts`, or in the app
@@ -391,7 +394,10 @@ on its own, its channel over its pins), which the channel router cannot reach), 
 when no way out reaches its own; a macro's port with neither gets its pin at the macro's access
 point, since a macro's own pins are not the cell's) (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
-`useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). A saved layout's pin the block
+`useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`). Rows the composer makes itself
+(from `maxWidth`) that leave a connection open are tried in the rows' other orders, top to bottom
+(every order up to four rows, else reversed: `rowOrders`), and the one with the fewest open nets,
+then the shortest wiring, is kept with a note naming both orders; `blockRows` is kept as given. A saved layout's pin the block
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
 `blockUnit`), and the built-in LVS takes a modgen inside a placed cell as drawn in more fingers.
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the

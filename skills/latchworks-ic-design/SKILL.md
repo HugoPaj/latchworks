@@ -127,7 +127,10 @@ Make risky changes in an experiment (below), not on the live design.
    `patch_layout`'s `place_cell` takes the macro's name; its access wiring moves with it. The
    tapeout precheck fails a macro that is not signed off for its current files. The block's
    connections name the macro's supply pins too (IHP `VDD`/`VSS`, SKY130 `VPWR`/`VGND`: wire them
-   to `vdd` and `0`) and its buses as the model writes them (`d_0`). In the pad ring, a port on a
+   to `vdd` and `0`) and its buses as the model writes them (`d_0`). Stack the macro and its analog
+   block in rows with `maxWidthUm` and leave the order to the generator: the macro's supplies leave
+   toward the block they feed, and if a net is still left open it tries the rows in another order
+   and says which it kept. Give `blockRows` only to fix the order yourself. In the pad ring, a port on a
    macro's input or output takes a digital input or output pad (`pad_ring` suggests it), not an
    analog one: the output pad's buffer drives the bond pad, not the macro's smallest cell.
    **Die size.** The shuttle's die is a limit on each side, not on area. The ring's frame (corners,

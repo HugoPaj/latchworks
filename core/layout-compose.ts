@@ -3,7 +3,8 @@
 // brought out to a pin on the cell's north or south edge. The generator uses it for a cell made
 // only of blocks when it is given `maxWidth` or `blockRows` (one channel row would run as wide as
 // all the blocks side by side); `routeOpenNets` is also the `route_open` op of MCP `patch_layout`
-// and the CLI's `route`. Pure; nothing here names a PDK.
+// and the CLI's `route`. Rows made from `maxWidth` that leave a net open are tried in another order.
+// Pure; nothing here names a PDK.
 
 import { newShapeId, type LayerName, type LayoutCell, type LayoutRef } from "./layout-types.ts";
 import { refBoxOf, snapGrid } from "./layout-spatial.ts";
@@ -151,6 +152,50 @@ export interface ComposeOptions {
   layers?: LayerName[];
 }
 
+interface PlacedRows {
+  rows: BlockPlacement[][];
+  layout: LayoutCell;
+  notes: string[];
+  failed: RouteOpenResult["failed"];
+  /** The routed wiring's total length (nm). */
+  length: number;
+}
+
+/** The blocks placed in `rows` (top row first, `gap` apart), macros turned and hooked up, every connection routed. */
+function placeAndRoute(template: LayoutCell, rows: BlockPlacement[][], gap: number, g: number, given: LayerName[] | null): PlacedRows {
+  let L: LayoutCell = { ...template, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], markers: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
+  delete L.layoutConstraints;
+  let y = 0;
+  for (const row of rows) {
+    const h = Math.max(...row.map((b) => b.child.bbox.y2 - b.child.bbox.y1));
+    let x = 0;
+    for (const b of row) {
+      L = placeSubcell(L, b.child, { x: snapGrid(x, g), y: snapGrid(y - h, g) }, { id: b.id, nets: b.nets, ...(b.source ? { source: b.source } : {}) }).layout;
+      x += b.child.bbox.x2 - b.child.bbox.x1 + gap;
+    }
+    y -= h + gap;
+  }
+  L = faceMacros(L);
+  const layers = given ?? blockRoutingLayers(L);
+  // A hardened macro is reached from outside its keep-out: a stub or strap from each pin to a terminal on the routing metal.
+  const hook = hookUpMacros(L, { layer: layers[0] });
+  const r = routeOpenNets(hook.layout, { layers });
+  return { rows, layout: r.layout, notes: hook.notes, failed: r.failed, length: r.routed.reduce((a, x) => a + x.lengthNm, 0) };
+}
+
+/** Orders of `n` rows to try, the given order first: every permutation up to four rows, else the given and the reversed. */
+function rowOrders(n: number): number[][] {
+  const id = [...Array(n).keys()];
+  if (n > 4) return [id, [...id].reverse()];
+  const out: number[][] = [];
+  const perm = (rest: number[], done: number[]) => {
+    if (!rest.length) out.push(done);
+    rest.forEach((i, k) => perm([...rest.slice(0, k), ...rest.slice(k + 1)], [...done, i]));
+  };
+  perm(id, []);
+  return out;
+}
+
 /**
  * A cell of placed blocks in rows (top row first, left to right, `gap` apart), every connection
  * between them routed, and each port on a pin at the north or south edge. `template` gives the
@@ -186,29 +231,31 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
     }
     if (row.length) rows.push(row);
   }
-  let L: LayoutCell = { ...template, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], markers: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
-  delete L.layoutConstraints;
-  let y = 0;
-  for (const row of rows) {
-    const h = Math.max(...row.map((b) => b.child.bbox.y2 - b.child.bbox.y1));
-    let x = 0;
-    for (const b of row) {
-      L = placeSubcell(L, b.child, { x: snapGrid(x, g), y: snapGrid(y - h, g) }, { id: b.id, nets: b.nets, ...(b.source ? { source: b.source } : {}) }).layout;
-      x += b.child.bbox.x2 - b.child.bbox.x1 + gap;
-    }
-    y -= h + gap;
-  }
   const widest = Math.max(...rows.map((r) => r.reduce((a, b) => a + b.child.bbox.x2 - b.child.bbox.x1, 0) + gap * (r.length - 1)));
   if (opts.maxWidth !== undefined && widest > opts.maxWidth) notes.push(`Rows: a block is wider than ${opts.maxWidth / 1000} µm on its own, so a row runs to ${widest / 1000} µm.`);
-  L = faceMacros(L);
-  const layers = opts.layers?.length ? opts.layers : blockRoutingLayers(L);
-  // A hardened macro is reached from outside its keep-out: a stub or strap from each pin to a terminal on the routing metal.
-  const hook = hookUpMacros(L, { layer: layers[0] });
-  L = hook.layout;
-  notes.push(...hook.notes);
-  const r = routeOpenNets(L, { layers });
-  L = r.layout;
-  for (const f of r.failed) notes.push(`Routing ${f.net}: ${f.why}`);
+  const given = opts.layers?.length ? opts.layers : null;
+  let best = placeAndRoute(template, rows, gap, g, given);
+  // Rows the composer chose itself (not given) that leave connections open: the other orders of
+  // the rows (top to bottom) are tried, and the one with the fewest open nets, then the shortest
+  // wiring, is kept, with a note.
+  if (!opts.rows?.length && best.failed.length && rows.length > 1) {
+    const first = best;
+    const openNets = (x: PlacedRows) => new Set(x.failed.map((f) => f.net)).size;
+    const better = (b: PlacedRows, a: PlacedRows) => (openNets(b) - openNets(a) || b.failed.length - a.failed.length || b.length - a.length) < 0;
+    for (const order of rowOrders(rows.length).slice(1)) {
+      const t = placeAndRoute(template, order.map((i) => rows[i]), gap, g, given);
+      if (better(t, best)) best = t;
+      if (!best.failed.length) break;
+    }
+    if (best !== first) {
+      const names = (rs: BlockPlacement[][]) => rs.map((r) => r.map((b) => b.id).join(", ")).join(" / ");
+      notes.push(`Rows: in the order ${names(rows)} the router left ${[...new Set(first.failed.map((f) => f.net))].join(", ")} open, so the rows are ${names(best.rows)} (top first). Give blockRows to choose the order yourself.`);
+    }
+  }
+  let L = best.layout;
+  notes.push(...best.notes);
+  for (const f of best.failed) notes.push(`Routing ${f.net}: ${f.why}`);
+  const layers = given ?? blockRoutingLayers(L);
 
   // Ports: from a block's pin straight out to the edge, a pin there.
   const box = L.bbox;
