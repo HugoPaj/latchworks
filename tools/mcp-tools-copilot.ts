@@ -376,7 +376,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       const wide = width ? { widthUm: width / 1000, tapers } : {};
       if (op.fromUm !== undefined || op.toUm !== undefined) {
         const { layout, r } = one(L, ptArg(op.fromUm, "fromUm"), ptArg(op.toUm, "toUm"));
-        return ok(layout, r.message, { lengthUm: r.lengthNm / 1000, vias: r.vias, layers: r.layers, ...wide });
+        return ok(layout, r.message, { lengthUm: r.lengthNm / 1000, vias: r.vias, layers: r.layers, ...wide, ...(r.detourNm !== undefined ? { detourUm: r.detourNm / 1000 } : {}) });
       }
       // No endpoints: route the net's open ratsnest connections, shortest first.
       let cur = L;
@@ -402,7 +402,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       if (!r.routed.length && !r.failed.length) throw new ToolError(`route_open: ${nets ? nets.join(", ") + " has" : "the layout has"} no open connections.`);
       const length = r.routed.reduce((a, x) => a + x.lengthNm, 0);
       const wideRoutes = r.routed.filter((x) => x.widthNm).map((x) => ({ net: x.net, widthUm: x.widthNm! / 1000, tapers: (x.tapers ?? []).map((t) => ({ atUm: [t.at.x / 1000, t.at.y / 1000], layer: t.layer, end: t.end, fromWidthUm: t.fromWidthNm / 1000, toWidthUm: t.toWidthNm / 1000 })) }));
-      return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${wideRoutes.length ? `, ${wideRoutes.length} at a net's rule width` : ""}${r.failed.length ? `; ${r.failed.length} left open` : ""}.`, { connections: r.routed.length, lengthUm: length / 1000, ...(wideRoutes.length ? { wide: wideRoutes } : {}), ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
+      return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${wideRoutes.length ? `, ${wideRoutes.length} at a net's rule width` : ""}${r.failed.length ? `; ${r.failed.length} left open` : ""}.${r.notes.length ? ` ${r.notes.join(" ")}` : ""}`, { connections: r.routed.length, lengthUm: length / 1000, ...(wideRoutes.length ? { wide: wideRoutes } : {}), ...(r.notes.length ? { notes: r.notes } : {}), ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
     }
     case "route_diff_pair": {
       if (!op.netA || !op.netB) throw new ToolError("route_diff_pair needs netA, netB, points and layer.");

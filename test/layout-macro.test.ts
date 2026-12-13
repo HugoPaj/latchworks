@@ -384,7 +384,9 @@ function sarAbstract(pdk: Pdk): MacroPlacementAbstract {
   const name = (l: string) => pdk.layout?.layers?.[l as "MET2"]?.name ?? l;
   const W = 51.84, H = 49.14;
   const ins = ["clk", "cmp", "rst_n", "start"], outs = ["d[0]", "d[1]", "d[2]", "d[3]", "done"];
-  const pin = (n: string, x1: number, y: number, direction: "INPUT" | "OUTPUT") => ({ name: n, direction, use: "SIGNAL" as const, layer: name("MET3"), box: { x1, y1: um(y), x2: x1 + 720, y2: um(y) + 200 } });
+  // 0.2 µm tall, or the package's least metal-3 width when that is wider.
+  const h = Math.max(200, Math.ceil((deriveRules(pdk).minWidth.MET3 ?? 200) / 10) * 10);
+  const pin = (n: string, x1: number, y: number, direction: "INPUT" | "OUTPUT") => ({ name: n, direction, use: "SIGNAL" as const, layer: name("MET3"), box: { x1, y1: um(y), x2: x1 + 720, y2: um(y) + h } });
   return {
     cellName: "sar",
     structure: "sar",
@@ -462,6 +464,47 @@ test("[ihp-sg13g2] a large macro over an analog block: its supply straps leave t
   const alone = hookUpMacros(placeSubcell(L0, mac, { x: 0, y: 0 }, { id: "XSAR", nets: { VDD: "vdd", VSS: "0" } }).layout);
   assert.ok(alone.access.every((a) => a.y > um(49.14)), JSON.stringify(alone.access));
 });
+
+/** The SAR controller with its comparator input cmp (west face) and its output d[2] (east face) on one net, fb, which an inverter beside it also reads. */
+function feedbackChip(pdk: Pdk): Circuit {
+  const inv = { name: "inv", ports: ["in", "out"], instances: [mos(pdk, "MP", "pmos", { d: "out", g: "in", s: "vdd", b: "vdd" }, 1), mos(pdk, "MN", "nmos", { d: "out", g: "in", s: "0", b: "0" }, 0.5)] };
+  return {
+    format: "latchworks.circuit/0",
+    name: "chip",
+    ground: "0",
+    globals: ["vdd"],
+    ports: ["clk", "rst_n", "start", "y"],
+    instances: [
+      { id: "XSAR", block: "sar", nets: ["clk", "fb", "rst_n", "start", "d0", "d1", "fb", "d3", "done", "vdd", "0"] },
+      { id: "XI", block: "inv", nets: ["fb", "y"] },
+    ],
+    subcircuits: [inv],
+    rawSubckts: [".subckt sar clk cmp rst_n start d_0 d_1 d_2 d_3 done VDD VSS\n* stand-in model\n.ends sar\n"],
+    analyses: [],
+  } as unknown as Circuit;
+}
+
+for (const id of ["ihp-sg13g2", "gf180mcu"]) {
+  test(`[${id}] rows given: a net from a wide macro's west face to its east face goes round the macro, with a note`, () => {
+    const pdk = PDKS.find((p) => p.id === id)!;
+    const mac = macroLayoutCell(pdk, sarAbstract(pdk));
+    // The inverter beside the macro in one row, as given: fb joins the macro's two faces, about 52 µm
+    // apart at the same height, farther round the macro than the router's window around the ends.
+    const layout = generateLayoutFromCell(feedbackChip(pdk), { pdk }, { blockLayouts: { sar: mac }, blockRows: [["XI", "XSAR"]] });
+    const sar = refBounds(layout, layout.refs!.find((r) => r.id === "XSAR")!)!;
+    const xi = refBounds(layout, layout.refs!.find((r) => r.id === "XI")!)!;
+    assert.ok(xi.x2 < sar.x1 && xi.y1 === sar.y1, "the rows are kept: the inverter west of the macro");
+    assert.deepEqual(computeRatsnest(layout).map((r) => r.net), [], layout.notes.join("\n"));
+    assert.ok(layout.notes.some((n) => /^Routing fb: it goes round a block, [\d.]+ µm longer than the distance between its ends \([\d.]+ µm in all\)\. Place its ends so they face each other to shorten it\.$/.test(n)), layout.notes.join("\n"));
+    assert.ok(!layout.notes.some((n) => /^Rows: in the order/.test(n)), layout.notes.join("\n"));
+    // The wire runs past the macro's outline, above or below it.
+    const fb = layout.shapes.filter((s) => s.net === "fb" && s.role === "route");
+    assert.ok(fb.some((s) => s.x1 < sar.x2 && s.x2 > sar.x1 && (s.y1 >= sar.y2 || s.y2 <= sar.y1)), "fb passes the macro above or below it");
+    assert.deepEqual(runDrc(layout).map((v) => `${v.rule} ${v.layer}: ${v.message}`), []);
+    const lvs = runLvs(feedbackChip(pdk), layout, { pdk });
+    assert.equal(lvs.verdict, "clean", lvs.summary);
+  });
+}
 
 test("rows the composer chooses that leave a net open are tried in another order, with a note; rows given are kept", () => {
   const pdk = PDKS.find((p) => p.id === "ihp-sg13g2")!;

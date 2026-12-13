@@ -485,7 +485,7 @@ function proposals(v: DrcViolation, ctx: Ctx): Candidate[] {
             add: [],
             make: (L0) => {
               const without = withUpdatedBounds(L0, L0.shapes.filter((q) => q.id !== sid));
-              const r = assistRoute(without, { net, from: { x: roundTo(from.x, g), y: roundTo(from.y, g) }, to: { x: roundTo(to.x, g), y: roundTo(to.y, g) }, startLayer: s.layer, endLayer: s.layer, width, maxNodes: 60_000 });
+              const r = assistRoute(without, { net, from: { x: roundTo(from.x, g), y: roundTo(from.y, g) }, to: { x: roundTo(to.x, g), y: roundTo(to.y, g) }, startLayer: s.layer, endLayer: s.layer, width, maxNodes: 60_000, maxDetour: 0 });
               return r.ok ? applyRouteSegments(without, r.segments) : null;
             },
           });
@@ -578,7 +578,7 @@ function proposals(v: DrcViolation, ctx: Ctx): Candidate[] {
             const withTie = withUpdatedBounds(L0, [...L0.shapes, ...shapes]);
             if (!pad) return withTie;
             const to = { x: roundTo(Math.min(Math.max(p.x, target.x1), target.x2), g), y: roundTo(Math.min(Math.max(p.y, target.y1), target.y2), g) };
-            const r = assistRoute(withTie, { net, from: p, to, startLayer: "MET1", endLayer: "MET1", maxNodes: 60_000 });
+            const r = assistRoute(withTie, { net, from: p, to, startLayer: "MET1", endLayer: "MET1", maxNodes: 60_000, maxDetour: 0 });
             return r.ok ? applyRouteSegments(withTie, r.segments) : null;
           },
         });

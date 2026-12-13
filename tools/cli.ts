@@ -1164,9 +1164,10 @@ function cmdRoute(a: Args, io: Io): number {
   if (a.flags.save) writeProjectDir(resolve(a.dir), { ...project, cells: project.cells.map((c) => (c === cell ? { ...c, layout: r.layout } : c)) });
   const length = r.routed.reduce((s, x) => s + x.lengthNm, 0);
   if (a.flags.json) {
-    io.out.push(JSON.stringify({ ok: !r.failed.length, cell: cell.name, routed: r.routed.length, lengthUm: length / 1000, open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })), saved: !!a.flags.save, builtin: { drc: drc.length, lvsClean: lvs.clean, lvs: lvs.summary } }, null, 2));
+    io.out.push(JSON.stringify({ ok: !r.failed.length, cell: cell.name, routed: r.routed.length, lengthUm: length / 1000, open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })), notes: r.notes, saved: !!a.flags.save, builtin: { drc: drc.length, lvsClean: lvs.clean, lvs: lvs.summary } }, null, 2));
   } else {
     io.out.push(`${cell.name}: routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)`);
+    for (const n of r.notes) io.out.push(`  ${n}`);
     for (const f of r.failed) io.out.push(`  left open: ${f.net}: ${f.why}`);
     io.out.push(`  Built-in DRC: ${drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}` : "clean"}`);
     io.out.push(`  Built-in LVS: ${lvs.summary}`);

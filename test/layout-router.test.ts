@@ -196,6 +196,42 @@ for (const pdk of PDKS) {
     void g;
   });
 
+  test(`[${pdk.id}] the assisted router goes round a wall taller than its window, within the detour bound, and says so`, () => {
+    const { layout: base } = inverter(pdk);
+    const lam = base.lambda;
+    const p = away(base, 2);
+    const layers = routingStack(base).slice(0, 3);
+    // A wall of another net on every layer the router may use, 300 λ tall, between ends 64 λ apart:
+    // the window around the ends (8 pitches past them) does not reach its ends.
+    let l = base;
+    for (const layer of layers) l = addRectangle(l, layer, { x1: p.x + 30 * lam, y1: p.y - 150 * lam, x2: p.x + 34 * lam, y2: p.y + 150 * lam }, { net: "blocker" }).layout;
+    const from = { x: p.x, y: p.y }, to = { x: p.x + 64 * lam, y: p.y };
+    const opts = { net: "sig", from, to, startLayer: "MET2" as LayerName, endLayer: "MET2" as LayerName, allowedLayers: layers };
+    // Kept to the window around the ends, as before: no way.
+    const kept = assistRoute(l, { ...opts, maxDetour: 0 });
+    assert.equal(kept.ok, false);
+    assert.match(kept.message, /other nets block every way/);
+    assert.equal(kept.detourNm, undefined);
+    // By default it goes round, and says by how much.
+    const r = assistRoute(l, opts);
+    assert.ok(r.ok, r.message);
+    assert.ok(r.detourNm !== undefined && r.detourNm >= 300 * lam && r.lengthNm === 64 * lam + r.detourNm, JSON.stringify({ detour: r.detourNm, length: r.lengthNm }));
+    assert.match(r.message, /It goes round what blocks the direct way, .* longer than the .* between its ends; move the blocks so its ends face each other to shorten it\.$/);
+    const routed = applyRouteSegments(l, r.segments);
+    assert.deepEqual(drcOf(routed), [], "routed round the wall cleanly");
+    assert.ok(connected(routed, { ...from, layer: "MET2" }, { ...to, layer: "MET2" }), "both ends on one net");
+    // A bound shorter than the way round: refused, saying the bound and what to do.
+    const short = assistRoute(l, { ...opts, maxDetour: 200 * lam });
+    assert.equal(short.ok, false);
+    assert.match(short.message, /no way round is within .* longer than the .* between its ends.*\. Place the blocks so its ends face each other with nothing between them, allow more metal layers, or route it by hand\.$/);
+    // A route the window already holds is the same as before, with no detour.
+    let low = base;
+    for (const layer of layers) low = addRectangle(low, layer, { x1: p.x + 30 * lam, y1: p.y - 40 * lam, x2: p.x + 34 * lam, y2: p.y + 40 * lam }, { net: "blocker" }).layout;
+    const a = assistRoute(low, opts), b = assistRoute(low, { ...opts, maxDetour: 0 });
+    assert.ok(a.ok && a.detourNm === undefined, a.message);
+    assert.deepEqual(a, b);
+  });
+
   test(`[${pdk.id}] the assisted router finishes an unrouted inverter: DRC and LVS clean`, () => {
     const { circuit, layout: base } = inverter(pdk, false);
     let l = base;
