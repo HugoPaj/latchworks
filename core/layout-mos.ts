@@ -188,7 +188,8 @@ export function pmosWellEnclosure(g: Builder, device: string): number {
 export const wellDiffusion = (g: Builder, bulk: string) => bboxOf(g.shapes.filter((s) => s.layer === "DIFF" && !(s.role === "guard" && s.net !== bulk)));
 
 /**
- * A strip of MOS fingers for one device or a matched pair sharing a source. Fingers are
+ * A strip of MOS fingers for one device or a matched group (on one source, or each on its own
+ * when the group's runs stand on islands of their own). Fingers are
  * vertical poly over a horizontal diffusion; S/D regions get contacts and metal-1 straps;
  * gates are tied by poly bars (above for the first gate net, below for the second); drains
  * run on metal-2 buses; every net leaves on its own metal-2 riser at the top edge.
@@ -211,9 +212,12 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   const gates: string[] = [];
   for (const g0 of opts.gateOrder ?? []) if (!gates.includes(g0) && order.some((i) => specs[i].g === g0)) gates.push(g0);
   for (const i of order) if (!gates.includes(specs[i].g)) gates.push(specs[i].g);
-  const source = first.s;
+  // The source rail: the group's one source. Devices each on their own source (a cascode pair on
+  // one gate) have none: every source runs on a bus like a drain, so the two halves are drawn alike.
+  const source = specs.every((sp) => sp.s === first.s) ? first.s : "";
   const drains: string[] = [];
   for (const sp of specs) if (sp.d !== sp.s && !drains.includes(sp.d)) drains.push(sp.d);
+  for (const sp of specs) if (sp.s !== source && !drains.includes(sp.s)) drains.push(sp.s);
   if (gates.length > 2) throw new Error("A MOS strip holds at most two gate nets");
   // RF: a gate bar with contacts at both ends of the fingers, tied by a metal-2 strap on the
   // left (one gate net and one drain net: the bottom side is free for it).
@@ -315,6 +319,8 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
 
   // S/D regions: pads, contacts, straps, bus vias
   const pinsFor = (net: string, role: "s" | "d" | "g" | "b") => specs.filter((sp) => sp[role] === net).map((sp) => ({ device: sp.id, pin: sp.pins[role] ?? role }));
+  // A bus's terminals: the drains on it and any source of a device off the first one's source.
+  const busPins = (net: string) => [...pinsFor(net, "d"), ...specs.filter((sp) => sp.s === net && sp.s !== source && sp.d !== net).map((sp) => ({ device: sp.id, pin: sp.pins.s ?? "s" }))];
   const regionDevice = (r: Region) => {
     const owners = new Set(fingers.filter((f) => f.spec >= 0 && (f.x2 === r.x1 || f.x1 === r.x2)).map((f) => specs[f.spec].id));
     return owners.size === 1 ? [...owners][0] : undefined;
@@ -392,14 +398,16 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     lx -= 8 * lam;
     const straps = real.filter((r) => r.net === drains[k]);
     g.r("MET2", lx, busY[k] - 2 * lam, Math.max(...straps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), busY[k] + 2 * lam, drains[k], "bus");
-    g.column(drains[k], lx, busY[k] - 2 * lam, pinsFor(drains[k], "d"));
+    g.column(drains[k], lx, busY[k] - 2 * lam, busPins(drains[k]));
   }
   // source: metal-1 rail below, riser on the far left
-  lx -= 8 * lam;
   const srcStraps = regions.filter((r) => r.net === source);
-  g.r("MET1", lx, railY1, Math.max(...srcStraps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), railY2, source, "rail");
-  g.via1(lx + 2 * lam, (railY1 + railY2) / 2, source);
-  g.column(source, lx, railY1, pinsFor(source, "s"));
+  if (source && srcStraps.length) {
+    lx -= 8 * lam;
+    g.r("MET1", lx, railY1, Math.max(...srcStraps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), railY2, source, "rail");
+    g.via1(lx + 2 * lam, (railY1 + railY2) / 2, source);
+    g.column(source, lx, railY1, pinsFor(source, "s"));
+  }
 
   const imp: LayerName = kind === "nmos" ? "NIMP" : "PIMP";
   const tieImp: LayerName = kind === "nmos" ? "PIMP" : "NIMP";
@@ -429,7 +437,7 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
   for (let k = drains.length ? (drains.length - 1) & ~1 : -1; k >= 0; k -= 2) {
     const straps = real.filter((r) => r.net === drains[k]);
     g.r("MET2", Math.min(...straps.map((r) => (r.x1 + r.x2) / 2 - 2 * lam)), busY[k] - 2 * lam, rx + 4 * lam, busY[k] + 2 * lam, drains[k], "bus");
-    g.column(drains[k], rx, busY[k] - 2 * lam, pinsFor(drains[k], "d"));
+    g.column(drains[k], rx, busY[k] - 2 * lam, busPins(drains[k]));
     rx += 8 * lam;
   }
   if (gates.length > 1) {

@@ -893,6 +893,39 @@ export function scaleNetParasitics(pex: PexResult, pdk: Pdk, change: { net: stri
  * and every net its laid-out devices share with the rest of the circuit (sources, loads), but
  * not ground or global nets, which reach inside by name.
  */
+/**
+ * A laid-out block's ideal R, C and L that no layout holds (the load its cell was tested into), on
+ * the parent's nets: each on the block's ports, the rails, or nets only such parts use (an RC load's
+ * middle, named `<block>_<net>`). One wired into the block's devices inside it is left out. The run
+ * after layout keeps them, so a block is loaded as before layout; their nets are extraction ports.
+ */
+export function blockLoads(circuit: Circuit): Circuit["instances"] {
+  const subs = new Map((circuit.subcircuits ?? []).map((sc) => [sc.name, sc]));
+  const rails = new Set(["0", circuit.ground, ...(circuit.globals ?? [])]);
+  const netsOf = (i: { conn?: Record<string, string>; nets?: string[] }) => (Array.isArray(i.nets) ? i.nets : i.conn ? Object.values(i.conn) : []);
+  const out: Circuit["instances"] = [];
+  for (const b of circuit.instances) {
+    if (!("block" in b)) continue;
+    const sub = subs.get(b.block);
+    if (!sub) continue;
+    const coupled = new Set((sub.couplings ?? []).flatMap((k) => [k.l1, k.l2]));
+    const own = sub.instances.filter((i): i is Extract<typeof i, { passive: unknown }> => "passive" in i && !coupled.has(i.id));
+    // Nets of what the layout draws (devices, blocks): a part on one of them that is no port is part of the design.
+    const drawn = new Set(sub.instances.filter((i) => !own.includes(i as never)).flatMap((i) => netsOf(i as never)));
+    const outer = (n: string): string | undefined => {
+      const k = sub.ports.indexOf(n);
+      if (k >= 0) return b.nets[k];
+      if (rails.has(n)) return n;
+      return drawn.has(n) ? undefined : `${b.id}_${n}`;
+    };
+    for (const i of own) {
+      const conn = Object.fromEntries(Object.entries(i.conn).map(([pin, n]) => [pin, outer(n)]));
+      if (Object.values(conn).every((n) => n !== undefined)) out.push({ ...i, id: `${b.id}_${i.id}`, conn: conn as typeof i.conn });
+    }
+  }
+  return out;
+}
+
 export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[] } = {}): string[] {
   // A loop probe is a wire on the chip: the layout has its two nets as one, except where a
   // loop-gain analysis breaks the loop at it (its other side is then a port of its own).
@@ -902,7 +935,7 @@ export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBre
   const laid = (i: Circuit["instances"][number]) => "device" in i || ("block" in i && defined.has(i.block));
   const netsOf = (i: Circuit["instances"][number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
   const inner = new Set(circuit.instances.filter(laid).flatMap(netsOf));
-  const outer = new Set(circuit.instances.filter((i) => !laid(i)).flatMap(netsOf));
+  const outer = new Set([...circuit.instances.filter((i) => !laid(i)), ...blockLoads(circuit)].flatMap(netsOf));
   const skip = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map((n) => n.toLowerCase()));
   const out: string[] = [];
   for (const n of [...(circuit.ports ?? []), ...[...inner].filter((n) => outer.has(n))]) if (inner.has(n) && !skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
@@ -959,13 +992,14 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
   const shorted = new Set(circuit.instances.filter((i) => "probe" in i && i.conn.p === i.conn.n).map((i) => i.id));
   const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && defined.has(i.block)) && !shorted.has(i.id));
   const analyses = circuit.analyses.filter((a) => !(a.type === "stb" && shorted.has(a.probe)));
-  return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, { id: "PEX", block: pex.name, nets: portNets }] };
+  const loads = blockLoads(circuit);
+  return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, ...loads, { id: "PEX", block: pex.name, nets: portNets }] };
 }
 
 export interface NetImpactRow extends NetParasitic {
   /** Each spec's value with only this net's parasitics, by measurement name. */
   values: Record<string, number>;
-  /** Largest relative change of any spec from the schematic value (0.1 = 10 %), and which. */
+  /** Largest relative change of any spec from the schematic value (0.1 = 10 %; of half the limit window when that is larger), and which. */
   worstPct: number;
   worstSpec: string | null;
 }
@@ -986,6 +1020,12 @@ export async function rankParasiticNets(opts: {
   onProgress?: (done: number, total: number) => void;
   /** Which way each measurement is better (`specDirections`): a change the better way does not rank a net. */
   higherIsBetter?: Record<string, boolean>;
+  /**
+   * The size a change is measured against, by measurement name (`specScales`): a spec held near
+   * zero (an offset within ±20 mV) is ranked by how far a net moves it against its window, not
+   * against its own tiny value.
+   */
+  scales?: Record<string, number>;
 }): Promise<{ pre: Record<string, number>; rows: NetImpactRow[] }> {
   const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
   const per = netParasitics(opts.pex);
@@ -1015,7 +1055,7 @@ export async function rankParasiticNets(opts: {
         if (p === undefined) continue;
         const up = opts.higherIsBetter?.[name];
         if (up !== undefined && (up ? v >= p : v <= p)) continue;
-        const d = Math.abs(v - p) / Math.max(Math.abs(p), 1e-30);
+        const d = Math.abs(v - p) / Math.max(Math.abs(p), opts.scales?.[name] ?? 0, 1e-30);
         if (d > worstPct) {
           worstPct = d;
           worstSpec = name;
@@ -1132,7 +1172,7 @@ export interface PrePostRow {
   pre: number;
   post: number;
   delta: number;
-  /** (post - pre) / |pre| * 100 */
+  /** (post - pre) / max(|pre|, half the spec's window) * 100 */
   pct: number;
   /** True when the change makes the circuit worse. */
   worse: boolean;
@@ -1180,7 +1220,17 @@ export function specDirections(specs: readonly { name: string; kind: string; min
   return out;
 }
 
-/** Exact deltas and % degradation between pre-layout and post-layout measurements. */
+/**
+ * The size a change of each two-sided spec is measured against, by name: half its window (an
+ * offset held within ±20 mV moves against 20 mV, not against its own value near zero).
+ */
+export function specScales(specs: readonly { name: string; min?: number; max?: number }[] | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const s of specs ?? []) if (s.min !== undefined && s.min !== null && s.max !== undefined && s.max !== null && s.max > s.min) out[s.name] = (s.max - s.min) / 2;
+  return out;
+}
+
+/** Exact deltas and % degradation between pre-layout and post-layout measurements (a window's against half the window when the value sits nearer zero). */
 export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBetter?: Record<string, boolean>; limits?: Record<string, { min?: number; max?: number }> } = {}): PrePostComparison {
   const rows: PrePostRow[] = [];
   const val = (m: Metrics[string]) => (typeof m === "number" ? m : m.value);
@@ -1190,8 +1240,10 @@ export function comparePrePost(pre: Metrics, post: Metrics, opts: { higherIsBett
     if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
     const meta = typeof pre[name] === "object" ? (pre[name] as { unit?: string; higherIsBetter?: boolean }) : {};
     const delta = b - a;
-    const pct = a === 0 ? (b === 0 ? 0 : Infinity) : (delta / Math.abs(a)) * 100;
     const lim = opts.limits?.[name];
+    const half = lim && lim.min !== undefined && lim.min !== null && lim.max !== undefined && lim.max !== null && lim.max > lim.min ? (lim.max - lim.min) / 2 : 0;
+    const base = Math.max(Math.abs(a), half);
+    const pct = base === 0 ? (b === 0 ? 0 : Infinity) : (delta / base) * 100;
     const lo = lim?.min ?? undefined, hi = lim?.max ?? undefined;
     const meets = (v: number) => (lo === undefined || lo === null || v >= lo) && (hi === undefined || hi === null || v <= hi);
     const twoSided = lo !== undefined && lo !== null && hi !== undefined && hi !== null;

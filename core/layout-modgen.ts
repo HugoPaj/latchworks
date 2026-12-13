@@ -1,5 +1,5 @@
-// Analog modgens: matched devices laid out together. MOS devices that share a source and bulk
-// become one strip (1D common centroid or interdigitated) or several stacked rows (2D common
+// Analog modgens: matched devices laid out together. MOS devices on one bulk (sharing a source,
+// or each on its own: a cascode pair, whose runs then stand on islands of their own) become one strip (1D common centroid or interdigitated) or several stacked rows (2D common
 // centroid, and a single device folded into rows); resistors and capacitors become their unit
 // cells in a common-centroid or interdigitated order. Pure; nothing here names a specific PDK.
 
@@ -64,7 +64,6 @@ export function mosModgenProblem(specs: MosSpec[]): string | null {
     if (b.device !== a.device) return `${a.id} is ${a.device} and ${b.id} is ${b.device}: a modgen holds one device type. Use the same device for both.`;
     if (b.L !== a.L) return `${a.id} and ${b.id} have different lengths: matched devices need the same L. Set both to the same length.`;
     if (b.wf !== a.wf) return `${a.id} and ${b.id} have different widths per finger: set W / nf equal (a ratio goes in the finger count).`;
-    if (b.s !== a.s) return `${a.id} and ${b.id} do not share a source net (${a.s} and ${b.s}): a modgen shares its source diffusion. Group devices on one source (a pair's tail, a mirror's rail).`;
     if (b.b !== a.b) return `${a.id} and ${b.id} have different bulk nets: give them the same body.`;
   }
   const gates = new Set(specs.map((s) => s.g));

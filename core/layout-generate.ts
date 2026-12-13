@@ -159,17 +159,30 @@ export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: G
   return generateCell(joinProbeNets(circuit), env, opts, []);
 }
 
+/** A layout with pins below its top edge (a saved layout with pins on its W or E edge): the channel router reaches pins only from above. */
+export function pinsOffTop(layout: LayoutCell): boolean {
+  if (!layout.pins.length) return false;
+  const top = Math.max(...layout.pins.map((q) => q.y2));
+  return layout.pins.some((q) => q.y2 !== top);
+}
+
 /**
- * A cell that places a hardened macro (`blockLayouts`) and has devices of its own: the devices
+ * A cell that places a hardened macro, or a given layout with pins off its top edge
+ * (`blockLayouts`, which only the composer routes to), and has devices of its own: the devices
  * moved into a block `<cell>_devices` (its ports the nets they share with the rest of the cell and
  * the cell's own ports), whose layout is generated here with the cell's options and constraints and
- * handed over in `blockLayouts`. Null when the cell has no macro or no devices of its own.
+ * handed over in `blockLayouts`. Null when the cell has no such block or no devices of its own.
  */
 function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): { circuit: Circuit; opts: GenerateOptions; note: string } | null {
   const offChip = new Set(circuit.offChip ?? []);
   const subs = new Set((circuit.subcircuits ?? []).map((sc) => sc.name));
-  const isMacro = (i: Circuit["instances"][number]) => "block" in i && !subs.has(i.block) && !offChip.has(i.id) && !!opts.blockLayouts?.[i.block]?.foundry?.macro;
-  if (!circuit.instances.some(isMacro)) return null;
+  const isMacro = (i: Circuit["instances"][number]) => {
+    if (!("block" in i) || offChip.has(i.id)) return false;
+    const given = opts.blockLayouts?.[i.block];
+    return !!given && ((!subs.has(i.block) && !!given.foundry?.macro) || (subs.has(i.block) && !given.foundry && pinsOffTop(given)));
+  };
+  const asides = circuit.instances.filter(isMacro);
+  if (!asides.length) return null;
   const devices = circuit.instances.filter((i) => "device" in i && !offChip.has(i.id));
   if (!devices.length) return null;
   const rest = circuit.instances.filter((i) => !devices.includes(i));
@@ -190,7 +203,7 @@ function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOpt
   return {
     circuit: { ...circuit, instances: [...rest, inst], subcircuits: [...(circuit.subcircuits ?? []), sub] },
     opts: { ...opts, blockLayouts: { ...opts.blockLayouts, [name]: child } },
-    note: `${devices.map((d) => d.id).join(", ")}: laid out as the block ${id} (${name}) beside the hardened macro${circuit.instances.filter(isMacro).length > 1 ? "s" : ""}, so the cell is made of blocks; LVS compares them as the cell's own devices.`,
+    note: `${devices.map((d) => d.id).join(", ")}: laid out as the block ${id} (${name}) beside ${asides.every((i) => !subs.has((i as { block: string }).block)) ? `the hardened macro${asides.length > 1 ? "s" : ""}` : `${asides.map((i) => i.id).join(", ")} (a layout with pins off its top edge, which only blocks are routed to)`}, so the cell is made of blocks; LVS compares them as the cell's own devices.`,
   };
 }
 
@@ -1252,8 +1265,14 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     notes.push(`${ids}: a hardened macro is placed only in a cell made of blocks, and this cell has devices of its own, so ${ids} ${macros.length > 1 ? "are" : "is"} left out. Put the analog devices in a block of their own, or place the macro by hand (MCP patch_layout place_cell with macro) and route it (route_open).`);
     built.units = built.units.filter((u) => !isMacro(u));
   }
+  // A block whose layout has pins off its top edge has no risers for the channel router: only the
+  // composer, which routes to any pin, places it (devices of the cell's own are a block beside it).
+  const offTop = built.units.filter((u) => {
+    const child = u.ref ? library[u.ref.cell] : undefined;
+    return !!child && !child.foundry && pinsOffTop(child);
+  });
   // A cell of blocks only, in rows: placed, routed and pinned by the composer.
-  if ((opts.maxWidth !== undefined || opts.blockRows?.length || macros.length) && built.units.length) {
+  if ((opts.maxWidth !== undefined || opts.blockRows?.length || macros.length || offTop.length) && built.units.length) {
     if (built.units.every((u) => u.ref)) {
       const supplies = supplyNets(circuit);
       // The cell's own pins (every net the blocks share when it names none), and its supplies.
@@ -1268,7 +1287,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
       const r = composeBlockRows(template, blocks, { ...(opts.maxWidth !== undefined ? { maxWidth: opts.maxWidth } : {}), ...(opts.blockRows?.length ? { rows: opts.blockRows } : {}), ...(opts.blockGap !== undefined ? { gap: opts.blockGap } : {}), ports, pinEdges: edges });
       return { ...r.layout, notes: [...notes, ...r.notes], ...(constraints.length ? { layoutConstraints: constraints } : {}) };
     }
-    notes.push("Rows: maxWidth and blockRows arrange a cell made only of blocks; this cell has devices of its own, so it is laid out in one row.");
+    if (opts.maxWidth !== undefined || opts.blockRows?.length) notes.push("Rows: maxWidth and blockRows arrange a cell made only of blocks; this cell has devices of its own, so it is laid out in one row.");
   }
 
   let floorplan: Floorplan = opts.floorplan ?? "row";

@@ -455,7 +455,7 @@ function measurePowerSweep(m: Measurement, ctx: EvalContext): Measured {
   const points: PowerSweepPoint[] = [];
   for (const fam of fams) {
     const c = fam.columns.get(name);
-    if (!c) return none(`${sig(m.signal)} is not in the results.`);
+    if (!c) return none(`${sig(m.signal)} is not in the results: measure a net or source the circuit has.`);
     let amp: number | null;
     let phase: number | undefined;
     let window: [number, number] | null = null;
@@ -519,8 +519,22 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     const get = (name: string) => (name === "0" ? 0 : ctx.op!.get(name) ?? ctx.op!.get(name.toLowerCase()));
     if (m.kind === "op") {
       if (!m.signal) return none("Choose a signal.");
+      if (isExpressionSignal(m.signal)) {
+        // "=(v(outp)+v(outn))/2": worked out on the operating point's one sample.
+        const text = m.signal.trim().replace(/^=/, "").trim();
+        try {
+          const ev = evalWaveExpr(text, [0], (vn) => {
+            const x = get(vn) ?? get(traceVariable(vn));
+            return x === undefined ? null : { re: Float64Array.of(x), unit: variableUnit(vn) };
+          });
+          const v = ev.re[0];
+          return Number.isFinite(v) ? { value: v } : none(`The expression ${text} has no value at the operating point: check it does not divide by zero or take the log of a negative value.`);
+        } catch (e) {
+          return none(`The expression ${text} could not be worked out: ${(e as Error).message.replace(/\.$/, "")}. Fix the expression, or measure one net.`);
+        }
+      }
       const v = get(traceVariable(m.signal));
-      return v === undefined ? none(`${sig(m.signal)} is not in the results.`) : { value: v };
+      return v === undefined ? none(`${sig(m.signal)} is not in the results: measure a net or source the circuit has.`) : { value: v };
     }
     const id = m.signal ? (sourceId(ctx.sources, m.signal) ?? m.signal.toLowerCase()) : "";
     const s = ctx.sources[id];
@@ -691,7 +705,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
   if (m.kind === "delay") {
     if (!m.reference) return none("Choose the signal the delay starts from.");
     const ref = column(set, traceVariable(m.reference));
-    if (!ref) return none(`${sig(m.reference)} is not in the results.`);
+    if (!ref) return none(`${sig(m.reference)} is not in the results: measure against a net the circuit has.`);
     const d = delayBetween(x, ref.re, re, { fromEdge: m.refEdge ?? "either", toEdge: m.edge ?? "either", nth: m.nth ?? 1, from: lo, to: hi });
     return d ? { value: d.time, marks: [d.start, d.end] } : none(`No ${sig(m.reference)}${arrow(m.refEdge)} edge followed by a ${sig(m.signal)}${arrow(m.edge)} edge was found.`);
   }
@@ -759,26 +773,81 @@ const SIGNAL_FUNCS: Record<string, (x: Num, y: Num, arg?: number) => number | nu
 export const EXPRESSION_HELP =
   "Use other measurements by name (lower case, spaces as _), numbers, + − * / and ( ). Functions: min, max, abs, sqrt, exp, ln, log10, pow, db. On signals: vmin(y), vmax(y), pp(y), avg(y), rms(y), initial(y), final(y), at(y, 5n).";
 
+/**
+ * Replaces each call of a signal function (vmin(y), at(y, 5n), ...) by what `value` gives for it.
+ * The signal may be any wave expression with its own brackets ("v(op) - v(on)"); the optional
+ * argument is what follows the last comma at the call's own level.
+ */
+function replaceSignalCalls(text: string, value: (fn: string, signal: string, arg: string | undefined) => string): string {
+  const head = new RegExp(`(^|[^\\w.])(${Object.keys(SIGNAL_FUNCS).join("|")})\\s*\\(`, "g");
+  let out = "";
+  let from = 0;
+  for (let m = head.exec(text); m; m = head.exec(text)) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let comma = -1;
+    let close = -1;
+    for (let k = open; k < text.length; k++) {
+      const ch = text[k];
+      if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0) {
+        close = k;
+        break;
+      } else if (ch === "," && depth === 1) comma = k;
+    }
+    if (close < 0) break;
+    const inner = comma < 0 ? text.slice(open + 1, close) : text.slice(open + 1, comma);
+    const arg = comma < 0 ? undefined : text.slice(comma + 1, close).trim();
+    out += text.slice(from, m.index + m[1].length) + value(m[2], inner.trim(), arg);
+    from = close + 1;
+    head.lastIndex = from;
+  }
+  return out + text.slice(from);
+}
+
 function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, number | null>): Measured {
   const text = (m.expr ?? "").trim();
   if (!text) return none("Enter an expression.");
   let failure: string | null = null;
   const set = ctx.sets.find((s) => s.kind === m.analysis);
   // A plain number or one with an engineering suffix and unit: at(out, 5e-9), at(out, 5n), at(out, 5ns).
-  const number = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?(?:meg|[GgKkMmUuµNnPpFf])?[A-Za-zΩ]*";
-  const call = new RegExp(`\\b(${Object.keys(SIGNAL_FUNCS).join("|")})\\(\\s*([A-Za-z_][\\w#.]*|i\\([\\w#.]+\\))\\s*(?:,\\s*(${number})\\s*)?\\)`, "g");
-  const reduced = text.replace(call, (_all, fn: string, signal: string, arg?: string) => {
+  const number = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:meg|[GgKkMmUuµNnPpFf])?[A-Za-zΩ]*$/;
+  const plain = /^(?:[A-Za-z_][\w#.]*|[iv]\(\s*[\w#.]+\s*\))$/;
+  // The signal of a call: a name ("out", "v(out)", "i(vdd)"), else a wave expression ("v(op)-v(on)").
+  const signalColumn = (signal: string): { x: Num; re: Num } | null => {
+    if (!set) return null;
+    if (plain.test(signal)) return column(set, traceVariable(signal.toLowerCase()));
+    const c = expressionColumn(set, `=${signal}`);
+    if (typeof c === "string") {
+      failure ??= c;
+      return null;
+    }
+    return c;
+  };
+  const opValue = (signal: string): number | undefined => {
+    if (plain.test(signal)) return ctx.op?.get(traceVariable(signal.toLowerCase()));
+    try {
+      const v = evalWaveExpr(signal, [0], (vn) => {
+        const x = ctx.op?.get(vn) ?? ctx.op?.get(traceVariable(vn.toLowerCase()));
+        return x === undefined ? null : { re: Float64Array.of(x), unit: variableUnit(vn) };
+      }).re[0];
+      return Number.isFinite(v) ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const reduced = replaceSignalCalls(text, (fn, signal, arg) => {
     if (m.analysis === "op") {
-      const v = ctx.op?.get(traceVariable(signal.toLowerCase()));
-      if (v === undefined) failure ??= `${sig(signal)} is not in the operating point.`;
+      const v = opValue(signal);
+      if (v === undefined) failure ??= `${plain.test(signal) ? sig(signal) : signal} is not in the operating point.`;
       return `(${v ?? 0})`;
     }
-    const c = set ? column(set, traceVariable(signal.toLowerCase())) : null;
+    const c = signalColumn(signal);
     if (!c) {
       failure ??= set ? `${sig(signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.` : `No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`;
       return "(0)";
     }
-    const at = arg === undefined ? undefined : parseEng(arg);
+    const at = arg === undefined ? undefined : number.test(arg) ? parseEng(arg) : null;
     if (at === null) {
       failure ??= `${arg} in ${fn}(${signal}, ${arg}) is not a number: write it as 5e-9 or 5n.`;
       return "(0)";

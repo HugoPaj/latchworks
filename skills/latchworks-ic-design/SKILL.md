@@ -61,7 +61,10 @@ Make risky changes in an experiment (below), not on the live design.
    `render_view_svg`: a small-signal margin says nothing about a large step (a MOS
    capacitor whose bias collapses at one end of the swing oscillates there).
 7. **`analyze_sensitivity_and_noise`.** Find which device dominates each spec and the
-   noise, and fix that device, not its neighbours.
+   noise, and fix that device, not its neighbours. Without `params` it ranks W and L of
+   every MOS transistor and the chip's resistors and capacitors, a matched pair as one knob
+   (`M1+M2.w`, which you can also give yourself and `optimize_circuit` takes; a 1:4 pair stays 1:4);
+   `notRanked` lists what did not fit. Give bipolars and diodes in `params`.
 8. **`run_analog_lint`.** Checks the real OP and waveforms for SOA overstress, devices out
    of saturation, floating gates and headroom. Errors here block tapeout.
 9. **`generate_and_verify_layout`** (`simulate: true`), **`rank_parasitic_nets`**, and
@@ -174,7 +177,15 @@ Make risky changes in an experiment (below), not on the live design.
 - `set_view` adds a view to the patched cell (a SPICE, extracted or Verilog text, or with
   `macro` a hardened macro's XSPICE model); a cell with no schematic netlists its view.
   `remove_view` drops one. A pin's direction is `set_params` with `dir`.
-- Measures read SI suffixes too: `at(v(out), 5n)`.
+- Measures read SI suffixes too: `at(v(out), 5n)`, and take a wave expression inside the
+  call: `at(v(outp)-v(outn), 50n)`, `vmax(v(outp)-v(outn))`. An `op` spec takes one too
+  (`"=(v(outp)+v(outn))/2"` for a common mode).
+- A pulse takes `delay, rise, fall, width, period` or SPICE's `td, tr, tf, pw, per`; any
+  other field is refused. A patch that removes a net a spec measures warns: repoint it.
+- A cell placed as a block keeps its own ideal parts, a 1 pF it was tested into too (also
+  after layout): put the test load in a testbench cell, or the parent loads the block twice.
+- Every argument must have the shape `tools/list` gives: a list where one string is asked
+  for is refused (`harness` `check` takes several as `"drc-klayout,lvs-klayout"`).
 
 ## PDK quick reference
 

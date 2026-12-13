@@ -365,7 +365,8 @@ tapeout precheck. `test/device-offer.test.ts` covers this.
 Layout hierarchy: a `LayoutCell` may place other cells (`refs`, each with rotation, mirror
 and a map from the child's nets to the parent's; the placed layouts are kept in `library`).
 The generator makes a placed sub-cell of every block whose subcircuit the circuit defines; a cell
-made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name), routed by
+made only of blocks goes into rows with `maxWidth` (or `blockRows` by instance name, or when a block's
+given layout has pins off its top edge, which the channel router cannot reach), routed by
 `routeOpenNets` with each port on a pin at the N or S edge, cut to the wire it ends on (`composeBlockRows` in
 `core/layout-compose.ts`; MCP `generate_and_verify_layout` `maxWidthUm`, `blockRows`, and
 `useSavedBlocks` to place the blocks' saved layouts, `blockLayouts`).
@@ -576,8 +577,10 @@ the extraction (`backAnnotatePorts` lists the nets it must bring out; a loop pro
 layout, so its two nets are one and a probe left on one net is dropped, except a probe of the cell
 that a loop-gain analysis uses, kept as a break (`loopBreaks`): the extraction moves the device pins
 the schematic has on its other side to a port of their own, so the probe and its analysis run after
-layout), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
-they alone move the specs. A net's lumped R is the largest between its terminals
+layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
+parent's nets, so a block is loaded after layout as before), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
+they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
+`comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
 (`effectiveNetResistance`): a transistor is reached at its middle (its gate poly counts), any
 other device on its lowest metal inside each copy it was merged from (`deviceAnchors`,
 `ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device. Each extracted transistor gets its drawn layout-dependent values
@@ -587,7 +590,8 @@ template passes them; a device whose fingers stand in several alike diffusion is
 is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.islands`);
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
-cell's saved layout, the core of one in a harness, else a generated one; `--pex magic` simulates the
+cell's saved layout, the core of one in a harness, else a generated one, placing the saved layouts
+of the cells its blocks use, `blockLayouts`; `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
 (`MAGIC_PEX_CAP_OUT`), then with wire resistance, and `readMagicPexRun` adopts the first netlist,
@@ -622,7 +626,8 @@ next finger cannot share (a series stack shares its middle diffusion), except in
 of several devices holds the same number of fingers (two when every run is even, else one), so
 each device's fingers see the same stress, and the dummies stand on islands of their own. A strip
 takes any number of drain nets: one bus across the diffusion, or buses above and below it in turn,
-the odd ones leaving left and the even ones right (a mirror with four outputs). `split` (the generator's
+the odd ones leaving left and the even ones right (a mirror with four outputs). Devices on different
+sources (a folded cascode's pair) share no source rail: each source is a bus like a drain. `split` (the generator's
 `diffusion: "per-device" | "per-finger"`) breaks the diffusion between devices or between every
 finger, dummies then on islands of their own. The generator's `wiring` (`route: false` is
 "no-channel") "devices-only" draws no channel and no risers (`bareUnit` in `layout-generate.ts`):
@@ -654,7 +659,8 @@ exported GDS keeps them as pin shapes. `test/physical-blind-spots.test.ts`.
 Layout XL: `core/layout-modgen.ts` (pure) draws matched MOS groups as one modgen (1D and 2D
 common centroid, interdigitated, ratioed mirrors; widths in whole ratios, a 4 µm and an 8 µm,
 drawn as more fingers of the narrowest, which the built-in LVS accepts) and folds a transistor
-into rows;
+into rows; a group it draws one by one gets a layout note, which `checkLayoutConstraints` gives as
+the finding's fix;
 `serpentineResistorUnit` in `core/layout-passives.ts` draws a resistor as legs (extraction joins
 them back into one body); `slotResistorUnit` stands a resistor 20 µm or longer upright
 (`SLOT_UPRIGHT_NM` in `layout-generate.ts`), its far head bridged down on metal 2, so a resistor
@@ -1238,7 +1244,9 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 `tools/mcp-server.ts` (stdio) exposes 37 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
-enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`). `mcp-server.ts`
+enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`); a call whose argument
+has another shape than its schema's (a list for one string) is refused before the tool runs
+(`badShapeArgs`, then `badEnumArgs`, in `mcp-rpc.ts`). `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split
 by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family
 (`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-copilot.ts`, `-rf.ts`, `-export.ts`, `-project.ts`, listed in

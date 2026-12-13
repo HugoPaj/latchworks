@@ -14,7 +14,7 @@ import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, si
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
-import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specLimits } from "../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specScales, specLimits } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
@@ -271,6 +271,7 @@ export const layoutTools: ToolDef[] = [
       pdk: t.pdk,
       limit: optNum(a.limit, "limit"),
       higherIsBetter: specDirections(cell.specs.measurements),
+      scales: specScales(cell.specs.measurements),
       cancelled: () => !!signal?.aborted,
       measure: async (c) => {
         const plan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: () => c });
@@ -481,6 +482,11 @@ export const layoutTools: ToolDef[] = [
       return { json: { cell: cell.name, harnesses: list.map((h) => ({ id: h.id, label: h.label, shuttles: h.shuttles, dieUm: [(h.die.x2 - h.die.x1) / 1000, (h.die.y2 - h.die.y1) / 1000], analogPins: h.analogPins, otherPins: h.otherPins, power: h.power, requirements: h.requirements, source: h.source })), suggested: { harness: id, pins: suggested.connections, power: suggested.power }, corePorts: core.ports } };
     }
     if (op !== "place") throw new ToolError(`Unknown op "${op}". Use plan, place or remove.`);
+    // The decks asked for, checked before anything is placed or saved.
+    const wanted = typeof a.check === "string" ? a.check.split(",").map((x) => x.trim()).filter(Boolean) : [];
+    for (const want of wanted) {
+      if (!signoffChecks(t.pdk).some((x) => x.check === want)) throw new ToolError(`The ${t.pdk.manifest.name} package has no "${want}" check. Its checks: ${signoffChecks(t.pdk).map((x) => x.check).join(", ") || "none"}.`);
+    }
     const strMap = (v: unknown, name: string) => {
       if (v === undefined) return undefined;
       if (!v || typeof v !== "object" || Array.isArray(v)) throw new ToolError(`${name} must be an object of pin -> net.`);
@@ -496,17 +502,16 @@ export const layoutTools: ToolDef[] = [
     if (a.save) t.save(replaceCell(t.project, { ...cell, layout: placed.layout }));
     const drc = runDrc(placed.layout);
     const lvs = runLvs(circuit, placed.layout, { pdk: t.pdk });
-    let deck: Record<string, unknown> | undefined;
-    if (typeof a.check === "string") {
-      const c = signoffChecks(t.pdk).find((x) => x.check === a.check);
-      if (!c) throw new ToolError(`The ${t.pdk.manifest.name} package has no "${a.check}" check. Its checks: ${signoffChecks(t.pdk).map((x) => x.check).join(", ") || "none"}.`);
-      const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: placed.layout, circuit });
+    const decks: Record<string, unknown>[] = [];
+    for (const want of wanted) {
+      const job = buildSignoffJob(want as SignoffCheck, { pdk: t.pdk, layout: placed.layout, circuit });
       const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
-      deck = { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) };
+      decks.push({ check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map((f) => `${f.rule}: ${f.message}. ${f.fix}`) });
     }
+    const deck = decks.length === 1 ? decks[0] : undefined;
     const hp = placed.layout.harness!;
     // What the shuttle's own precheck would reject, said now rather than at export.
     const shuttle = harnessSubmissionProblems(placed.layout, t.pdk).map((p) => p.message);
-    return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, shuttlePrecheck: shuttle.length ? { pass: false, problems: shuttle } : { pass: true }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
+    return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, shuttlePrecheck: shuttle.length ? { pass: false, problems: shuttle } : { pass: true }, ...(deck ? { deck } : decks.length ? { decks } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
   }),
 ];

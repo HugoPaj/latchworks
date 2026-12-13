@@ -6,7 +6,7 @@
 
 import { chipCircuit } from "./chip-parts.ts";
 import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
-import { harnessCircuit } from "./harness.ts";
+import { harnessCircuit, harnessCore } from "./harness.ts";
 import { chipCore, padNetlistFiles, padRingCircuit } from "./pad-ring.ts";
 import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices } from "./signoff-job.ts";
 import { runTapeoutPrecheck, shuttleOffered, SHUTTLE_TEMPLATES, type PrecheckOptions, type PrecheckResult, type ShuttleTemplate } from "./digital-flow.ts";
@@ -273,9 +273,11 @@ export interface TapeoutManifest {
   format: "latchworks.tapeout/1";
   project: string;
   cell: string;
-  shuttle: { id: string; name: string; dieWidth: number; dieHeight: number; url: string };
+  /** The slot: the shuttle's, or the user area of the shuttle harness the core is placed in (`harness`, its label). */
+  shuttle: { id: string; name: string; dieWidth: number; dieHeight: number; url: string; harness?: string };
   pdk: { id: string; version: string; name: string; node: string };
   timestamp: string;
+  /** The layout's area, or with `shuttle.harness` the core's, and its share of the slot. */
   dieArea: { width: number; height: number; areaUm2: number; utilization: number };
   libertySource?: "spice" | "analytical";
   precheck: { pass: boolean; summary: string; items: { id: string; label: string; status: string; detail: string }[] };
@@ -398,8 +400,8 @@ function markdownReport(c: DocContext): string {
   L.push(`| | |`, `|---|---|`);
   L.push(`| Project | ${m.project} |`);
   if (c.input.author) L.push(`| Author | ${c.input.author} |`);
-  L.push(`| Cell | ${m.cell} |`, `| PDK | ${m.pdk.name} (${m.pdk.id} ${m.pdk.version}, ${m.pdk.node}) |`, `| Shuttle | ${m.shuttle.name} (${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm) |`);
-  L.push(`| Die area | ${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot) |`);
+  L.push(`| Cell | ${m.cell} |`, `| PDK | ${m.pdk.name} (${m.pdk.id} ${m.pdk.version}, ${m.pdk.node}) |`, `| Shuttle | ${m.shuttle.name}${m.shuttle.harness ? `, ${m.shuttle.harness}` : ""} (${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm) |`);
+  L.push(`| ${m.shuttle.harness ? "Core area" : "Die area"} | ${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot) |`);
   if (m.libertySource) L.push(`| Liberty timing | ${m.libertySource === "analytical" ? "analytical (not SPICE-characterized)" : "spice (SPICE-characterized)"} |`);
   L.push(`| Generated | ${m.timestamp} |`, `| Precheck | ${c.precheck.pass ? "PASS" : "FAIL"}: ${c.precheck.summary} |`, "");
   if (c.input.description) L.push(c.input.description, "");
@@ -464,8 +466,8 @@ ${c.input.description ? `<p>${esc(c.input.description)}</p>` : ""}
 ${c.input.author ? `<dt>Author</dt><dd>${esc(c.input.author)}</dd>` : ""}
 <dt>Cell</dt><dd>${esc(m.cell)}</dd>
 <dt>PDK</dt><dd>${esc(`${m.pdk.name} (${m.pdk.id} ${m.pdk.version}, ${m.pdk.node})`)}</dd>
-<dt>Shuttle</dt><dd>${esc(`${m.shuttle.name}, slot ${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm`)}</dd>
-<dt>Die area</dt><dd>${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot)</dd>
+<dt>Shuttle</dt><dd>${esc(`${m.shuttle.name}${m.shuttle.harness ? `, ${m.shuttle.harness}` : ""}, slot ${m.shuttle.dieWidth} × ${m.shuttle.dieHeight} µm`)}</dd>
+<dt>${m.shuttle.harness ? "Core area" : "Die area"}</dt><dd>${m.dieArea.width.toFixed(2)} × ${m.dieArea.height.toFixed(2)} µm = ${m.dieArea.areaUm2.toFixed(1)} µm² (${(100 * m.dieArea.utilization).toFixed(2)} % of the slot)</dd>
 ${m.libertySource ? `<dt>Liberty timing</dt><dd>${m.libertySource === "analytical" ? "Analytical estimate (not SPICE-characterized)" : "SPICE-characterized"}</dd>` : ""}
 <dt>Generated</dt><dd>${esc(m.timestamp)}</dd>
 </dl>
@@ -594,15 +596,18 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   for (const [p, c] of Object.entries(input.extraFiles ?? {})) put(p, "extra", c);
 
   const ts = input.timestamp instanceof Date ? input.timestamp.toISOString() : input.timestamp ?? new Date().toISOString();
-  const w = (layout.bbox.x2 - layout.bbox.x1) / 1000, h = (layout.bbox.y2 - layout.bbox.y1) / 1000;
+  // A core in a harness for this shuttle: the slot is the harness's area, and the utilisation the core's share of it.
+  const inSlot = frame && frame.shuttles.includes(template.id) ? frame : undefined;
+  const used = inSlot ? harnessCore(layout) : layout;
+  const slot = inSlot ? { w: (inSlot.die[2] - inSlot.die[0]) / 1000, h: (inSlot.die[3] - inSlot.die[1]) / 1000 } : { w: template.dieWidth, h: template.dieHeight };
   const manifestBase: Omit<TapeoutManifest, "files"> = {
     format: "latchworks.tapeout/1",
     project: input.project ?? layout.name,
     cell: layout.name,
-    shuttle: { id: template.id, name: template.name, dieWidth: template.dieWidth, dieHeight: template.dieHeight, url: template.url },
+    shuttle: { id: template.id, name: template.name, dieWidth: slot.w, dieHeight: slot.h, url: template.url, ...(inSlot ? { harness: inSlot.label } : {}) },
     pdk: { id: pdk.id, version: pdk.version, name: pdk.manifest.name, node: pdk.manifest.node },
     timestamp: ts,
-    dieArea: { width: w, height: h, areaUm2: layoutArea(layout), utilization: layoutArea(layout) / (template.dieWidth * template.dieHeight) },
+    dieArea: { width: (used.bbox.x2 - used.bbox.x1) / 1000, height: (used.bbox.y2 - used.bbox.y1) / 1000, areaUm2: layoutArea(used), utilization: layoutArea(used) / (slot.w * slot.h) },
     ...(libertySource ? { libertySource } : {}),
     precheck: { pass: precheck.pass, summary: precheck.summary, items: precheck.items.map((i) => ({ id: i.id, label: i.label, status: i.status, detail: i.detail })) },
   };

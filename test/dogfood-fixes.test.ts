@@ -270,7 +270,7 @@ test("a matched group whose widths per finger differ is told to make them equal,
 test("a core pin the harness cannot reach: the fix names pinEdges", () => {
   // The message is built from the net and the side.
   const src = readFileSync(new URL("../core/harness.ts", import.meta.url), "utf8");
-  assert.match(src, /pinEdges \{"\$\{net\}": "\$\{side\}"\} in generate_and_verify_layout/);
+  assert.match(src, /pinEdges \{"\$\{net\}": "\$\{[^}]+\}"\} in generate_and_verify_layout/);
 });
 
 test("layers are named the way the package names them too", () => {

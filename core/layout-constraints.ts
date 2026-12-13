@@ -256,6 +256,9 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
               })()
             : ` ${ds[0].id} and ${odd.id} have different widths per finger (${fmtNum(wf(ds[0]))} and ${fmtNum(wf(odd))} µm): set W / nf equal (put a ratio in the finger count), then regenerate.`
         : "";
+      // The generator's own note on this group (why it drew the devices one by one): regenerating gives the same.
+      const noted = (layout.notes ?? []).find((n) => n.startsWith(`${c.id}: `) && !n.includes("not a transistor"));
+      const genFix = noted ? `The generator could not draw ${c.id} as one modgen: ${noted.slice(c.id.length + 2).replace(/\s*Its devices are drawn one by one\.$/, "")}` : "";
       const cents = c.devices.map((id) => deviceCentroid(layout, id)!);
       const tol = Math.max(2 * lam, 4 * grid);
       if (c.pattern !== "interdigitated") {
@@ -277,7 +280,7 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
             oddApart = true;
           }
         }
-        if (worst > tol && !oddApart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices' centroids are up to ${fmtUm(worst)} apart; a common centroid needs them on one point.`, fix: sizeFix ? sizeFix.trim() : `Regenerate with the group's pattern (${PATTERN_LABEL[c.pattern]}), or give the devices even finger or unit counts.`, devices: c.devices });
+        if (worst > tol && !oddApart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices' centroids are up to ${fmtUm(worst)} apart; a common centroid needs them on one point.`, fix: sizeFix ? sizeFix.trim() : genFix || `Regenerate with the group's pattern (${PATTERN_LABEL[c.pattern]}), or give the devices even finger or unit counts.`, devices: c.devices });
         if (c.pattern === "common-centroid-2d") {
           const rows = new Set(c.devices.flatMap((id) => coreShapes(layout, id).map((s) => Math.round((s.y1 + s.y2) / 2))));
           if (rows.size < 2) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: the group is laid out in one row; a 2D common centroid uses two.`, fix: sizeFix ? sizeFix.trim() : "Regenerate the layout so the modgen is drawn in two rows.", devices: c.devices });
@@ -285,11 +288,11 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
       } else {
         const spans = c.devices.map((id) => bboxOf(coreShapes(layout, id).length ? coreShapes(layout, id) : [dev(id)!.bbox]));
         const apart = spans.some((a, i) => spans.some((b, j) => i < j && (a.x2 <= b.x1 || b.x2 <= a.x1)));
-        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : ds.every((d) => (d.kind === "nmos" || d.kind === "pmos") && d.fingers < 2) ? "One finger each cannot interleave, and these are too narrow to split: give each device two or more fingers (nf), or use the 1D common-centroid pattern." : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
+        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : genFix ? genFix : ds.every((d) => (d.kind === "nmos" || d.kind === "pmos") && d.fingers < 2) ? "One finger each cannot interleave, and these are too narrow to split: give each device two or more fingers (nf), or use the 1D common-centroid pattern." : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
       }
       const span = bboxOf(c.devices.map((id) => dev(id)!.bbox));
       const near = { x1: span.x1 - 20 * lam, y1: span.y1 - 20 * lam, x2: span.x2 + 20 * lam, y2: span.y2 + 20 * lam };
-      if (c.dummies && c.devices.some((id) => !dev(id)!.dummies) && !layout.shapes.some((s) => s.role === "dummy" && overlaps(s, near))) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: dummies are asked for but not drawn.`, fix: "Regenerate the layout.", devices: c.devices });
+      if (c.dummies && c.devices.some((id) => !dev(id)!.dummies) && !layout.shapes.some((s) => s.role === "dummy" && overlaps(s, near))) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: dummies are asked for but not drawn.`, fix: genFix || "Regenerate the layout.", devices: c.devices });
       if (c.guardRing && c.devices.some((id) => dev(id)!.kind === "nmos" || dev(id)!.kind === "pmos") && c.devices.some((id) => !dev(id)!.guardRing)) out.push({ constraint: c.id, severity: "warning", message: `${c.id}: a guard ring is asked for but not drawn.`, fix: "Regenerate the layout.", devices: c.devices });
     } else if (c.kind === "symmetry") {
       const ids = [...c.pairs.flat(), ...(c.selfSymmetric ?? [])];

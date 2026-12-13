@@ -214,6 +214,9 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   if (core.chip) throw new Error(`${core.name} is a chip with a pad ring. Remove its pad ring first (the shuttle provides the pads), then place the core in the harness.`);
   if (core.harness) throw new Error(`${core.name} is already placed in a harness. Take the core out first, then place it again.`);
   const rules = deriveRules(pdk);
+  // A core composed in rows of blocks (maxWidth, blockRows, a macro): its pins are on its N and S edges only.
+  const onNs = (q: LayoutPin) => q.y1 <= core.bbox.y1 + 2 * rules.lambda || q.y2 >= core.bbox.y2 - 2 * rules.lambda;
+  const blockCore = (core.refs?.length ?? 0) > 0 && !core.devices.length && core.pins.length > 0 && core.pins.every(onNs);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
   const snap = (v: number) => Math.round(v / grid) * grid;
   const die = boxOf(h.die);
@@ -333,8 +336,8 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     const side = sides.find((s) => s !== opposite[k.side]);
     if (!side) {
       throw new Error(sides.length
-        ? `${k.what} is on the ${PAD_SIDE_NAMES[k.side]} edge, and the core's ${net} pin can only be reached from the ${PAD_SIDE_NAMES[sides[0]]} side. Wire ${net} to a pin on another edge, or ${pinEdgeFix(net, k.side)}, then place it again.`
-        : `The core's ${net} pin cannot be reached from outside the core: every straight way out on its ${layerLabel(k.core.layer, pdk)} crosses other nets. Move the pin to the core's edge: ${pinEdgeFix(net, k.side)}, then place it again.`);
+        ? `${k.what} is on the ${PAD_SIDE_NAMES[k.side]} edge, and the core's ${net} pin can only be reached from the ${PAD_SIDE_NAMES[sides[0]]} side. Wire ${net} to a pin on another edge, or ${pinEdgeFix(net, k.side, blockCore)}, then place it again.`
+        : `The core's ${net} pin cannot be reached from outside the core: every straight way out on its ${layerLabel(k.core.layer, pdk)} crosses other nets. Move the pin to the core's edge: ${pinEdgeFix(net, k.side, blockCore)}, then place it again.`);
     }
     k.band = side;
   }
@@ -365,7 +368,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
       const cps = core.pins.filter((q) => q.net === net);
       const cp = cps.find((q) => (approaches.get(net) ?? []).length) ?? cps[0];
       const band = (approaches.get(net) ?? [])[0];
-      if (!band) throw new Error(`The core's ${net} pin cannot be reached from outside the core to join the ${name} stripe: every straight way out crosses other nets. Move the pin to the core's edge (${pinEdgeFix(net, "N")}), then place it again.`);
+      if (!band) throw new Error(`The core's ${net} pin cannot be reached from outside the core to join the ${name} stripe: every straight way out crosses other nets. Move the pin to the core's edge (${pinEdgeFix(net, "N", blockCore)}), then place it again.`);
       const side: PadSide = band === "N" ? "N" : "S";
       const x1 = xs[i], x2 = x1 + st.width;
       const foot = side === "S" ? { x1, x2, y1: die.y1, y2: die.y1 + 1 } : { x1, x2, y1: die.y2 - 1, y2: die.y2 };
@@ -497,9 +500,18 @@ export function harnessCore(layout: LayoutCell): LayoutCell {
   return def;
 }
 
-/** How to bring a core pin to an edge: the generator's pin edges, named for each way in. */
-function pinEdgeFix(net: string, side: string): string {
-  return `regenerate the core with ${net} on its ${side} edge (pinEdges {"${net}": "${side}"} in generate_and_verify_layout)`;
+/**
+ * How to bring a core pin out toward a frame pin on `side`. The generator draws a core of devices'
+ * pins on the W, E and (in one row) N edges, never on S, so an S frame pin is reached from W or E;
+ * a core composed in rows of blocks has its pins on the N and S edges only, so a W or E frame pin
+ * is reached from whichever of those the router finds a way from.
+ */
+function pinEdgeFix(net: string, side: string, blocks: boolean): string {
+  const ask = (edge: string, note = "") => `regenerate the core with ${net} on its ${edge} edge (pinEdges {"${net}": "${edge.split(" ")[0]}"} in generate_and_verify_layout${note})`;
+  if (blocks) return side === "N" || side === "S" ? ask(side) : ask("S or N", "; a core composed in rows of blocks has pins on those edges only");
+  if (side === "W" || side === "E") return ask(side);
+  if (side === "N") return ask("N", "; in the two-row floorplan use W or E");
+  return ask("W or E", "; the generator draws no pin on the S edge");
 }
 
 /**

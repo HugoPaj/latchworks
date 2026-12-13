@@ -71,7 +71,7 @@ import type { MacroFiles, MacroManifest } from "../core/digital-macro.ts";
 import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, type Issue } from "../core/model/checks.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
 import { blockViewRows, configuredForRun, isEmptyViewConfig } from "../core/model/view-config.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
@@ -449,9 +449,15 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   const pdk = env.pdk as LoadedPdk;
   const circuit = toCircuit(cell, env).circuit;
   const saved = cell.layout && !cell.layout.chip ? cell.layout : undefined;
-  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk });
+  // A cell with no layout of its own (a testbench around a block) is generated with each block's
+  // saved layout in place, so the run sees the layout that block is signed off with.
+  // (A block placed in a shuttle harness is its core.)
+  const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && !c.layout.chip && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
+  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk }, blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), c.layout!.harness ? harnessCore(c.layout!) : c.layout!])) } : {});
   const from: PostLayout["summary"]["layout"] = saved ? (saved.harness ? "harness core" : "saved") : "generated";
-  const where = from === "generated" ? "a generated layout (the cell has none saved)" : from === "saved" ? "the saved layout" : "the core of the saved layout (in its harness)";
+  // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
+  const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
+  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}` : from === "saved" ? "the saved layout" : "the core of the saved layout (in its harness)";
   if (opts.pex === "magic") {
     const job = buildMagicPexJob({ pdk, layout });
     const run = (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) });

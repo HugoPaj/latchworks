@@ -8,6 +8,7 @@ import { optimizeCircuit, worstCaseMetrics, type OptObjective, type OptParam, ty
 import { analyzeDeviceNoise, buildTornadoRows, runSensitivity } from "../core/sensitivity.ts";
 import { enabledAnalyses } from "../core/model/analyses.ts";
 import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
+import { chipScope } from "../core/chip-parts.ts";
 import type { PdkParam } from "../core/pdk.ts";
 import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
@@ -88,13 +89,100 @@ function partOfTarget(project: Project, cell: Cell, targetName: string): { owner
   return { owner, part, key: targetName.slice(dot + 1) };
 }
 
-function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>, params: { name: string; target: string }[]): { cell: Cell; project: Project } {
+/** "M1+M2.w" names one knob that moves M1.w and M2.w together (a matched pair stays matched); "M1.w" names one. */
+export function expandTarget(t: string): string[] {
+  const dot = t.lastIndexOf(".");
+  if (t.startsWith("var:") || dot < 0 || !t.slice(0, dot).includes("+")) return [t];
+  // "XA/M1+M2.w": a name without a block path is in the first one's block.
+  const names = t.slice(0, dot).split("+").map((x) => x.trim());
+  const path = names[0].includes("/") ? names[0].slice(0, names[0].lastIndexOf("/") + 1) : "";
+  return names.map((x) => `${x.includes("/") ? x : path + x}${t.slice(dot)}`);
+}
+
+/**
+ * The knobs a sensitivity run ranks when none are given: every MOS transistor's w and l, and every
+ * resistor and capacitor on the chip (a package resistor's l, a package capacitor's w, an ideal
+ * one's value). Other devices (bipolars, diodes, varactors) are left to `params`.
+ * Two transistors of one device and size on the same gate or source net are one knob ("M1+M2.w"),
+ * so a differential pair or a mirror half stays matched; a package passive pair likewise. Matched
+ * pairs come first, then the passives, then the other transistors; `left` lists what did not fit.
+ */
+export function defaultSensitivityTargets(cell: Cell, env: Env, max = 24): { targets: string[]; left: string[] } {
+  const circuit = toCircuit(cell, env).circuit;
+  const chipIds = new Set(chipScope(circuit).chip.map((p) => p.id));
+  const kindOf = (device: string) => env.pdk.devices.find((d) => d.id === device || d.kind === device)?.kind ?? (device === "nmos" || device === "pmos" ? device : "");
+  type Dev = { id: string; kind: string; key: string; conn: Record<string, string> };
+  const devs: Dev[] = [];
+  const passives: string[] = [];
+  // Targets name schematic parts: an arrayed part's copies (MB_1, MB_0 of MB<1:0>) are its one knob.
+  const partName = (id: string): string | undefined =>
+    cell.parts.find((x) => x.name.toLowerCase() === id.toLowerCase())?.name ??
+    cell.parts.find((x) => /<\d+:\d+>$/.test(x.name) && id.toLowerCase().startsWith(`${x.name.replace(/<[^<]*$/, "")}_`.toLowerCase()))?.name;
+  const seen = new Set<string>();
+  for (const inst of circuit.instances) {
+    const name = partName(inst.id);
+    if (!name || seen.has(name)) continue;
+    if ("device" in inst) {
+      seen.add(name);
+      const kind = kindOf(inst.device);
+      const params = Object.entries(inst.params ?? {}).sort(([a], [b]) => a.localeCompare(b));
+      devs.push({ id: name, kind, key: `${inst.device}|${JSON.stringify(params)}`, conn: inst.conn });
+    } else if ("passive" in inst && chipIds.has(inst.id)) {
+      seen.add(name);
+      passives.push(`${name}.value`);
+    }
+  }
+  const rails = new Set([circuit.ground, "0", ...(circuit.globals ?? [])]);
+  const mos = devs.filter((d) => d.kind === "nmos" || d.kind === "pmos");
+  const knobOf = (d: Dev) => (d.kind === "resistor" ? "l" : d.kind === "capacitor" ? "w" : null);
+  const pkg = devs.filter((d) => knobOf(d));
+  // Pairs: exactly two of one size that share a net (a MOS gate or source; a passive's either pin).
+  // A gate or source on a rail is no tie: two sinks of one size on ground are two knobs.
+  const shares = (a: Dev, b: Dev) => (a.kind === "nmos" || a.kind === "pmos" ? (a.conn.g === b.conn.g && !rails.has(a.conn.g)) || (a.conn.s === b.conn.s && !rails.has(a.conn.s)) : Object.values(a.conn).some((n) => Object.values(b.conn).includes(n) && !rails.has(n)));
+  const pairs: [Dev, Dev][] = [];
+  const paired = new Set<string>();
+  for (const group of [mos, pkg]) {
+    const bySize = new Map<string, Dev[]>();
+    for (const d of group) bySize.set(d.key, [...(bySize.get(d.key) ?? []), d]);
+    for (const same of bySize.values()) {
+      for (const a of same) {
+        if (paired.has(a.id)) continue;
+        const partners = same.filter((b) => b !== a && !paired.has(b.id) && shares(a, b));
+        // A device with more than one candidate (three mirror legs of one size) is ranked alone.
+        if (partners.length !== 1 || same.filter((b) => b !== partners[0] && shares(partners[0], b)).length !== 1) continue;
+        pairs.push([a, partners[0]]);
+        paired.add(a.id).add(partners[0].id);
+      }
+    }
+  }
+  const all: string[] = [];
+  for (const [a, b] of pairs.filter(([a]) => mos.includes(a))) all.push(`${a.id}+${b.id}.w`, `${a.id}+${b.id}.l`);
+  for (const [a, b] of pairs.filter(([a]) => !mos.includes(a))) all.push(`${a.id}+${b.id}.${knobOf(a)}`);
+  for (const d of pkg) if (!paired.has(d.id)) all.push(`${d.id}.${knobOf(d)}`);
+  all.push(...passives);
+  for (const d of mos) if (!paired.has(d.id)) all.push(`${d.id}.w`, `${d.id}.l`);
+  return { targets: all.slice(0, max), left: all.slice(max) };
+}
+
+export function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>, params: { name: string; target: string }[]): { cell: Cell; project: Project } {
   let project = env.project.cells.some((c) => c.id === cell.id) ? env.project : { ...env.project, cells: [...env.project.cells, cell] };
   project = { ...project, cells: project.cells.map((c) => (c.id === cell.id ? cell : c)) };
   const root = () => project.cells.find((c) => c.id === cell.id)!;
-  for (const p of params) {
-    const v = values[p.name];
-    if (v === undefined) continue;
+  // A knob over several devices ("M3+M4.w") moves each by the same factor, so a 1:4 mirror stays 1:4.
+  const members = params.flatMap((x) => {
+    const ts = expandTarget(x.target);
+    const base = ts.length > 1 ? currentValue(cell, env, ts[0]) : undefined;
+    return ts.map((target) => {
+      const own = base ? currentValue(cell, env, target) : undefined;
+      // A partner moved by a factor lands on its package's step, as the knob's own value does.
+      const def = base && own ? pdkParamDefOf(cell, env, target) : undefined;
+      return { name: x.name, target, scale: base && own ? own / base : 1, step: def?.step && !def.integer && !def.choices?.length ? def.step : undefined };
+    });
+  });
+  for (const p of members) {
+    const v0 = values[p.name];
+    if (v0 === undefined) continue;
+    const v = p.step && p.scale !== 1 ? Number((Math.round((v0 * p.scale) / p.step) * p.step).toPrecision(12)) : v0 * p.scale;
     const t = p.target;
     const dot = t.indexOf(".");
     if (t.startsWith("var:") || dot < 0) {
@@ -131,7 +219,8 @@ function deviceParamTargets(cell: Cell, env: Env, values: Record<string, number>
 }
 
 /** The package parameter a target sets: a device's own ("M1.w"), or for a variable the one parameter it is written to directly ({w: "win"}). */
-function pdkParamDefOf(cell: Cell, env: Env, targetName: string): PdkParam | undefined {
+function pdkParamDefOf(cell: Cell, env: Env, target: string): PdkParam | undefined {
+  const targetName = expandTarget(target)[0];
   const dot = targetName.indexOf(".");
   if (targetName.startsWith("var:") || dot < 0) {
     const key = targetName.replace(/^var:/, "").toLowerCase();
@@ -144,7 +233,8 @@ function pdkParamDefOf(cell: Cell, env: Env, targetName: string): PdkParam | und
   return found.part.kind === "device" ? env.pdk.devices.find((d) => d.id === (found.part as Extract<Part, { kind: "device" }>).device)?.params[found.key] : undefined;
 }
 
-function currentValue(cell: Cell, env: Env, targetName: string): number | undefined {
+function currentValue(cell: Cell, env: Env, target: string): number | undefined {
+  const targetName = expandTarget(target)[0];
   const dot = targetName.indexOf(".");
   if (targetName.startsWith("var:") || dot < 0) {
     const k = targetName.replace(/^var:/, "");
@@ -314,8 +404,10 @@ export const simTools: ToolDef[] = [
         if (!Object.keys(known).some((k) => k.toLowerCase() === key.toLowerCase())) throw new ToolError(`${target_}: ${cell.name} has no design variable "${key}"${Object.keys(known).length ? ` (it has ${Object.keys(known).join(", ")})` : ""}. Tune a variable it has, or a device parameter as "M1.w".`);
         if (!designVarReferences(cell, t.env, key).length) throw new ToolError(`${target_}: no device, value or setting of ${cell.name} uses the variable "${key}", so tuning it changes nothing. Set a parameter to it first (patch_schematic set_params M1 {w: "${key}"}) or tune the device parameter itself ("M1.w").`);
       } else {
-        const found = partOfTarget(t.project, cell, target_);
-        if (typeof found === "string") throw new ToolError(`${target_}: ${found}`);
+        for (const one of expandTarget(target_)) {
+          const found = partOfTarget(t.project, cell, one);
+          if (typeof found === "string") throw new ToolError(`${target_}: ${found}`);
+        }
       }
       // Sizes land on the package's step (its manufacturing grid), as the layout draws them.
       const def = pdkParamDefOf(cell, t.env, target_);
@@ -367,7 +459,7 @@ export const simTools: ToolDef[] = [
     });
     const fmtPoint = (p: typeof res.best) => ({ values: Object.fromEntries(Object.entries(p.values).map(([k, v]) => [k, sig(v)])), metrics: Object.fromEntries(Object.entries(p.metrics).map(([k, v]) => [k, sig(v)])), feasible: p.feasible, worstMargin: sig(p.worstMargin, 3) });
     // A part inside a block lives in that block's cell: every use of the cell changes with it.
-    const shared = [...new Set(params.filter((p) => p.target.slice(0, p.target.lastIndexOf(".")).includes("/")).map((p) => { const f = partOfTarget(t.project, cell, p.target); return typeof f === "string" ? "" : f.owner.name; }).filter(Boolean))];
+    const shared = [...new Set(params.flatMap((p) => expandTarget(p.target)).filter((x) => x.slice(0, x.lastIndexOf(".")).includes("/")).map((x) => { const f = partOfTarget(t.project, cell, x); return typeof f === "string" ? "" : f.owner.name; }).filter(Boolean))];
     const notes = shared.map((n) => `Tuned inside cell ${n}: every use of ${n} changes with it.`);
     return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners, ...(atBound.length ? { atBound } : {}), ...(notes.length ? { notes } : {}) } };
   }),
@@ -378,14 +470,17 @@ export const simTools: ToolDef[] = [
     const ms = cell.specs?.measurements ?? [];
     if ((a.sensitivity ?? ms.length > 0) && ms.length) {
       let list: { target: string; deltaPct?: number }[] = ((a.params ?? []) as unknown[]).map((p) => (typeof p === "string" ? { target: p } : { target: String((p as Record<string, unknown>).target), ...((p as Record<string, unknown>).deltaPct !== undefined ? { deltaPct: num((p as Record<string, unknown>).deltaPct, "deltaPct") } : {}) }));
-      if (!list.length) list = cell.parts.filter((p) => p.kind === "device" && ["nmos", "pmos"].includes(t.pdk.devices.find((d) => d.id === p.device)?.kind ?? "")).slice(0, 4).flatMap((p) => [{ target: `${p.name}.w` }, { target: `${p.name}.l` }]);
+      let notRanked: string[] = [];
+      if (!list.length) {
+        const auto = defaultSensitivityTargets(cell, t.env);
+        list = auto.targets.map((target) => ({ target }));
+        notRanked = auto.left;
+      }
       const sp = list.map((p) => {
         const nominal = currentValue(cell, t.env, p.target);
         if (nominal === undefined) throw new ToolError(`Cannot read the current value of ${p.target}.`);
         // Stay inside the PDK's limits (a -5 % step below the minimum length would not simulate).
-        const dot = p.target.indexOf(".");
-        const part = dot > 0 ? cell.parts.find((x) => x.name.toLowerCase() === p.target.slice(0, dot).toLowerCase()) : undefined;
-        const def = part?.kind === "device" ? t.pdk.devices.find((d) => d.id === part.device)?.params[p.target.slice(dot + 1)] : undefined;
+        const def = pdkParamDefOf(cell, t.env, p.target);
         return { name: p.target, nominal, ...(p.deltaPct !== undefined ? { deltaPct: p.deltaPct } : {}), ...(def?.min !== undefined ? { min: def.min } : {}), ...(def?.max !== undefined ? { max: def.max } : {}) };
       });
       const mapping = sp.map((p) => ({ name: p.name, target: p.name }));
@@ -404,6 +499,7 @@ export const simTools: ToolDef[] = [
       );
       out.sensitivity = {
         evaluations: r.evaluations,
+        ...(notRanked.length ? { notRanked, note: `${notRanked.length} more knobs were not ranked: pass params (such as ${notRanked.slice(0, 2).join(", ")}) to rank them.` } : {}),
         nominal: Object.fromEntries(Object.entries(r.nominal).map(([k, v]) => [k, sig(v)])),
         tornado: Object.fromEntries(
           r.metrics.map((m) => [

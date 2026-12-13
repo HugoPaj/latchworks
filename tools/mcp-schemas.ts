@@ -238,13 +238,13 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
                 {
                   value: S.str("Passive or source value."),
                   dc: S.num("DC value."),
-                  ac: S.num("AC magnitude."),
+                  ac: S.num("AC magnitude (or {mag, phase})."),
                   dir: S.str("Pin direction.", { enum: ["in", "out", "inout", "power", "ground"] }),
                   cell: S.str("Block child cell name."),
                   view: S.str("Block: the child's view to netlist (a view id, or schematic)."),
                 },
                 [],
-                "Properties for add_part: the ones listed and the part kind's own fields (port portNum, z0, powerDbm, freq; sources pulse, sine, pwl, wave; sparam touchstone; mutual l1, l2, k; opamp gain, gbw; switch ron, roff, vt, vh; bsource expr; ...).",
+                "Properties for add_part: the ones listed and the part kind's own fields (port portNum, z0, powerDbm, freq; sources ac (magnitude, or {mag, phase}), pulse {v1, v2, delay|td, rise|tr, fall|tf, width|pw, period|per}, sine, pwl, wave; sparam touchstone; mutual l1, l2, k; opamp gain, gbw; switch ron, roff, vt, vh; bsource expr; ...).",
                 { additionalProperties: true },
               ),
               connections: S.map("string", "Pin-to-net map, e.g. {d:'out',g:'in',s:'0',b:'0'}."),
@@ -414,11 +414,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   analyze_sensitivity_and_noise: {
     title: "Sensitivity & noise",
-    description: "Tornado sensitivity of spec metrics to device parameters / variables (±deltaPct central differences with live simulation; default: W and L of every MOSFET, at most 8) and/or a per-device noise breakdown (noise:{output, input, band:[f1,f2]}) from ngspice's own per-generator noise, with shares summing to 100 %.",
+    description: "Tornado sensitivity of spec metrics to device parameters / variables (±deltaPct central differences with live simulation; default: W and L of every MOS transistor and the chip's resistors and capacitors, at most 24, a matched pair moved as one knob such as M1+M2.w; notRanked lists the rest) and/or a per-device noise breakdown (noise:{output, input, band:[f1,f2]}) from ngspice's own per-generator noise, with shares summing to 100 %.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
-      params: S.arr(S.str("Target such as M1.w, RL.value, V1.dc or var:ib."), "Targets such as M1.w, RL.value, var:ib."),
+      params: S.arr(S.str("Target such as M1.w, M1+M2.w (both together), RL.value, V1.dc or var:ib."), "Targets such as M1.w, M1+M2.w, RL.value, var:ib."),
       metrics: S.arr(S.str("Spec name."), "Spec names to rank (default: all specs)."),
       deltaPct: S.num("Perturbation in % (default 5)."),
       sensitivity: S.bool("Run the sensitivity sweep (default true when the cell has specs)."),
@@ -645,7 +645,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         harness: S.str("Harness id (op=plan lists them; default: the package's first)."),
         pins: S.map("string", "Harness pin -> core net to wire to it (default: the suggested wiring)."),
         power: S.map("string", "Harness supply or ground name -> the core net brought out under it (default: the suggested one)."),
-        check: S.str("Also run this foundry sign-off deck on the result (drc-klayout, drc-magic, lvs-klayout, ...)."),
+        check: S.str("Also run this foundry sign-off deck on the result (drc-klayout, drc-magic, lvs-klayout, ...); several separated by commas."),
         save: S.bool("Store the result (or, for op=remove, the core) as the cell's layout in the project."),
       },
       ["op"],
@@ -897,6 +897,34 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
     } else if (typeof schema.additionalProperties === "object") out.push(...unknownArgKeys(schema.additionalProperties as Record<string, unknown>, v, at));
   }
   return out;
+}
+
+/**
+ * Arguments given as a list where the schema takes one value, which the tool would otherwise drop
+ * without a word, each with where it is: "check = a list (give one string)". Numbers, text and
+ * booleans pass for each other (a tool reads "20n" as a number), and an object where one value is
+ * asked for is the tool's to read (`ac: {mag, phase}`, `dc: {supply}`, `op: {on: false}`).
+ */
+export function badShapeArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
+  if (!schema || value === null || value === undefined) return [];
+  const type = schema.type;
+  const at = path || "value";
+  if (type === "string" || type === "number" || type === "integer" || type === "boolean") {
+    return Array.isArray(value) ? [`${at} = a list (give one ${type === "integer" ? "number" : type})`] : [];
+  }
+  // A list or object where the schema has the other (a point as [x, y]) is left to the tool, which reads both.
+  if (type === "array") {
+    if (!Array.isArray(value)) return [];
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.flatMap((v, i) => badShapeArgs(items, v, `${path}[${i}]`)) : [];
+  }
+  if (type === "object") {
+    if (typeof value !== "object" || Array.isArray(value)) return [];
+    const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const extra = typeof schema.additionalProperties === "object" ? (schema.additionalProperties as Record<string, unknown>) : undefined;
+    return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => badShapeArgs(props[k] ?? extra, v, path ? `${path}.${k}` : k));
+  }
+  return [];
 }
 
 /**

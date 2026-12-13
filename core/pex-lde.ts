@@ -229,7 +229,15 @@ function deviceLde(d: ExtractedDevice, active: Box[], polys: (Box & { id: string
   const shape = (g: Finger[]) => g.map((f) => `${lo(f.g) - f.od[0]}:${f.od[1] - hi(f.g)}`).join("|");
   const alike = groups.length > 1 && groups.every((g) => shape(g) === shape(groups[0]));
   const gaps: number[] = [];
-  for (let i = 1; i < fs.length; i++) if (fs[i].od[0] === fs[i - 1].od[0]) gaps.push(um(lo(fs[i].g) - hi(fs[i - 1].g)));
+  // Between neighbours on one diffusion: fingers in another row (a 2D modgen's) stand across, not beside.
+  const across = (b: Box) => (vertical ? [b.y1, b.y2] : [b.x1, b.x2]) as [number, number];
+  for (const g of groups) {
+    for (let i = 1; i < g.length; i++) {
+      const prev = g.slice(0, i).filter((f) => overlapLen(...across(f.g), ...across(g[i].g)) > 0).pop();
+      const gap = prev ? lo(g[i].g) - hi(prev.g) : -1;
+      if (gap > 0) gaps.push(um(gap));
+    }
+  }
   const sd = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0;
   const eff = (xs: number[]) => 1 / (xs.reduce((a, x) => a + 1 / (x + 0.5 * L), 0) / xs.length) - 0.5 * L;
   const saEff = eff(sas), sbEff = eff(sbs);

@@ -106,7 +106,7 @@ function deviceDigest(part: Part, conn: Connectivity, env: Env): DigestDevice {
     const lv = (v: Volt) => (typeof v === "number" ? engNum(v, u) : `supply(${v.supply})`);
     const w = part.wave;
     out.value = !w ? "" : w.type === "dc" ? `dc ${part.dcExpr?.trim() ? `${part.dcExpr.trim()} (${lv(w.v)})` : lv(w.v)}` : w.type === "pulse" ? `pulse ${lv(w.v1)}→${lv(w.v2)} per ${engNum(w.period, "s")}` : w.type === "sine" ? `sine ${engNum(w.amplitude, u)} @ ${engNum(w.freq, "Hz")}` : `pwl ${w.points.length} pts`;
-    if (part.ac) out.value += ` ac ${part.ac.mag}`;
+    if (part.ac) out.value += ` ac ${part.ac.mag}${part.ac.phase ? ` ∠${part.ac.phase}°` : ""}`;
   } else if (part.kind === "block") {
     out.device = env.project.cells.find((c) => c.id === part.cell)?.name;
     if (part.blockParams) out.params = { ...part.blockParams };

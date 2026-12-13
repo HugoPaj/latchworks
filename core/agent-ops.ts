@@ -492,6 +492,27 @@ function dcExpression(v: unknown, pdk: Pdk): string | null {
   return t;
 }
 
+/** A waveform's fields under Latchworks' names or SPICE's ("td", "pw", "per"); any other key is refused, naming the ones taken. */
+const WAVE_FIELDS: Record<"pulse" | "sine", Record<string, string>> = {
+  pulse: { v1: "v1", v2: "v2", delay: "delay", td: "delay", rise: "rise", tr: "rise", fall: "fall", tf: "fall", width: "width", pw: "width", period: "period", per: "period" },
+  sine: { offset: "offset", vo: "offset", amplitude: "amplitude", va: "amplitude", vamp: "amplitude", freq: "freq", fr: "freq", delay: "delay", td: "delay", damping: "damping", theta: "damping", phase: "phase", phi: "phase" },
+};
+
+function waveFields(kind: "pulse" | "sine", raw: Record<string, unknown>): Record<string, unknown> {
+  const names = WAVE_FIELDS[kind];
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const to = names[k.toLowerCase()];
+    if (!to) {
+      const own = [...new Set(Object.values(names))];
+      throw new Error(`${kind} has no field "${k}": give ${own.join(", ")} (or SPICE's ${Object.keys(names).filter((n) => !own.includes(n)).join(", ")}).`);
+    }
+    if (to in out) throw new Error(`${kind} gives ${to} twice ("${k}" and another name for it): give it once.`);
+    out[to] = v;
+  }
+  return out;
+}
+
 /** Source stimulus fields (dc / ac / pulse / sine / pwl / wave) as Part fields. */
 function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Partial<Part> {
   const out: Partial<Part> = {};
@@ -508,7 +529,7 @@ function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Pa
     } else out.wave = { type: "dc", v: voltOf(props.dc, pdk) };
   }
   if (props.pulse && typeof props.pulse === "object") {
-    const p = props.pulse as Record<string, unknown>;
+    const p = waveFields("pulse", props.pulse as Record<string, unknown>);
     const was = prev?.wave?.type === "pulse" ? prev.wave : undefined;
     const period = num(p.period, was?.period ?? 10e-9);
     out.wave = {
@@ -523,7 +544,7 @@ function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Pa
     };
   }
   if (props.sine && typeof props.sine === "object") {
-    const s = props.sine as Record<string, unknown>;
+    const s = waveFields("sine", props.sine as Record<string, unknown>);
     out.wave = { type: "sine", offset: s.offset !== undefined ? voltOf(s.offset, pdk) : 0, amplitude: num(s.amplitude, 0.1), freq: num(s.freq, 1e6), delay: num(s.delay, 0), damping: num(s.damping, 0), phase: num(s.phase, 0) };
   }
   if (Array.isArray(props.pwl)) out.wave = { type: "pwl", points: (props.pwl as unknown[]).map((pt) => (Array.isArray(pt) ? [num(pt[0], 0), num(pt[1], 0)] : [0, 0])) as [number, number][] };
@@ -1457,6 +1478,7 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
   if (fresh.length && !allowErrors && atomic) {
     return rollback([`The patch adds ${fresh.length} design-check error${fresh.length === 1 ? "" : "s"}: ${fresh.map((i) => i.title).join("; ")}. Nothing was changed (pass allowErrors to keep it).`], before, newIssues);
   }
+  d.warnings.push(...orphanedSpecNets(cell, next, env, envNext));
   // Ids of parts that beautify kept (it never changes part ids).
   return {
     ok: errors.length === 0,
@@ -1471,6 +1493,35 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
     ...(d.createdCells.length ? { createdCells: d.createdCells } : {}),
     ...(d.sized.length ? { sized: d.sized } : {}),
   };
+}
+
+/** Nets a spec reads: "cm", "v(cm)", or each v(…) of an expression ("=v(outp)-v(outn)"). */
+function specNets(signal: string | undefined): string[] {
+  if (!signal) return [];
+  const t = signal.trim();
+  if (t.startsWith("=")) return [...t.matchAll(/\bv\(\s*([^),\s]+)\s*(?:,\s*([^)\s]+)\s*)?\)/gi)].flatMap((m) => [m[1], m[2]]).filter((n): n is string => !!n);
+  const m = /^v\(\s*([^)\s]+)\s*\)$/i.exec(t);
+  return [m ? m[1] : t];
+}
+
+/** A warning per spec that measures a net the patch took away, so the spec is not left reading nothing. */
+function orphanedSpecNets(before: Cell, after: Cell, envBefore: Env, envAfter: Env): string[] {
+  const specs = after.specs?.measurements ?? [];
+  if (!specs.length) return [];
+  let was: Set<string>;
+  let now: Set<string>;
+  try {
+    was = new Set(connectivity(before, envBefore).nets.map((n) => n.name.toLowerCase()));
+    now = new Set(connectivity(after, envAfter).nets.map((n) => n.name.toLowerCase()));
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const m of specs) {
+    const gone = [...new Set([m.signal, m.reference].flatMap(specNets).map((n) => n.toLowerCase()))].filter((n) => was.has(n) && !now.has(n));
+    if (gone.length) out.push(`Spec ${m.name} measures ${gone.map((n) => `net ${n}`).join(" and ")}, which this patch removed: point it at another net with set_specs, or remove the spec.`);
+  }
+  return out;
 }
 
 /**
