@@ -21,7 +21,8 @@ import { buildTapeoutBundle, padRingChipSpice } from "../core/tapeout.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
+import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
+import { patchSchematic } from "../core/agent-ops.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
@@ -582,6 +583,22 @@ test("cli padring: plans, checks and saves the chip, export uses it, --remove pu
 
 
 // ---------- sign-off LVS with the ring cells as closed boxes ----------
+
+test("a chip's core is what the extracted view and the run after layout take: the pads and the seal ring are not the cell's circuit", () => {
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] };
+  const chip = generatePadRing(core, ihp, { pads: capturedPlan }).layout;
+  const cell = { ...inverterCell(ihp), layout: chip };
+  project.cells.push(cell);
+  const env = { pdk: ihp, project };
+  const post = postLayout(cell, env);
+  assert.equal(post.summary.layout, "pad ring core");
+  assert.match(post.summary.text, /the core of the saved layout \(inside its pad ring\)/);
+  assert.deepEqual(post.layout, removePadRing(chip));
+  const r = patchSchematic(cell, [{ op: "set_view", kind: "extracted" }], env);
+  assert.ok(r.ok, r.errors.join("\n"));
+  assert.deepEqual(r.warnings.filter((w) => /LVS/.test(w)), []);
+  assert.match(r.cell.views!.find((v) => v.id === "extracted")!.code, /^\* LVS clean/m);
+});
 
 const signoffFixture = (name: string) => readFileSync(new URL(`./fixtures/signoff/${name}`, import.meta.url), "utf8");
 const ranWith = (job: SignoffJob, outputs: Record<string, string>): SignoffRun => ({ steps: job.steps.map((s) => ({ tool: s.tool, code: 0, stdout: "", stderr: "" })), outputs });

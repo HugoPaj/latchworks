@@ -378,6 +378,28 @@ test("selectRowPinPatterns reports the clashing pair with what to do when every 
   if (!missing.ok) assert.match(missing.conflict.fix, /Replace u9 with a qualified cell/);
 });
 
+test("selectRowPinPatterns keeps landings clear of the row's fixed shapes (a strap's via stack): another pattern, else the cell to move", () => {
+  const rules = deriveRules(loadPdk("sky130"));
+  const t = handTable();
+  // A Metal2 pad of the power grid 60 nm right of L's best landing (540..910): too near it, not the other (300..670).
+  const pad = { layer: "MET2" as const, x1: 970, y1: 300, x2: 1500, y2: 700 };
+  const r = selectRowPinPatterns([{ instName: "u1", cell: "L", x: 0, orientation: "N" }], t, rules, [pad]);
+  assert.ok(r.ok);
+  assert.deepEqual(r.choices.map((c) => c.pattern), [1]);
+  // The same pad over every landing of T: the cell itself has to move, and the conflict says so.
+  const all = selectRowPinPatterns([{ instName: "u1", cell: "L", x: 0, orientation: "N" }, { instName: "u2", cell: "T", x: 920, orientation: "N" }], t, rules, [{ ...pad, x1: 1200, x2: 1400 }]);
+  assert.equal(all.ok, false);
+  if (all.ok) return;
+  assert.equal(all.conflict.fixed, true);
+  assert.equal(all.conflict.rightInst, "u2");
+  assert.match(all.conflict.reason, /Every pin-access pattern of u2 \(T, N\) comes too near the power grid: the MET2 landing of pin A closer than \d+ nm/);
+  // A cut of the grid's on the access via layer counts against the landings' cuts, the far one not at all.
+  const cut = selectRowPinPatterns([{ instName: "u1", cell: "L", x: 0, orientation: "N" }], t, rules, [{ layer: "VIA1", x1: 860, y1: 425, x2: 1030, y2: 595 }]);
+  assert.ok(cut.ok);
+  assert.deepEqual(cut.choices.map((c) => c.pattern), [1]);
+  assert.deepEqual(selectRowPinPatterns([{ instName: "u1", cell: "L", x: 0, orientation: "N" }], t, rules, [{ ...pad, x1: 9000, x2: 9500 }]), selectRowPinPatterns([{ instName: "u1", cell: "L", x: 0, orientation: "N" }], t, rules));
+});
+
 test("selectRowPinPatterns on generated tables: abutting inverters and nand gates in every stack", () => {
   for (const key of Object.keys(STACKS) as (keyof typeof STACKS)[]) {
     const { pdk, lib, table } = setup(key);

@@ -23,10 +23,11 @@ import { connectivity, type Net } from "./model/connectivity.ts";
 import { addPart, addWires } from "./model/edit.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "./model/templates.ts";
 import { freeViewId, layoutGeometryHash, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
-import { toCircuit } from "./model/circuit.ts";
+import { layoutCircuit } from "./model/circuit.ts";
 import { extractParasiticSubckt } from "./pex.ts";
 import { runLvs } from "./layout-lvs.ts";
 import { harnessCore } from "./harness.ts";
+import { removePadRing } from "./pad-ring.ts";
 import { parseSpiceSubckts } from "./subckt.ts";
 import { cellPorts, localPins, partBox, partPins, supplyNetName, type Box, type Env } from "./model/symbols.ts";
 import { beautifySchematic } from "./model/xschem.ts";
@@ -752,10 +753,11 @@ function setView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
 function extractView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
   const saved = d.cell.layout;
   if (!saved) throw new PatchError(`${d.cell.name} has no saved layout to extract. Generate it (generate_and_verify_layout save=true, or the app's Layout), then add the view.`);
-  if (saved.chip) throw new PatchError(`${d.cell.name}'s layout is a chip with a pad ring; extract its core cell instead.`);
-  // A harnessed layout's core is extracted; the hash is of the saved layout, which the stale-view check reads.
-  const layout = saved.harness ? harnessCore(saved) : saved;
-  const circuit = toCircuit(d.cell, d.env).circuit;
+  // The core of a chip with a pad ring, or of a harnessed layout, is extracted (the ring and the
+  // shuttle's frame are not the cell's circuit); the hash is of the saved layout, which the
+  // stale-view check reads.
+  const layout = saved.chip ? removePadRing(saved) : saved.harness ? harnessCore(saved) : saved;
+  const circuit = layoutCircuit(d.cell, d.env).circuit;
   const ports = cellPorts(d.cell).map((p) => p.name);
   const name = `${d.cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
   let pex: ReturnType<typeof extractParasiticSubckt>;

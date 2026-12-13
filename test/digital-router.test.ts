@@ -24,10 +24,14 @@ import {
   globalRouteCorridors,
   routeAntennaViolations,
   routeDesign,
+  routedNetShapes,
   routerStack,
   runDetailedRouteKernel,
   type RouteGridKernelInput,
   type RouteResult,
+  type RouterCut,
+  type RouterLayer,
+  type RouterVia,
 } from "../core/digital-router.ts";
 import {
   buildHardenedLayout,
@@ -354,6 +358,21 @@ test("antenna prevention: a run longer than the limit is broken with a hop on th
   const def = routerStack(ctx.pdk, "MET5").layers;
   assert.ok(def.every((l) => l.antennaMaxNm > 0));
   assert.ok(routerStack(ctx.pdk, "MET5", { antenna: false }).layers.every((l) => l.antennaMaxNm === 0));
+});
+
+test("routedNetShapes fills the gap between a net's two landings face to face on neighbouring tracks (two pins of one cell on one net)", () => {
+  // SKY130-like Metal2 (horizontal) and Metal3: landings 320 x 260 nm on a 340 nm pitch leave 80 nm, under the 140 nm spacing.
+  const layer = (l: "MET2" | "MET3", direction: "H" | "V") => ({ layer: l, direction, pitch: 340, offset: 170, width: 140, spacing: 140, padAlong: 320, padAcross: 260, minArea: 0, antennaMaxNm: 0 });
+  const layers = [layer("MET2", "H"), layer("MET3", "V")] as RouterLayer[];
+  const cuts = [{ cut: "VIA2", lower: "MET2", upper: "MET3", size: 150, spacing: 170 }] as RouterCut[];
+  const via = (y: number) => ({ cut: "VIA2", lower: "MET2", upper: "MET3", x: 5000, y }) as RouterVia;
+  // A one-pitch jog: up to Metal3 on one track, down on the next.
+  const jog = routedNetShapes({ segments: [{ layer: "MET3", x1: 5000, y1: 3570, x2: 5000, y2: 3910, width: 140 }], vias: [via(3570), via(3910)] }, layers, cuts);
+  const m2 = jog.filter((s) => s.layer === "MET2").map((s) => s.box);
+  assert.deepEqual(m2, [{ x1: 4840, y1: 3440, x2: 5160, y2: 3700 }, { x1: 4840, y1: 3780, x2: 5160, y2: 4040 }, { x1: 4840, y1: 3700, x2: 5160, y2: 3780 }]);
+  // Two tracks apart, the landings are far enough: nothing is added.
+  const far = routedNetShapes({ segments: [], vias: [via(3570), via(4250)] }, layers, cuts);
+  assert.equal(far.filter((s) => s.layer === "MET2").length, 2);
 });
 
 test("insertPortAntennaDiodes: one diode per signal input beside its pin, legal, routed with its net", () => {

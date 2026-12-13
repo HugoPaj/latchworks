@@ -11,6 +11,7 @@ import { joinProbeNets } from "./chip-parts.ts";
 import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenBlocks, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
+import { macroPortName, rawSubcktPorts } from "./layout-macro.ts";
 import { couplingReach, edgeFringe, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
 import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
@@ -110,6 +111,8 @@ export interface PexResult {
   subckt: Subcircuit;
   /** The `.subckt ... .ends` text (device lines use the PDK's models, which the parent netlist must load). */
   spice: string;
+  /** The placed macros written into `subckt` as instances of their blocks' models (placement paths): `backAnnotate` drops those blocks from the parent. */
+  macros?: string[];
   nets: PexNetStats[];
   /** Capacitance between nets: side-by-side wires on a layer and overlaps between layers. */
   coupling: { a: string; b: string; c: number }[];
@@ -840,6 +843,26 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     if (l) ldeOut.push({ ...l, ...(schId ? { schematic: schId } : {}), written });
   }
 
+  // A placed hardened macro is a closed box: an instance of its block's model (the XSPICE or
+  // SPICE view the schematic runs) on the extracted nets at its pins, so the run after layout keeps it.
+  const schBlocks = new Map(flattenBlocks(joinProbeNets(circuit)).instances.filter((i): i is Extract<Circuit["instances"][number], { block: string }> => "block" in i).map((i) => [i.id.toLowerCase(), i]));
+  const macros: string[] = [];
+  for (const op of layout.opaque ?? []) {
+    if (!op.foundry.macro) continue;
+    const inst = schBlocks.get(op.id.toLowerCase());
+    const ports = inst ? rawSubcktPorts(circuit.rawSubckts ?? [], inst.block) : null;
+    if (!inst || !ports || ports.length !== inst.nets.length) continue;
+    const nets = ports.map((port, k) => {
+      const pin = op.pins.find((p) => macroPortName(p.name).toLowerCase() === macroPortName(port).toLowerCase());
+      const x = pin ? (pin.box.x1 + pin.box.x2) / 2 : 0, y = pin ? (pin.box.y1 + pin.box.y2) / 2 : 0;
+      const piece = pin ? pieces.find((q) => q.layer === pin.layer && q.box.x1 <= x && x <= q.box.x2 && q.box.y1 <= y && y <= q.box.y2) : undefined;
+      // A wire the extraction named (a label, a port) is the pin's node; else the schematic's net.
+      return centre(piece && piece.net !== "?" && !/^net\d+$/.test(piece.net) ? piece.net : inst.nets[k]);
+    });
+    instances.push({ id: sanitize(op.id), block: inst.block, nets } as Subcircuit["instances"][number]);
+    macros.push(op.id);
+  }
+
   // Loop breaks: the schematic's terminals on a probe's other side move to that side's port.
   for (const b of breaks)
     for (const t of b.terminals) {
@@ -872,6 +895,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     lde: ldeOut,
     ...(Object.keys(ldeParams).length ? { ldeParams } : {}),
     ...(breaks.length ? { loopBreaks: breaks } : {}),
+    ...(macros.length ? { macros } : {}),
   };
 }
 
@@ -1015,7 +1039,20 @@ export function blockLoads(circuit: Circuit): Circuit["instances"] {
   return out;
 }
 
-export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[] } = {}): string[] {
+/** The nets a cell's measurements read (`signal`, `reference`; `v(out)` as `out`), for `backAnnotatePorts`'s `observe`. */
+export function observedNets(measurements: { signal?: string; reference?: string }[]): string[] {
+  const out = new Set<string>();
+  for (const m of measurements)
+    for (const s of [m.signal, m.reference]) {
+      if (!s) continue;
+      const v = /^\s*v\(\s*([^,()]+?)\s*\)\s*$/i.exec(s);
+      if (v) out.add(v[1]);
+      else if (!/[()]/.test(s)) out.add(s.trim());
+    }
+  return [...out];
+}
+
+export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[]; observe?: string[] } = {}): string[] {
   // A loop probe is a wire on the chip: the layout has its two nets as one, except where a
   // loop-gain analysis breaks the loop at it (its other side is then a port of its own).
   const breaks = (opts.loopBreaks ?? loopBreaks(circuit)).filter((b) => b.terminals.length);
@@ -1027,7 +1064,9 @@ export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBre
   const outer = new Set([...circuit.instances.filter((i) => !laid(i)), ...blockLoads(circuit)].flatMap(netsOf));
   const skip = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map((n) => n.toLowerCase()));
   const out: string[] = [];
-  for (const n of [...(circuit.ports ?? []), ...[...inner].filter((n) => outer.has(n))]) if (inner.has(n) && !skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
+  // A net the measurements read (a testbench's output nothing loads) is brought out too, so the run after layout still has it.
+  const observe = new Set((opts.observe ?? []).map((n) => n.toLowerCase()));
+  for (const n of [...(circuit.ports ?? []), ...[...inner].filter((n) => outer.has(n) || observe.has(n.toLowerCase()))]) if (inner.has(n) && !skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
   // A kept probe sits between the wiring's net and its side: both are brought out.
   for (const b of breaks) if (b.terminals.length) for (const n of [b.net, b.side]) if (!skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
   return out;
@@ -1056,7 +1095,7 @@ export function loopBreaks(circuit: Circuit): LoopBreak[] {
   return out;
 }
 
-export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice"> & { loopBreaks?: LoopBreak[] }): Circuit {
+export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice" | "macros"> & { loopBreaks?: LoopBreak[] }): Circuit {
   // The layout draws a loop probe as a wire, so its two nets are one in the extraction too,
   // except a probe the extraction kept as a break (`PexResult.loopBreaks`): its loop-gain
   // analysis runs on the laid-out circuit, broken where the schematic breaks it.
@@ -1079,7 +1118,9 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
   // A probe now on one net is the wire it stands for (a source shorted on itself stops the
   // simulator), and a loop-gain analysis through it has no loop left to break.
   const shorted = new Set(circuit.instances.filter((i) => "probe" in i && i.conn.p === i.conn.n).map((i) => i.id));
-  const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && defined.has(i.block)) && !shorted.has(i.id));
+  // A macro block the extraction holds (placed in the layout) is not kept beside it.
+  const inPex = new Set((pex.macros ?? []).map((m) => m.toLowerCase()));
+  const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && (defined.has(i.block) || inPex.has(i.id.toLowerCase()))) && !shorted.has(i.id));
   const analyses = circuit.analyses.filter((a) => !(a.type === "stb" && shorted.has(a.probe)));
   const loads = blockLoads(circuit);
   return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, ...loads, { id: "PEX", block: pex.name, nets: portNets }] };

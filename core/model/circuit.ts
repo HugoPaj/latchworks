@@ -564,6 +564,19 @@ function cellScope(cell: Cell): Pick<Circuit, "ports" | "offChip"> {
   return { ...(ports.length ? { ports } : {}), ...(offChip.length ? { offChip } : {}) };
 }
 
+/**
+ * The circuit a layout is drawn from and checked against (generation, LVS, extraction, sign-off):
+ * every block on its schematic, whatever view a part names for simulation (an extracted or
+ * behavioural view has no devices to lay out or compare); a cell with no schematic, such as a
+ * hardened macro, keeps its default view.
+ */
+export function layoutCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Connectivity } {
+  const strip = (c: Cell): Cell => (c.parts.some((p) => p.kind === "block" && p.view) ? { ...c, parts: c.parts.map((p) => (p.kind === "block" && p.view ? (({ view: _v, ...rest }) => rest)(p) : p)) } : c);
+  if (!env.project.cells.some((c) => c.parts.some((p) => p.kind === "block" && p.view)) && cell === strip(cell)) return toCircuit(cell, env);
+  const top = strip(cell);
+  return toCircuit(top, { ...env, project: { ...env.project, cells: env.project.cells.map((c) => (c.id === cell.id ? top : strip(c))) } });
+}
+
 export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Connectivity } {
   const conn = connectivity(cell, env);
   const { values: topVars, errors } = cellDesignVars(cell, env);

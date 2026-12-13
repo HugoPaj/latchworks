@@ -6,13 +6,13 @@ import { markNet, type MarkedNet, generateLayoutFromCell, LAYERS, type Box, type
 import { selectionItems, type EditResult, type LayoutItem } from "../../../../core/layout-edit.ts";
 import { updateSubcell } from "../../../../core/layout-hierarchy.ts";
 import { pushLayoutHistory } from "../layout-history.ts";
-import { backAnnotatePorts, type PexResult } from "../../../../core/pex.ts";
+import { backAnnotatePorts, observedNets, type PexResult } from "../../../../core/pex.ts";
 import type { Circuit } from "../../../../core/netlist.ts";
 import { runAnalyses } from "../run.ts";
 import { contextOf, measureAll, sourcesOf } from "../specs.ts";
 import { useSpecs } from "../../specs-run.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
-import { cellSpicePorts, toCircuit } from "../../../../core/model/circuit.ts";
+import { cellSpicePorts, layoutCircuit, toCircuit } from "../../../../core/model/circuit.ts";
 import type { Cell } from "../../../../core/model/types.ts";
 import { type LayoutPt, type LayoutState, get, set, useLayout } from "./state.ts";
 import { currentLayout } from "./project-sync.ts";
@@ -36,7 +36,10 @@ export async function postLayoutPrep() {
     fail(e);
     return null;
   }
-  const { cell, env, circuit } = prep;
+  const { cell, env, circuit: drawn } = prep;
+  // The extraction is of the schematic the layout was drawn from; the runs simulate the cell's
+  // own circuit (its blocks on the views it names) with the extraction swapped in.
+  const circuit = toCircuit(cell, env).circuit;
   const ms = cell.specs?.measurements ?? [];
   if (!ms.length) {
     actions.toast("This cell has no specs to measure. Add measurements in the Specs panel, then run them with the parasitics.");
@@ -46,7 +49,7 @@ export async function postLayoutPrep() {
   let pex: PexResult;
   try {
     // The cell's ports and every net the test bench drives or loads.
-    pex = await extractPex(circuit, layout, env.pdk, { ports: backAnnotatePorts(circuit), name: pexName(cell) });
+    pex = await extractPex(drawn, layout, env.pdk, { ports: backAnnotatePorts(circuit, { observe: observedNets(ms) }), name: pexName(cell) });
     useLayout.setState({ pex });
   } catch (e) {
     fail(e);
@@ -63,10 +66,11 @@ export async function postLayoutPrep() {
 
 export const pexName = (cell: Cell) => `${cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
 
+/** The open cell's circuit as its layout is drawn and checked: every block on its schematic (`layoutCircuit`). */
 export function schematicCircuit() {
   const d = derived();
   if (!d) throw new Error("Open a schematic first.");
-  return { ...toCircuit(d.cell, d.env), cell: d.cell, env: d.env };
+  return { ...layoutCircuit(d.cell, d.env), cell: d.cell, env: d.env };
 }
 
 export function putLayout(layout: LayoutCell, record = true, id = useApp.getState().cellId) {
@@ -205,7 +209,7 @@ export function generateFor(cell: Cell, extraPorts: string[] = []): LayoutCell {
   const d = derived();
   if (!d) throw new Error("Open a schematic first.");
   const opts = generateOptionsFor(cell, extraPorts);
-  const layout = generateLayoutFromCell(toCircuit(cell, d.env).circuit, { pdk: d.env.pdk }, opts);
+  const layout = generateLayoutFromCell(layoutCircuit(cell, d.env).circuit, { pdk: d.env.pdk }, opts);
   // Placed blocks remember the cell they came from, for descending into them.
   return layout.refs ? { ...layout, refs: layout.refs.map((r) => { const src = placedCellId(cell, r); return src ? { ...r, source: src } : r; }) } : layout;
 }

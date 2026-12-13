@@ -10,14 +10,14 @@ import { checkParasiticMismatch, couplingKey } from "../core/pex-budget.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
-import { runSignoffJob } from "../core/physical-tools.ts";
+import { runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specScales, specLimits } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { baseSubcktName, cellSpicePorts, toCircuit } from "../core/model/circuit.ts";
+import { baseSubcktName, cellSpicePorts, layoutCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { joinProbeNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
@@ -142,7 +142,7 @@ export const layoutTools: ToolDef[] = [
   defTool("generate_and_verify_layout", async (server, a, signal) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const gen = generateOptionsFromArgs(circuit, cell, a, t.project);
     // A block whose cell is a hardened macro of the project is placed as the macro.
     const macros = macroCellsOf(server, t.pdk);
@@ -223,16 +223,22 @@ export const layoutTools: ToolDef[] = [
       } catch {}
       withMacroFiles(server, layout, t.pdk);
       // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
-      out.signoff = signoffChecks(t.pdk).filter((c) => c.kind !== "density").map((c) => {
-        let job;
+      // Each deck's job first (one that cannot take this layout fails alone), then the decks side by side.
+      const decks = signoffChecks(t.pdk).filter((c) => c.kind !== "density");
+      const built = decks.map((c) => {
         try {
-          job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
+          return { job: buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit }) };
         } catch (e) {
           // A deck that cannot take this layout (two options of one process step) fails alone; the rest still run.
-          return { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] };
+          return { failed: { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] } };
         }
-        const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
-        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, t.pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+      });
+      const jobs = built.flatMap((b) => (b.job ? [b.job] : []));
+      const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir, ...(signal ? { signal } : {}) }) : [];
+      out.signoff = built.map((b) => {
+        if (!b.job) return b.failed!;
+        const r = readSignoffRun(b.job, runs[jobs.indexOf(b.job)]);
+        return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, t.pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
       });
       // Kept for build_tapeout_bundle's precheck while this layout stays the session's.
       runtimeOf(server, t.key(cell.name)).signoff = { layout, runs: (out.signoff as { check: SignoffCheck; status: SignoffReport["status"]; clean: boolean; summary: string }[]).map((r) => ({ check: r.check, status: r.status, clean: r.clean, summary: r.summary })) };
@@ -271,7 +277,7 @@ export const layoutTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs to rank parasitic impact against; add them with set_specs.`);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, generateOptionsFromArgs(circuit, cell, a));
     rt.layout = layout;
@@ -348,7 +354,7 @@ export const layoutTools: ToolDef[] = [
     }
     rt.layout = L;
     if (a.save) t.save(replaceCell(t.project, { ...cell, layout: L }));
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const drc = runDrc(L);
     const lvs = runLvs(circuit, L, { pdk: t.pdk });
     const rats = computeRatsnest(L);
@@ -370,11 +376,11 @@ export const layoutTools: ToolDef[] = [
       },
     };
   }),
-  defTool("check_density", (server, a) => {
+  defTool("check_density", async (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
     const area = a.dieUm !== undefined ? dieAround(layout, Math.round(num(a.dieUm, "dieUm") * 1000)) : undefined;
@@ -388,10 +394,11 @@ export const layoutTools: ToolDef[] = [
       } catch {}
       const checked = area ? { ...layout, shapes: [...layout.shapes.filter((x) => x.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY" as const, ...area, role: "cell" as const }] } : layout;
       withMacroFiles(server, checked, t.pdk);
-      out.decks = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => {
-        const job = buildSignoffJob(c.check, { pdk: t.pdk, layout: checked, circuit });
-        const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
-        return { check: c.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+      const jobs = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => buildSignoffJob(c.check, { pdk: t.pdk, layout: checked, circuit }));
+      const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir }) : [];
+      out.decks = jobs.map((job, i) => {
+        const r = readSignoffRun(job, runs[i]);
+        return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
       });
     }
     return { json: out };
@@ -400,7 +407,7 @@ export const layoutTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     const layers = Array.isArray(a.layers) && a.layers.length ? (a.layers as string[]).map((l) => l.toUpperCase() as LayerName) : undefined;
     let json: Record<string, unknown>;
@@ -421,7 +428,7 @@ export const layoutTools: ToolDef[] = [
   defTool("pad_ring", (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const info = chipFinishing(t.pdk);
     const op = String(a.op ?? "");
@@ -470,10 +477,10 @@ export const layoutTools: ToolDef[] = [
     const d = ring.die;
     return { json: { cell: cell.name, chip: ring.layout.name, dieUm: [(d.x2 - d.x1) / 1000, (d.y2 - d.y1) / 1000], sealRing: ring.layout.chip?.sealRing ?? false, pads: ring.layout.chip?.pads.map((p) => ({ id: p.id, kind: p.kind, side: p.side, net: p.bond })), notes: ring.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, ...(deck ? { deck } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The chip is this server's session layout; pass save=true to store it in the project." } };
   }),
-  defTool("harness", (server, a) => {
+  defTool("harness", async (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const op = String(a.op ?? "");
     const current = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
@@ -515,9 +522,10 @@ export const layoutTools: ToolDef[] = [
     const drc = runDrc(placed.layout);
     const lvs = runLvs(circuit, placed.layout, { pdk: t.pdk });
     const decks: Record<string, unknown>[] = [];
-    for (const want of wanted) {
-      const job = buildSignoffJob(want as SignoffCheck, { pdk: t.pdk, layout: placed.layout, circuit });
-      const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }));
+    const jobs = wanted.map((want) => buildSignoffJob(want as SignoffCheck, { pdk: t.pdk, layout: placed.layout, circuit }));
+    const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }) : [];
+    for (const [i, job] of jobs.entries()) {
+      const r = readSignoffRun(job, runs[i]);
       decks.push({ check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 20).map(signoffFindingLine) });
     }
     const deck = decks.length === 1 ? decks[0] : undefined;

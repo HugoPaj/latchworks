@@ -6,7 +6,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
 import { EM_TOOL_INFO, EM_TOOLS, type EmJob, type EmRun, type EmStepResult, type EmTool, type EmToolInfo } from "./em-job.ts";
@@ -259,6 +259,35 @@ export async function runSignoffJobAsync(job: SignoffJob, opts: { techDir: strin
   } finally {
     if (run) removeSignoffRun(run.dir, run.links);
   }
+}
+
+/**
+ * How many sign-off decks run at once: `LATCHWORKS_SIGNOFF_JOBS` when set, else up to four, as
+ * the cores and memory allow (a pad ring's Magic or KLayout DRC takes up to 2 GB).
+ */
+export function signoffConcurrency(): number {
+  const set = Number(process.env.LATCHWORKS_SIGNOFF_JOBS);
+  if (Number.isInteger(set) && set >= 1) return set;
+  return Math.max(1, Math.min(4, availableParallelism(), Math.floor(totalmem() / (3 * 1024 ** 3))));
+}
+
+/**
+ * Runs independent sign-off jobs side by side (each in its own folder, as `runSignoffJobAsync`
+ * does), at most `signoffConcurrency()` at a time; the runs come back in the jobs' order.
+ */
+export async function runSignoffJobs(jobs: SignoffJob[], opts: { techDir: string; timeoutMs?: number; path?: string; signal?: AbortSignal; concurrency?: number }): Promise<SignoffRun[]> {
+  const runs: SignoffRun[] = new Array(jobs.length);
+  let next = 0;
+  const lanes = Math.max(1, Math.min(opts.concurrency ?? signoffConcurrency(), jobs.length));
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      while (next < jobs.length) {
+        const i = next++;
+        runs[i] = await runSignoffJobAsync(jobs[i], opts);
+      }
+    }),
+  );
+  return runs;
 }
 
 /**

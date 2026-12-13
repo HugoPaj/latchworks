@@ -11,6 +11,7 @@ import {
   selectRowPinPatterns,
   type PinAccessTable,
   type RowOrientation,
+  type RowFixedShape,
   type RowPinChoice,
   type StdCellLibrary,
   type StdCellMaster,
@@ -350,6 +351,19 @@ export function netPins(design: PnrDesign, ctx: Ctx): Map<string, { driver: stri
 }
 
 
+/** The power grid's metal and cuts on the pin-access layers (straps, rails, via stacks): what a landing must clear. */
+function powerGridAccessShapes(design: PnrDesign, table: PinAccessTable): RowFixedShape[] {
+  const pg = design.powerGrid;
+  if (!pg) return [];
+  const layers = new Set<LayerName>([table.accessViaLayer, table.firstRouteLayer]);
+  const out: RowFixedShape[] = [];
+  for (const s of [...pg.rails, ...pg.straps]) if (layers.has(s.layer)) out.push({ layer: s.layer, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
+  const defs = new Map(pg.viaDefs.map((d) => [d.name, d]));
+  for (const v of pg.vias)
+    for (const r of defs.get(v.via)?.rects ?? []) if (layers.has(r.layer)) out.push({ layer: r.layer, x1: r.x1 + v.x, y1: r.y1 + v.y, x2: r.x2 + v.x, y2: r.y2 + v.y });
+  return out;
+}
+
 /**
  * One pin-access pattern per placed cell of every row (`selectRowPinPatterns`). Where two
  * neighbours' patterns all clash, the right one is flipped (N/FN, FS/S) when its symmetry allows,
@@ -368,18 +382,86 @@ export function assignPinAccess(design: PnrDesign, ctx: Ctx): { design: PnrDesig
   const names = new Set(out.instances.map((i) => i.name));
   const binW = out.bins?.width ?? Infinity;
   const choices: RowPinChoice[][] = [];
+  const binOf = (x: number) => Math.floor((x - fp.core.x1) / binW);
+  /**
+   * Moves `cell` one site toward `dir`, with the cells abutting it on that side, within its density
+   * bin, and keeps the site it leaves with a one-site filler where a neighbour abutted it there.
+   */
+  const moveOneSite = (cell: PnrInstance, inRow: PnrInstance[], dir: 1 | -1): boolean => {
+    const sitesW = ctx.siteW;
+    const width = (i: PnrInstance) => master(ctx, i.cell).width;
+    const chain: PnrInstance[] = [];
+    let k = inRow.indexOf(cell);
+    const bin = binOf(cell.x);
+    for (;;) {
+      const i = inRow[k];
+      if (i.fixed) return false;
+      chain.push(i);
+      const ni = inRow[k + dir];
+      if (!ni || (dir === 1 ? ni.x > i.x + width(i) : ni.x + width(ni) < i.x)) break;
+      k += dir;
+    }
+    const last = chain[chain.length - 1];
+    if (dir === 1) {
+      const next = inRow[inRow.indexOf(last) + 1];
+      const end = last.x + width(last);
+      if (end + sitesW > Math.min(next ? next.x : fp.core.x2, fp.core.x1 + (bin + 1) * binW, fp.core.x2) || binOf(end - 1) !== bin) return false;
+    } else {
+      const before = inRow[inRow.indexOf(last) - 1];
+      if (last.x - sitesW < Math.max(before ? before.x + width(before) : fp.core.x1, fp.core.x1 + bin * binW) || binOf(last.x - sitesW) !== bin) return false;
+    }
+    const neighbour = inRow[inRow.indexOf(cell) - dir];
+    const abutted = !!neighbour && (dir === 1 ? neighbour.x + width(neighbour) === cell.x : cell.x + width(cell) === neighbour.x);
+    const vacated = dir === 1 ? cell.x : cell.x + width(cell) - sitesW;
+    for (const i of chain) i.x += dir * sitesW;
+    if (abutted && one) {
+      const row = fp.rows.find((r) => r.index === cell.row)!;
+      let nm = `PA_SPACER_${row.index}_${vacated}`;
+      for (let n = 1; names.has(nm); n++) nm = `PA_SPACER_${row.index}_${vacated}_${n}`;
+      names.add(nm);
+      const o: RowOrientation = allowedOrientations(one).includes(row.orientation) ? row.orientation : "N";
+      out.instances.push({ name: nm, cell: one.name, role: one.role, source: "spacer", x: vacated, y: row.y, orientation: o, row: row.index, placed: true, fixed: false });
+      spacers.push(nm);
+    }
+    return true;
+  };
   const flipOf = (o: RowOrientation): RowOrientation => (o === "N" ? "FN" : o === "FN" ? "N" : o === "FS" ? "S" : "FS");
+  const gridShapes = powerGridAccessShapes(out, table);
   for (const row of fp.rows) {
     let done = false;
+    // The grid's shapes on the access layers near this row, in its coordinates.
+    const fixed: RowFixedShape[] = gridShapes.filter((g) => g.y2 > row.y - ctx.rowH && g.y1 < row.y + 2 * ctx.rowH).map((g) => ({ ...g, y1: g.y1 - row.y, y2: g.y2 - row.y }));
+    const select = (list: PnrInstance[]) => selectRowPinPatterns(list.map((i) => ({ instName: i.name, cell: i.cell, x: i.x, orientation: i.orientation })), table, ctx.rules, fixed);
     for (let attempt = 0; attempt < 4 * (out.instances.length + 4) && !done; attempt++) {
       const inRow = out.instances.filter((i) => i.placed && i.row === row.index).sort((a, b) => a.x - b.x || cmp(a.name, b.name));
-      const sel = selectRowPinPatterns(inRow.map((i) => ({ instName: i.name, cell: i.cell, x: i.x, orientation: i.orientation })), table, ctx.rules);
+      const sel = select(inRow);
       if (sel.ok) {
         choices[row.index] = sel.choices;
         done = true;
         break;
       }
       const c = sel.conflict;
+      if (c.fixed) {
+        // A cell whose every pattern lands on the power grid: flip it, else move it one site.
+        const cell = inRow.find((i) => i.name === c.rightInst)!;
+        if (!cell.fixed && !flips.includes(cell.name)) {
+          const o = flipOf(cell.orientation);
+          if (allowedOrientations(master(ctx, cell.cell)).includes(o) && entries.has(`${cell.cell}\u0000${o}`)) {
+            const was = cell.orientation;
+            cell.orientation = o;
+            const again = select(inRow);
+            if (again.ok || !again.conflict.fixed || again.conflict.rightInst !== cell.name) {
+              flips.push(cell.name);
+              continue;
+            }
+            cell.orientation = was;
+          }
+        }
+        if (!cell.fixed && one && moveOneSite(cell, inRow, 1)) continue;
+        if (!cell.fixed && one && moveOneSite(cell, inRow, -1)) continue;
+        problems.push(`${c.reason} ${c.fix}`);
+        break;
+      }
       if (c.leftInst === c.rightInst) {
         problems.push(`${c.reason} ${c.fix}`);
         break;
@@ -392,11 +474,7 @@ export function assignPinAccess(design: PnrDesign, ctx: Ctx): { design: PnrDesig
         if (allowedOrientations(master(ctx, right.cell)).includes(o) && entries.has(`${right.cell}\u0000${o}`)) {
           const was = right.orientation;
           right.orientation = o;
-          const again = selectRowPinPatterns(
-            inRow.map((i) => ({ instName: i.name, cell: i.cell, x: i.x, orientation: i.orientation })),
-            table,
-            ctx.rules,
-          );
+          const again = select(inRow);
           if (again.ok || again.conflict.leftInst !== c.leftInst || again.conflict.rightInst !== c.rightInst) {
             flips.push(right.name);
             continue;
@@ -416,7 +494,6 @@ export function assignPinAccess(design: PnrDesign, ctx: Ctx): { design: PnrDesig
         const shift = (dir: 1 | -1): boolean => {
           const start = inRow.indexOf(dir === 1 ? right : left);
           const chain: PnrInstance[] = [];
-          const binOf = (x: number) => Math.floor((x - fp.core.x1) / binW);
           const bin = binOf(dir === 1 ? right.x : left.x);
           let k = start;
           for (;;) {

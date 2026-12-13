@@ -132,6 +132,8 @@ export function unplacedRawBlocks(circuit: Circuit, layout: LayoutCell): UnlaidP
     }
   };
   walk(layout, 0);
+  // A flattened layout keeps its placed macros as opaque instances.
+  for (const op of layout.opaque ?? []) if (op.foundry.macro) placed.add(op.foundry.cell.toLowerCase());
   return flattenBlocks(circuit).instances
     // A cell's view is named after it ("<cell>_<view>" for a behavioural one): placing the cell places the block.
     .filter((i): i is Extract<Circuit["instances"][number], { block: string }> => "block" in i && i.touchstone === undefined && raw.has(i.block.toLowerCase()) && !offChip.has(i.id.split("/")[0]))

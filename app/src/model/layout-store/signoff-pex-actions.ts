@@ -23,6 +23,15 @@ import { layoutActions } from "../layout-store.ts";
 /** The job (jobs-store.ts) of each foundry deck running or waiting, for its Cancel button. */
 const signoffJobs = new Map<SignoffCheck, string>();
 
+/**
+ * How many foundry decks run at once: half the cores, at most three (a deck takes one core or,
+ * KLayout's, several, and up to about 2 GB on a pad ring), at least one.
+ */
+function signoffLanes(): number {
+  const cores = typeof navigator === "undefined" ? 2 : navigator.hardwareConcurrency || 2;
+  return Math.max(1, Math.min(3, Math.floor(cores / 2)));
+}
+
 export const signoffPexActions = {
   /** The live DRC (worker-sync.ts). */
   runDrcNow,
@@ -111,21 +120,22 @@ export const signoffPexActions = {
       fail(e);
       return;
     }
-    // One job per deck in the Jobs tab, run one after another (each in its own folder; the
-    // decks are heavy, so they do not compete for the machine). Cancel stops the one running
-    // (the backend kills its program) or takes a waiting one off the queue.
+    // One job per deck in the Jobs tab, each in its own folder; up to `signoffLanes()` run at
+    // once (a pad ring's five decks in about the time of the slowest), the rest wait. Cancel
+    // stops one running (the backend kills its program) or takes a waiting one off the queue.
     const todo = checks.filter((c) => !get().signoffBusy.includes(c.check));
     if (!todo.length) return;
     set({ signoffBusy: [...get().signoffBusy, ...todo.map((c) => c.check)] });
     const runs = todo.map((c) => ({ c, name: uid("signoff") }));
     const jobIds = queueJobs(runs.map(({ c, name }) => ({ kind: "signoff" as const, label: `${c.title} ${layout.name}`, cellId, cancel: () => void api.cancel([name]) })));
     runs.forEach(({ c }, i) => signoffJobs.set(c.check, jobIds[i]));
-    for (const [i, { c, name }] of runs.entries()) {
+    const runOne = async (i: number) => {
+      const { c, name } = runs[i];
       const jobId = jobIds[i];
       try {
         if (wasCancelled(jobId)) {
           actions.toast(`${c.title}: cancelled before it ran. Run it again from Verify when you want its result.`);
-          continue;
+          return;
         }
         patchJob(jobId, { status: "running" });
         const built = { ...buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit }), job: name };
@@ -141,7 +151,12 @@ export const signoffPexActions = {
         if (signoffJobs.get(c.check) === jobId) signoffJobs.delete(c.check);
         set({ signoffBusy: get().signoffBusy.filter((x) => x !== c.check) });
       }
-    }
+    };
+    let next = 0;
+    const lane = async () => {
+      while (next < runs.length) await runOne(next++);
+    };
+    await Promise.all(Array.from({ length: Math.min(signoffLanes(), runs.length) }, lane));
   },
 
   /** Stops a foundry deck that is running or waiting (its job in the Jobs tab, the same). */

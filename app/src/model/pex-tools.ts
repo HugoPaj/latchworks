@@ -10,7 +10,7 @@ import { lintInputFromPlots } from "../../../core/analog-lint.ts";
 import { emCheck, opDeviceCurrents, type EmReport } from "../../../core/em-check.ts";
 import type { IrDropReport } from "../../../core/ir-drop.ts";
 import type { Box, LayoutCell } from "../../../core/layout.ts";
-import { backAnnotate, backAnnotatePorts, specDirections, specLimits } from "../../../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, observedNets, specDirections, specLimits } from "../../../core/pex.ts";
 import { comparePrePostCorners, type MultiCornerPrePost } from "../../../core/pex-corners.ts";
 import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCellName, SIGNOFF_PEX_VIEW, type SignoffPex, type SignoffReport } from "../../../core/signoff.ts";
 import { applyViewConfig, isEmptyViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
@@ -271,7 +271,7 @@ export const pexTools = {
     if (prep.missing.length) actions.toast(`${prep.missing.map((m) => `${m.instance} has no ${m.choice} view`).join(", ")}; simulating its own view there.`);
     let pex;
     try {
-      pex = await extractPex(circuit, layout, env.pdk, { ports: backAnnotatePorts(circuit), name: pexName(cell), mode: get().mode });
+      pex = await extractPex(circuit, layout, env.pdk, { ports: backAnnotatePorts(circuit, { observe: observedNets(ms) }), name: pexName(cell), mode: get().mode });
       useLayout.setState({ pex });
     } catch (e) {
       fail(e);

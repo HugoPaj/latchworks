@@ -295,8 +295,15 @@ LVS (`layout.signoff.klayoutLvs`: GF180MCU and IHP SG13G2, so both run DRC and L
 alone) and
 reads the result; a backend only runs it: `runSignoffJob` in `core/physical-tools.ts`
 (CLI, MCP server), `runSignoffJobAsync` there (dev backend: an `AbortSignal` stops it) and
-`app/src-tauri/src/signoff.rs` (desktop app). In the app each deck run is a job in the Jobs tab
-(`runSignoff` in `layout-store.ts`, one after another); Cancel (the job, or the deck's row in
+`app/src-tauri/src/signoff.rs` (desktop app). Several decks run side by side, each in its own
+folder: `runSignoffJobs` in `core/physical-tools.ts` (CLI `signoff`, `export --signoff`, `padring`,
+`harness`, the macro sign-off and the MCP tools; `signoffConcurrency`: up to four, one per 3 GB of
+memory, `LATCHWORKS_SIGNOFF_JOBS` sets it), and in the app up to three (`signoffLanes`). Magic's
+DRC script asks `drc listall why` only when `drc listall count total` finds something (it runs
+the rules again), and its extractions for LVS and the antenna check take no parasitics
+(`MAGIC_EXTRACT_DEVICES_ONLY`); IHP SG13G2's KLayout DRC and antenna decks run deep (a pad ring's
+DRC 281 s to 61 s, the same findings). In the app each deck run is a job in the Jobs tab
+(`runSignoff` in `layout-store.ts`); Cancel (the job, or the deck's row in
 Verify) calls the backend's `cancel` with the job's name (`SignoffJob.job`), which kills the
 program, and the run comes back `cancelled` (`readSignoffRun`: status `cancelled`, with what to
 do). The
@@ -658,7 +665,11 @@ layout, so its two nets are one and a probe left on one net is dropped, except a
 that a loop-gain analysis uses, kept as a break (`loopBreaks`): the extraction moves the device pins
 the schematic has on its other side to a port of their own, so the probe and its analysis run after
 layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
-parent's nets, so a block is loaded after layout as before), `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
+parent's nets, so a block is loaded after layout as before; with `observe`, from `observedNets` of
+the cell's measurements, a net the specs read is brought out even when nothing on the bench loads
+it; a placed hardened macro is written into the extraction as an instance of its block's model on
+the nets at its pins, `PexResult.macros`, and `backAnnotate` drops that block from the parent),
+`pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
 `comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
 (`effectiveNetResistance`): a transistor's gate is reached on the poly of each of its own fingers
@@ -682,7 +693,10 @@ extractions record it, a view added as text does not), and the checks flag a blo
 changed since (`stale-view-<part>`): the view the run uses (the part's own or the view
 configuration's), at any depth. `cli view --add extracted` without `--from`, and `patch_schematic`'s
 `set_view` with kind `extracted` and no code, extract the cell's saved layout (a harnessed one's
-core) into that view (`extractView` in `core/agent-ops.ts`, warning when LVS is not clean). A cell
+core, or the core inside a pad ring) into that view (`extractView` in `core/agent-ops.ts`, warning
+when LVS is not clean). Layout, LVS, PEX, sign-off and export take the cell's circuit with every
+block on its schematic (`layoutCircuit` in `core/model/circuit.ts`), whatever view a block's part
+or the bench simulates, so an extracted view of a block does not hide its devices from LVS. A cell
 whose input pins have no source runs them undriven: `cli sim`, MCP `simulate` and the pre/post
 comparison warn and name the test benches that drive it (`undrivenInputsNote` in `core/model/checks.ts`). A block on an extracted or SPICE view is wired to the
 subcircuit's ports by name (`buildInstances` in `core/model/circuit.ts`; the view's names as the
@@ -699,7 +713,7 @@ template passes them; a device whose fingers stand in several alike diffusion is
 is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.islands`);
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
-cell's saved layout, the core of one in a harness, else a generated one, placing the saved layouts
+cell's saved layout, the core of one in a harness or inside a pad ring, else a generated one, placing the saved layouts
 of the cells its blocks use, `blockLayouts`; `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
@@ -1318,7 +1332,9 @@ the straps, nothing above `maxRouteLayer`), `buildPowerGrid` (rails, straps, via
 caps by the tap policy), `placeStandardCells` (barycentre attraction with bin-capped recursive
 spreading, `maxBinDensity` 0.75, Abacus legalisation in x order, or widest first into segments when the taps leave
 a wide cell no room, `selectRowPinPatterns` per row with a flip or a
-one-site spacer on a clash), `synthesizeClockTree` (balanced median-bisection buffer tree, each buffer's
+one-site spacer on a clash, every landing clear of the power grid's straps and via stacks
+(`powerGridAccessShapes` in `assignPinAccess`: a cell no pattern of which clears them is flipped, else
+moved one site)), `synthesizeClockTree` (balanced median-bisection buffer tree, each buffer's
 fanout at most 16 or the buffer's Liberty `max_fanout` / `default_max_fanout` and the SDC's
 `set_max_fanout`, `clockBufferFanoutLimit`: IHP allows 8, `FIXED`
 trunks within `maxRouteLayer`, each L on the nearest tracks clear of the power grid, the I/O pins, cell
@@ -1339,6 +1355,12 @@ and `-design.ts`):
   trunks, straps and rails, patches minimum area, and its `onlyNets` leaves every other net
   byte-identical.
 - Antenna walls force a hop on another metal; `routeAntennaViolations` lists what is left.
+- `routedNetShapes` fills the gap between two of a net's landings closer than the spacing: on one
+  wired track, and face to face on neighbouring tracks (two pins of one cell on one net, joined by a
+  one-pitch jog the kernel's `selfNotch` cannot forbid).
+- `test/digital-pin-reach-engine.test.ts` (in `npm run test:engine`) places and routes eight copies of
+  every qualified cell of each package's real library at two utilizations: every pin reached, both
+  row orientations, built-in DRC clean.
 Hardening: `core/digital-harden.ts` (pure):
 - `extractRoutedNetRcs`;
 - `insertPortAntennaDiodes` (`antennaDiodeCell`);

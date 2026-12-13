@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadPdk } from "../core/pdk-node.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { runChecks } from "../core/model/checks.ts";
 import { defaultCellView, dirFromName, layoutGeometryHash, fallbackPorts, freeViewId, layoutPorts, portSourceOf, resolveBlockView, rewriteSubcktPorts, spicePorts, starterSpice, starterVerilog, verilogPorts, viewPortSync } from "../core/model/cell-views.ts";
 import { arrangeSymbol, arrangementSide, blockLayout, cellPorts, describePortSync, movePinToSide, pinSideOf, pruneStalePins, stalePinOverrides, symbolPortSync } from "../core/model/symbols.ts";
@@ -169,6 +169,21 @@ test("a block on an extracted view of an older layout is flagged; the same layou
     const found = runChecks(bench, { pdk, project: project([nand, bench]) }).filter((i) => i.id.startsWith("stale-view-"));
     assert.equal(found.length, 1, "the view configuration's choice is checked");
   }
+});
+
+test("layoutCircuit: the layout's circuit has every block on its schematic, whatever view the run simulates", () => {
+  const { nand, bench, proj } = viewsBench();
+  const part = bench.parts.find((p) => p.kind === "block")!;
+  const onView = { ...bench, parts: bench.parts.map((p) => (p === part ? { ...p, view: "extracted" } : p)) };
+  const env = { pdk, project: { ...proj, cells: [nand, onView] } };
+  const devices = (c: ReturnType<typeof toCircuit>["circuit"]) => (c.subcircuits ?? []).flatMap((s) => s.instances.filter((i) => "device" in i)).length;
+  // The run netlists the extracted view (a raw subcircuit, no devices of its own) ...
+  const run = toCircuit(onView, env).circuit;
+  assert.equal(devices(run), 0);
+  assert.ok((run.rawSubckts ?? []).some((t) => /nand2_pex/.test(t)));
+  // ... the layout is drawn from, and compared with, the schematic's four transistors.
+  assert.equal(devices(layoutCircuit(onView, env).circuit), 4);
+  assert.deepEqual(layoutCircuit(bench, { pdk, project: proj }).circuit, toCircuit(bench, { pdk, project: proj }).circuit, "no view set: the same circuit");
 });
 
 // ---------- the view configuration ----------

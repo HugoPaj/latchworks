@@ -11,7 +11,8 @@ import { layoutPorts } from "../tools/mcp-tools-layout.ts";
 import type { Cell } from "../core/model/types.ts";
 import { cellSpicePorts } from "../core/model/circuit.ts";
 import { withoutEmptyCellInstances } from "../core/signoff-job.ts";
-import { computeRatsnest, deriveRules, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import { computeRatsnest, deriveRules, flattenLayout, generateLayoutFromCell, refBounds, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../core/pex.ts";
 import { composeBlockRows, faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordProblem } from "../core/macro-signoff.ts";
@@ -204,6 +205,18 @@ for (const pdk of PDKS) {
     // Without the macro's layout the block is left out, and LVS says so.
     const bare = generateLayoutFromCell(parent(pdk), { pdk });
     assert.equal(runLvs(parent(pdk), bare, { pdk }).verdict, "incomplete");
+  });
+
+  test(`[${pdk.id}] the extraction keeps a placed macro: its model on the nets at its pins, and back-annotation runs it once`, () => {
+    const layout = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abstractFor(pdk)) } });
+    // Flattened (as the extraction reads it), the placement is still the block's layout.
+    assert.equal(runLvs(parent(pdk), flattenLayout(layout), { pdk }).verdict, "clean");
+    const pex = extractParasiticSubckt(parent(pdk), layout, { pdk }, { ports: backAnnotatePorts(parent(pdk)) });
+    assert.match(pex.spice, /^\* LVS clean/m);
+    assert.deepEqual(pex.macros, ["XM"]);
+    assert.deepEqual(pex.spice.split("\n").filter((l) => /^XXM /.test(l)), ["XXM a en y0 y1 vdd 0 mac"]);
+    const post = backAnnotate(parent(pdk), pex);
+    assert.deepEqual(post.instances.filter((i) => "block" in i).map((i) => (i as { block: string }).block), [pex.name]);
   });
 }
 

@@ -169,7 +169,7 @@ const harden = (sdc: string) => {
   return hardenDigitalBlock({ netlist: counterJson(), context: a.context, timing: { corners: a.corners, sdc }, name: "ctr", floorplan: { utilization: 0.4 }, cdl: a.cdl, cellLef: a.cellLef });
 };
 
-test("GF180 hardened counter: end caps and tie fillers, clean SS/TT/FF STA, KLayout DRC and KLayout LVS", { skip: deckSkip, timeout: 1_800_000 }, () => {
+test("GF180 hardened counter: end caps and tie fillers, clean SS/TT/FF STA, KLayout DRC and KLayout LVS", { skip: deckSkip, timeout: 1_800_000 }, async () => {
   const h = harden(SDC);
   assert.ok(h.ok && h.macro, JSON.stringify(h.error));
   assert.deepEqual(h.sta.corners.map((c) => c.corner).sort(), ["ff", "ss", "tt"]);
@@ -195,7 +195,7 @@ test("GF180 hardened counter: end caps and tie fillers, clean SS/TT/FF STA, KLay
   const proj = mkdtempSync(join(tmpdir(), "lw-macro-signoff-"));
   try {
     writeMacroDir(proj, h.macro.manifest, h.macro.files);
-    const saved = signoffMacro(proj, layout.name, pdk, { checks: DECKS });
+    const saved = await signoffMacro(proj, layout.name, pdk, { checks: DECKS });
     assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => `${r.summary} ${r.findings.slice(0, 3).map((f) => f.message).join("; ")}`).join("\n"));
     assert.ok(saved.recorded);
     placeMacroInParent(pdk, proj, layout.name, DECKS);

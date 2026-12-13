@@ -11,9 +11,9 @@ import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { buildTapeoutBundle, cellPinDirections, sha256Hex, unpackZip } from "../core/tapeout.ts";
 import { buildSignoffJob, readSignoffRun, signoffChecks } from "../core/signoff.ts";
-import { runSignoffJob } from "../core/physical-tools.ts";
+import { runSignoffJobs } from "../core/physical-tools.ts";
 import { techDir } from "../core/pdk-node.ts";
-import { benchSources, toCircuit } from "../core/model/circuit.ts";
+import { benchSources, layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
 import { exportXschem } from "../core/model/xschem.ts";
@@ -107,10 +107,10 @@ export const exportTools: ToolDef[] = [
       } else r.warnings.unshift(`The XSPICE model was not set as the view of ${m.manifest.cellName}: ${res.errors.join("; ")}`);
     }
     // signoff: the saved macro through the package's DRC and LVS decks at once.
-    const signoff = saved && a.signoff ? macroSignoffJson(signoffMacro(server.opts.projectDir!, m.manifest.cellName, pdk)) : undefined;
+    const signoff = saved && a.signoff ? macroSignoffJson(await signoffMacro(server.opts.projectDir!, m.manifest.cellName, pdk)) : undefined;
     return { json: { ok: signoff ? signoff.clean : true, engine: r.engine, ...macroSummary(m.manifest), synthesis: r.stat, steps: r.harden.steps, worstSlack, equivalence, ...extras, warnings: r.warnings.slice(0, 20), ...(written.length ? { written } : {}), saved, ...(modelView ? { modelView } : {}), ...(signoff ? { signoff } : {}) } };
   }),
-  defTool("signoff_macro", (server, a) => {
+  defTool("signoff_macro", async (server, a) => {
     if (!server.opts.projectDir && !server.appProject) throw new ToolError("signoff_macro reads macros/<cell>/ from the project folder: start the server with --project <dir>.");
     if (typeof a.cell !== "string" || !a.cell) throw new ToolError("Say which macro: cell, the name of a folder in macros/.");
     const project = server.store.read();
@@ -118,16 +118,16 @@ export const exportTools: ToolDef[] = [
     const minutes = a.timeoutMinutes === undefined ? 60 : num(a.timeoutMinutes, "timeoutMinutes");
     let r: MacroSignoffResult;
     try {
-      r = signoffMacro((server.opts.projectDir ?? server.appProject)!, a.cell, pdk, { ...(typeof a.checks === "string" && a.checks ? { checks: a.checks.split(",").map((c: string) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
+      r = await signoffMacro((server.opts.projectDir ?? server.appProject)!, a.cell, pdk, { ...(typeof a.checks === "string" && a.checks ? { checks: a.checks.split(",").map((c: string) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
     } catch (e) {
       throw new ToolError((e as Error).message);
     }
     return { json: macroSignoffJson(r) };
   }),
-  defTool("build_tapeout_bundle", (server, a) => {
+  defTool("build_tapeout_bundle", async (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
@@ -145,13 +145,14 @@ export const exportTools: ToolDef[] = [
       try {
         dir = techDir(t.pdk);
       } catch {}
-      signoff = signoffChecks(t.pdk)
+      const jobs = signoffChecks(t.pdk)
         .filter((c) => c.kind === "drc" || c.kind === "lvs")
-        .map((c) => {
-          const job = buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit });
-          const r = readSignoffRun(job, runSignoffJob(job, { techDir: dir }));
-          return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
-        });
+        .map((c) => buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit }));
+      const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir }) : [];
+      signoff = jobs.map((job, i) => {
+        const r = readSignoffRun(job, runs[i]);
+        return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
+      });
       rt.signoff = { layout, runs: signoff };
     }
     const shuttle = a.shuttle ?? defaultShuttleForPdk(t.pdk, layout);

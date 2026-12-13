@@ -3438,7 +3438,7 @@
           "report": "{report}",
           "topcell": "{cell}",
           "log": "drc.log",
-          "run_mode": "flat",
+          "run_mode": "deep",
           "drc_json": "{tech}/klayout/drc/rule_decks/sg13g2_tech_default.json"
         }
       },
@@ -3452,7 +3452,7 @@
           "report": "{report}",
           "topcell": "{cell}",
           "log": "drc.log",
-          "run_mode": "flat",
+          "run_mode": "deep",
           "drc_json": "{tech}/klayout/drc/rule_decks/sg13g2_tech_default.json"
         }
       },

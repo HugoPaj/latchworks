@@ -42,17 +42,17 @@ import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
 import { acMeasures, bode, stbMeasures } from "../core/measure.ts";
 import { buildNetlist } from "../core/netlist.ts";
-import { backAnnotate, backAnnotatePorts, extractParasiticSubckt } from "../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, observedNets } from "../core/pex.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
-import { emToolLaunch, runEmJob, runSignoffJob } from "../core/physical-tools.ts";
+import { emToolLaunch, runEmJob, runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { calibrateRfToFastHenry, EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
 import { buildRfCell, emModelIntoCell, rfModelIntoProject, rfRequestFromArgs } from "../core/rf-cell.ts";
 import { parseQuantity, patchProject, type PatchOp } from "../core/agent-ops.ts";
 import { generateRfProbeFrame } from "../core/pad-ring-rf.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
-import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, signoffFindingLine, type SignoffReport } from "../core/signoff.ts";
+import { buildMagicPexJob, buildSignoffJob, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, signoffFindingLine, type SignoffJob, type SignoffReport } from "../core/signoff.ts";
 import type { Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
@@ -72,7 +72,7 @@ import type { MacroFiles, MacroManifest } from "../core/digital-macro.ts";
 import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, undrivenInputsNote, type Issue } from "../core/model/checks.ts";
-import { baseSubcktName, benchSources, toCircuit } from "../core/model/circuit.ts";
+import { baseSubcktName, benchSources, layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { blockViewRows, configuredForRun, isEmptyViewConfig } from "../core/model/view-config.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
@@ -450,7 +450,7 @@ export interface PostLayout {
   transform: (c: Circuit) => Circuit;
   summary: {
     /** Where the layout came from: the cell's saved layout, the core of the one placed in a harness, or a fresh one from the generator. */
-    layout: "saved" | "harness core" | "generated";
+    layout: "saved" | "harness core" | "pad ring core" | "generated";
     extraction: PexKind;
     /** Loop probes kept as a break, so the loop-gain analysis runs on the laid-out circuit. */
     loopBreaks: string[];
@@ -460,23 +460,24 @@ export interface PostLayout {
 
 /**
  * The extraction a post-layout run simulates in place of the laid-out devices: of the cell's
- * saved layout (the core of one placed in a harness; a pad-ring chip is not simulated), else of
+ * saved layout (the core of one placed in a harness or inside a pad ring), else of
  * a generated one, by the built-in extraction (which keeps a loop-gain analysis's probe as a
  * break) or by the package's Magic deck. Throws with what to do when Magic cannot run.
  */
 export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob } = {}): PostLayout {
   const pdk = env.pdk as LoadedPdk;
-  const circuit = toCircuit(cell, env).circuit;
-  const saved = cell.layout && !cell.layout.chip ? cell.layout : undefined;
+  const circuit = layoutCircuit(cell, env).circuit;
+  // The pads, the seal ring and a shuttle's frame carry no device of the cell: the core is simulated.
+  const coreOf = (l: LayoutCell) => (l.chip ? removePadRing(l) : l.harness ? harnessCore(l) : l);
+  const saved = cell.layout;
   // A cell with no layout of its own (a testbench around a block) is generated with each block's
-  // saved layout in place, so the run sees the layout that block is signed off with.
-  // (A block placed in a shuttle harness is its core.)
-  const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && !c.layout.chip && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
-  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), c.layout!.harness ? harnessCore(c.layout!) : c.layout!])) } : {}) });
-  const from: PostLayout["summary"]["layout"] = saved ? (saved.harness ? "harness core" : "saved") : "generated";
+  // saved layout in place (its core), so the run sees the layout that block is signed off with.
+  const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
+  const layout = saved ? coreOf(saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), coreOf(c.layout!)])) } : {}) });
+  const from: PostLayout["summary"]["layout"] = saved ? (saved.chip ? "pad ring core" : saved.harness ? "harness core" : "saved") : "generated";
   // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
   const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
-  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}` : from === "saved" ? "the saved layout" : "the core of the saved layout (in its harness)";
+  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}` : from === "saved" ? "the saved layout" : from === "pad ring core" ? "the core of the saved layout (inside its pad ring)" : "the core of the saved layout (in its harness)";
   if (opts.pex === "magic") {
     const job = buildMagicPexJob({ pdk, layout });
     const run = (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) });
@@ -494,7 +495,7 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
       summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${report.note?.startsWith("Magic's resistance extraction crashed") ? "; Magic's resistance extraction crashed on this layout, so it has the wiring capacitance only" : ""}${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with --pex builtin)" : ""}` },
     };
   }
-  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
+  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit, { observe: observedNets(cell.specs?.measurements ?? []) }) });
   const breaks = (pex.loopBreaks ?? []).map((b) => b.probe);
   return {
     layout,
@@ -603,12 +604,25 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   return missingEngine ? 2 : failed ? 1 : 0;
 }
 
+/** The package's decks on their jobs, side by side (`runSignoffJobs`), read back in the jobs' order. */
+async function runDecks(jobs: SignoffJob[], pdk: LoadedPdk, timeoutMs: number): Promise<SignoffReport[]> {
+  if (!jobs.length) return [];
+  const runs = await runSignoffJobs(jobs, { techDir: techDir(pdk), timeoutMs });
+  return jobs.map((job, i) => readSignoffRun(job, runs[i]));
+}
+
+/** A finding on one line: its rule, its message, where, and what to do. */
+function findingText(v: SignoffReport["findings"][number]): string {
+  const msg = v.message.trim().replace(/\.$/, "");
+  return `${v.rule}: ${msg}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`;
+}
+
 /**
  * Physical sign-off of each cell's generated layout: the built-in DRC and LVS, then the PDK's
  * own decks in Magic, KLayout and Netgen. Exit 1 on a violation or a deck that stopped,
  * 2 when a program or the decks are not installed (and nothing else failed).
  */
-function cmdSignoff(a: Args, io: Io): number {
+async function cmdSignoff(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const all = signoffChecks(pdk);
   // --timeout minutes per deck step: a whole chip with fill takes Magic far longer than a block.
@@ -620,7 +634,7 @@ function cmdSignoff(a: Args, io: Io): number {
   const out: { cell: string; devices: number; builtin: { drc: number; lvs: boolean; lvsVerdict: string; lvsSummary: string; noLayout: { id: string; what: string; fix: string }[] }; note: string | null; reports: SignoffReport[] }[] = [];
   let failing = false, missing = false;
   for (const cell of cells) {
-    const { circuit } = toCircuit(cell, env);
+    const { circuit } = layoutCircuit(cell, env);
     const layout = finishLayout(cellLayout(cell, circuit, pdk, a.dir), pdk, a);
     // Devices in placed sub-cells count: a cell of blocks has none of its own.
     const devices = flattenLayout(layout).devices.length;
@@ -631,10 +645,7 @@ function cmdSignoff(a: Args, io: Io): number {
     // on a die (--die), on fill (--fill, or fill saved with the layout) and on a chip with its pad ring.
     const wholeChip = a.flags.die !== undefined || !!a.flags.fill || !!layout.chip || layout.shapes.some((s) => s.role === "fill");
     const checks = all.filter((c) => (want.length ? want.includes(c.check) : c.kind !== "density" || wholeChip));
-    const reports = checks.map((c) => {
-      const job = buildSignoffJob(c.check, { pdk, layout, circuit });
-      return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: minutes * 60_000 }));
-    });
+    const reports = await runDecks(checks.map((c) => buildSignoffJob(c.check, { pdk, layout, circuit })), pdk, minutes * 60_000);
     if (drc.length || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean))) failing = true;
     if (reports.some((r) => r.status === "missing")) missing = true;
     const note = signoffCoverageNote(pdk, layout);
@@ -650,7 +661,7 @@ function cmdSignoff(a: Args, io: Io): number {
         if (r.note) io.out.push(`    ${r.note}`);
         // A run that failed: the tool's own words (the fix points at them).
         if (r.status === "failed" && r.log) for (const l of simLogExcerpt(r.log, 15)) io.out.push(`    | ${l}`);
-        for (const v of r.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
+        for (const v of r.findings.slice(0, 10)) io.out.push(`    ${findingText(v)}`);
         if (r.findings.length > 10) io.out.push(`    and ${r.findings.length - 10} more; use --json for all of them`);
       }
       if (note) io.out.push(`  Note: ${note}`);
@@ -663,11 +674,11 @@ function cmdSignoff(a: Args, io: Io): number {
 }
 
 /** `signoff --macro`: a saved hardened macro alone, its GDS as saved, through the package's DRC and LVS decks (or --check). */
-function signoffMacroCmd(a: Args, io: Io, pdk: LoadedPdk, minutes: number): number {
+async function signoffMacroCmd(a: Args, io: Io, pdk: LoadedPdk, minutes: number): Promise<number> {
   const name = a.flags.macro as string;
-  let r: ReturnType<typeof signoffMacro>;
+  let r: Awaited<ReturnType<typeof signoffMacro>>;
   try {
-    r = signoffMacro(resolve(a.dir), name, pdk, { ...(typeof a.flags.check === "string" ? { checks: a.flags.check.split(",").map((c) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
+    r = await signoffMacro(resolve(a.dir), name, pdk, { ...(typeof a.flags.check === "string" ? { checks: a.flags.check.split(",").map((c) => c.trim()).filter(Boolean) } : {}), timeoutMs: minutes * 60_000 });
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
@@ -681,7 +692,7 @@ function signoffMacroCmd(a: Args, io: Io, pdk: LoadedPdk, minutes: number): numb
       io.out.push(`  ${x.summary}${x.fix ? ` ${x.fix}` : ""}`);
       if (x.note) io.out.push(`    ${x.note}`);
       if (x.status === "failed" && x.log) for (const l of simLogExcerpt(x.log, 15)) io.out.push(`    | ${l}`);
-      for (const v of x.findings.slice(0, 10)) io.out.push(`    ${v.rule}: ${v.message}${v.bbox ? ` at (${(v.bbox.x1 / 1000).toFixed(3)}, ${(v.bbox.y1 / 1000).toFixed(3)}) µm` : ""}. ${v.fix}`);
+      for (const v of x.findings.slice(0, 10)) io.out.push(`    ${findingText(v)}`);
       if (x.findings.length > 10) io.out.push(`    and ${x.findings.length - 10} more; use --json for all of them`);
     }
     if (r.recorded) io.out.push(`  recorded in ${relative(resolve(a.dir), r.recorded)}`);
@@ -720,7 +731,7 @@ function cmdDensity(a: Args, io: Io): number {
   const saved = new Map<Cell, LayoutCell>();
   let failing = false;
   for (const cell of cells) {
-    const { circuit } = toCircuit(cell, env);
+    const { circuit } = layoutCircuit(cell, env);
     const drawn = cellLayout(cell, circuit, pdk, a.dir);
     if (!drawn.devices.length && !drawn.refs?.length) continue;
     const area = dieOf(a, drawn);
@@ -842,7 +853,7 @@ export function safeExportPath(outDir: string, rawName: string): string {
   return target;
 }
 
-function cmdExport(a: Args, io: Io): number {
+async function cmdExport(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const format = a.flags.format;
   const out = a.flags.out;
@@ -871,23 +882,23 @@ function cmdExport(a: Args, io: Io): number {
         written.push(f);
       }
     } else if (format === "gds" || format === "oasis") {
-      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk, a.dir);
+      const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
       writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
       written.push(f);
     } else if (format === "lef") {
-      const layout = cellLayout(cell, toCircuit(cell, env).circuit, pdk, a.dir);
+      const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
       writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
       written.push(f);
     } else if (format === "lib") {
-      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk }, constraintsOf(cell));
+      const layout = generateLayoutFromCell(layoutCircuit(cell, env).circuit, { pdk }, constraintsOf(cell));
       const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lib`);
       writeFileSync(f, generateLiberty(lib));
       written.push(f);
     } else if (format === "tapeout") {
-      const circuit = toCircuit(cell, env).circuit;
+      const circuit = layoutCircuit(cell, env).circuit;
       const layout = cellLayout(cell, circuit, pdk, a.dir);
       const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
       const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
@@ -895,16 +906,13 @@ function cmdExport(a: Args, io: Io): number {
       const clockMHz = str("clock") !== undefined ? Number(str("clock")) : undefined;
       if (clockMHz !== undefined && !(clockMHz > 0)) throw new UsageError("--clock takes the clock's frequency in MHz, a number above 0 (for example --clock 50).");
       // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
+      const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
       const signoff = a.flags.signoff
-        ? signoffChecks(pdk)
-            .filter((c) => c.kind === "drc" || c.kind === "lvs")
-            .map((c) => {
-              const job = buildSignoffJob(c.check, { pdk, layout, circuit });
-              const r = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: minutes * 60_000 }));
-              // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
-              if (r.status !== "ran") throw new UsageError(`${c.title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
-              return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
-            })
+        ? (await runDecks(decks.map((c) => buildSignoffJob(c.check, { pdk, layout, circuit })), pdk, minutes * 60_000)).map((r, i) => {
+            // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
+            if (r.status !== "ran") throw new UsageError(`${decks[i].title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+            return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
+          })
         : undefined;
       const bundle = buildTapeoutBundle({
         shuttle,
@@ -1061,7 +1069,7 @@ function parsePads(spec: string): PadRequest[] {
  * foundry decks with --check), writes the GDS to --out and, with --save, stores the chip as the
  * cell's layout. --remove puts the core back. Exit 1 when a check fails.
  */
-function cmdPadring(a: Args, io: Io): number {
+async function cmdPadring(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
   if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
@@ -1075,7 +1083,7 @@ function cmdPadring(a: Args, io: Io): number {
   }
   const info = chipFinishing(pdk);
   if (!info.padRing) throw new UsageError(info.padRingNote!);
-  const { circuit } = toCircuit(cell, env);
+  const { circuit } = layoutCircuit(cell, env);
   // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
   const core = cell.layout ? addSupplyPins(chipCore(cell.layout), supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to put a pad ring around. Draw a schematic with devices first.`);
@@ -1096,10 +1104,7 @@ function cmdPadring(a: Args, io: Io): number {
   const chip = ring.layout;
   const drc = runDrc(chip);
   const lvs = runLvs(circuit, chip, { pdk });
-  const reports = wantedChecks(a, pdk).map((c) => {
-    const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: chip, circuit });
-    return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
-  });
+  const reports = await runDecks(wantedChecks(a, pdk).map((c) => buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: chip, circuit })), pdk, 3_600_000);
   let file: string | undefined;
   if (a.flags.out !== undefined) {
     if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
@@ -1150,7 +1155,7 @@ function cmdRoute(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
   const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
   if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
-  const { circuit } = toCircuit(cell, env);
+  const { circuit } = layoutCircuit(cell, env);
   const start = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (start.harness || start.chip) throw new UsageError(`${cell.name}'s layout is placed in a ${start.harness ? "harness" : "pad ring"}; route its core cell instead.`);
   const list = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string).split(",").map((x) => x.trim()).filter(Boolean) : undefined);
@@ -1199,8 +1204,8 @@ function cmdPlace(a: Args, io: Io): number {
     }
     return out;
   };
-  const { circuit } = toCircuit(cell, env);
-  const layoutOf = (c: typeof cell) => c.layout ?? generateLayoutFromCell(toCircuit(c, env).circuit, { pdk }, constraintsOf(c));
+  const { circuit } = layoutCircuit(cell, env);
+  const layoutOf = (c: typeof cell) => c.layout ?? generateLayoutFromCell(layoutCircuit(c, env).circuit, { pdk }, constraintsOf(c));
   const start = layoutOf(cell);
   const modes = [str("child") !== undefined, str("array") !== undefined, str("delete") !== undefined].filter(Boolean).length;
   if (modes !== 1) throw new UsageError("place needs one of --child <cell> (place it), --id <name> --array RxC (copy a placement), or --delete <name> (remove one).");
@@ -1219,7 +1224,7 @@ function cmdPlace(a: Args, io: Io): number {
       const at = pair("at") ?? null;
       // A macro's pins take the nets of the schematic's block of it (by port name), unless --nets says otherwise.
       const place = { ...(str("id") ? { id: str("id")! } : {}), ...(nets() ? { nets: nets()! } : {}), rot: rot as 0 | 90 | 180 | 270, mirror: !!a.flags.mirror, ...(child ? { source: child.id } : {}) };
-      const r = macro ? placeMacro(start, macro, at, toCircuit(cell, env).circuit, place) : placeSubcell(start, def, at ?? { x: start.bbox.x2 + (start.devices.length || start.refs?.length ? 10 * start.lambda : 0), y: start.bbox.y1 }, place);
+      const r = macro ? placeMacro(start, macro, at, layoutCircuit(cell, env).circuit, place) : placeSubcell(start, def, at ?? { x: start.bbox.x2 + (start.devices.length || start.refs?.length ? 10 * start.lambda : 0), y: start.bbox.y1 }, place);
       next = r.layout;
       added = [r.id];
       what = `placed ${macro ? "the hardened macro " : ""}${def.name} as ${r.id}${macro ? " with access stubs to its pins (route them with cli route)" : ""}`;
@@ -1267,7 +1272,7 @@ function cmdPlace(a: Args, io: Io): number {
  * the foundry decks with --check), writes the GDS to --out and, with --save, stores it as the
  * cell's layout; --remove puts the core back. Exit 1 when a check fails.
  */
-function cmdHarness(a: Args, io: Io): number {
+async function cmdHarness(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
   if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
@@ -1283,7 +1288,7 @@ function cmdHarness(a: Args, io: Io): number {
   if (!list.length) throw new UsageError(harnessNote(pdk)!);
   const id = typeof a.flags.harness === "string" ? a.flags.harness : list[0].id;
   if (!list.some((h) => h.id === id)) throw new UsageError(`The ${pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
-  const { circuit } = toCircuit(cell, env);
+  const { circuit } = layoutCircuit(cell, env);
   if (cell.layout?.chip) throw new UsageError(`${cell.name} is saved with a pad ring; the shuttle provides the pads. Remove it first (padring --remove), then place the core in the harness.`);
   const base = cell.layout?.harness ? harnessCore(cell.layout) : cell.layout;
   const core = base ? addSupplyPins(base, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
@@ -1311,10 +1316,7 @@ function cmdHarness(a: Args, io: Io): number {
   const top = placed.layout;
   const drc = runDrc(top);
   const lvs = runLvs(circuit, top, { pdk });
-  const reports = wantedChecks(a, pdk).map((c) => {
-    const job = buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: top, circuit });
-    return readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), timeoutMs: 3_600_000 }));
-  });
+  const reports = await runDecks(wantedChecks(a, pdk).map((c) => buildSignoffJob(c as Parameters<typeof buildSignoffJob>[0], { pdk, layout: top, circuit })), pdk, 3_600_000);
   let file: string | undefined;
   if (a.flags.out !== undefined) {
     if (typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
@@ -1362,7 +1364,7 @@ function constraintsOf(cell: Cell): { layoutConstraints?: Cell["layoutConstraint
 
 /** The layout a cell has: the stored one, else the one generated from its schematic (null without devices). */
 function layoutOf(cell: Cell, env: Env, pdk: LoadedPdk): { layout: LayoutCell; circuit: Circuit } | null {
-  const { circuit } = toCircuit(cell, env);
+  const { circuit } = layoutCircuit(cell, env);
   if (cell.layout) return { layout: cell.layout, circuit };
   const layout = generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   return layout.devices.length ? { layout, circuit } : null;
@@ -1459,7 +1461,7 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
   const points = a.flags.points !== undefined ? Number(a.flags.points) : undefined;
   if (points !== undefined && !(Number.isInteger(points) && points >= 2)) throw new UsageError(`--points takes a whole number of 2 or more (got "${String(a.flags.points)}").`);
   if (a.flags.out !== undefined && typeof a.flags.out !== "string") throw new UsageError("--out <dir> needs a folder.");
-  const layout = cell.layout ?? generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+  const layout = cell.layout ?? generateLayoutFromCell(layoutCircuit(cell, env).circuit, { pdk });
   if (!layout.shapes.length && !layout.refs?.length) throw new UsageError(`${cell.name} has no layout. Draw or insert one (Layout → RF), then extract again.`);
   const root = typeof a.flags.out === "string" ? resolve(a.flags.out) : undefined;
   const base = cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
@@ -1988,13 +1990,13 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "check") code = cmdCheck(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
-      else if (a.cmd === "signoff") code = cmdSignoff(a, io);
+      else if (a.cmd === "signoff") code = await cmdSignoff(a, io);
       else if (a.cmd === "density") code = cmdDensity(a, io);
-      else if (a.cmd === "export") code = cmdExport(a, io);
+      else if (a.cmd === "export") code = await cmdExport(a, io);
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
       else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
-      else if (a.cmd === "padring") code = cmdPadring(a, io);
-      else if (a.cmd === "harness") code = cmdHarness(a, io);
+      else if (a.cmd === "padring") code = await cmdPadring(a, io);
+      else if (a.cmd === "harness") code = await cmdHarness(a, io);
       else if (a.cmd === "place") code = cmdPlace(a, io);
       else if (a.cmd === "route") code = cmdRoute(a, io);
       else if (a.cmd === "diff-layout") code = cmdDiffLayout(a, io);

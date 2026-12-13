@@ -4,7 +4,7 @@
 
 import { placementBeside, moveRef as moveRefCore, placeMacro as placeMacroCore, placeSubcell, type MacroPlacement } from "../../../../core/layout-hierarchy.ts";
 import type { Circuit } from "../../../../core/netlist.ts";
-import { toCircuit } from "../../../../core/model/circuit.ts";
+import { layoutCircuit } from "../../../../core/model/circuit.ts";
 import { projectMacroLayouts } from "../macros.ts";
 import { foundryCellView } from "../../../../core/gds-import.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
@@ -92,7 +92,7 @@ export const hierarchyActions = {
     }
     let circuit: Circuit | null = null;
     try {
-      circuit = toCircuit(cell, d.env).circuit;
+      circuit = layoutCircuit(cell, d.env).circuit;
     } catch {
       // A schematic that does not netlist yet: the pins keep their own names.
     }

@@ -147,7 +147,7 @@ set_output_delay 0.5 -clock clk [all_outputs]
 set_false_path -from [get_ports rst_n]
 `;
 
-test("IHP hardened counter: clean SS/TT/FF STA, Magic DRC, KLayout DRC, Netgen LVS and KLayout LVS", { skip: deckSkip, timeout: 1_800_000 }, () => {
+test("IHP hardened counter: clean SS/TT/FF STA, Magic DRC, KLayout DRC, Netgen LVS and KLayout LVS", { skip: deckSkip, timeout: 1_800_000 }, async () => {
   const a = assets();
   const h = hardenDigitalBlock({ netlist: counterJson(), context: a.context, timing: { corners: a.corners, sdc: SDC }, name: "ctr", floorplan: { utilization: 0.4 }, cdl: a.cdl, cellLef: a.cellLef });
   assert.ok(h.ok && h.macro, JSON.stringify(h.error));
@@ -168,7 +168,7 @@ test("IHP hardened counter: clean SS/TT/FF STA, Magic DRC, KLayout DRC, Netgen L
   const proj = mkdtempSync(join(tmpdir(), "lw-macro-signoff-"));
   try {
     writeMacroDir(proj, h.macro.manifest, h.macro.files);
-    const saved = signoffMacro(proj, layout.name, pdk, { checks: DECKS });
+    const saved = await signoffMacro(proj, layout.name, pdk, { checks: DECKS });
     assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => `${r.summary} ${r.findings.slice(0, 3).map((f) => f.message).join("; ")}`).join("\n"));
     assert.ok(saved.recorded);
     placeMacroInParent(pdk, proj, layout.name, DECKS, undefined, { padRingDecks: ["lvs-klayout", "lvs-netgen", "drc-magic"] });

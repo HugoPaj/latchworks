@@ -781,6 +781,31 @@ export interface RowConflict {
   rightInst: string;
   reason: string;
   fix: string;
+  /** Every pattern of the cell (`rightInst`, also `leftInst`) comes too near the row's fixed shapes: move or flip it. */
+  fixed?: true;
+}
+
+/** Metal or cut fixed in a row (the power grid's via stacks and straps), in the row's coordinates (x as placed, y from the row's bottom). */
+export interface RowFixedShape extends Box {
+  layer: LayerName;
+}
+
+/** The first of the row's fixed shapes a pattern placed at `x` comes too near, or null. */
+function fixedClash(pattern: PinAccessPattern, x: number, fixed: RowFixedShape[], table: PinAccessTable, rules: DrcRules): string | null {
+  const cutL = table.accessViaLayer, routeL = table.firstRouteLayer;
+  const cutSp = rules.minSpacing[cutL] ?? 0;
+  for (const p of pattern.points) {
+    const pad = shift(p.pad, x);
+    const cut = p.direct ? null : shift(p.cut, x);
+    for (const f of fixed) {
+      if (cut && f.layer === cutL && !clear(cut, f, cutSp)) return `the ${cutL} cut of pin ${p.pin} closer than ${cutSp} nm to the power grid's ${cutL} at (${f.x1}, ${f.y1})`;
+      if (f.layer === routeL) {
+        const sp = spacingBetween(rules, routeL, pad, f);
+        if (!clear(pad, f, sp)) return `the ${routeL} landing of pin ${p.pin} closer than ${sp} nm to the power grid's ${routeL} at (${f.x1}, ${f.y1})`;
+      }
+    }
+  }
+  return null;
 }
 
 export type RowSelection = { ok: true; choices: RowPinChoice[]; score: number } | { ok: false; conflict: RowConflict };
@@ -828,7 +853,7 @@ function rowClash(
  * Cells without signal pins (fill, taps, end caps) are transparent. When no choice works, the
  * first pair of cells that cannot stand side by side is reported with what to do.
  */
-export function selectRowPinPatterns(row: RowPlacement[], table: PinAccessTable, rules: DrcRules): RowSelection {
+export function selectRowPinPatterns(row: RowPlacement[], table: PinAccessTable, rules: DrcRules, fixed: RowFixedShape[] = []): RowSelection {
   const byKey: Record<string, PinAccessEntry> = {};
   for (const e of table.entries) byKey[`${e.cell}\u0000${e.orientation}`] = e;
   const noAccess = new Set(table.noAccessCells);
@@ -843,6 +868,8 @@ export function selectRowPinPatterns(row: RowPlacement[], table: PinAccessTable,
       conflict: { leftInst: it.r.instName, rightInst: it.r.instName, reason: why, fix: `Replace ${it.r.instName} with a qualified cell, or place ${it.r.cell} in an orientation its LEF SYMMETRY allows.` },
     };
   }
+  // How far from a cell a fixed shape can still be too near one of its landings (a landing may run up to 1 µm past the cell).
+  const fixedReach = fixed.length ? Math.max(0, ...Object.values(rules.minSpacing).map((v) => v ?? 0), ...(rules.wideSpacing ?? []).map((r) => r.value)) + 1000 : 0;
   // dp over the pattern-bearing cells; state = pattern of the last one.
   type State = { score: number; from: number };
   const bearing = items.map((it, i) => ({ ...it, i })).filter((it) => it.entry);
@@ -851,8 +878,27 @@ export function selectRowPinPatterns(row: RowPlacement[], table: PinAccessTable,
   for (let k = 0; k < bearing.length; k++) {
     const cur = bearing[k];
     const states: State[] = [];
+    // The patterns the row's fixed shapes leave (only those near the cell are looked at).
+    const near = fixed.filter((f) => f.x2 > cur.r.x - fixedReach && f.x1 < cur.r.x + cur.entry!.width + fixedReach);
+    const fixedWhy = cur.entry!.patterns.map((pat) => (near.length ? fixedClash(pat, cur.r.x, near, table, rules) : null));
+    if (fixedWhy.length && fixedWhy.every((w) => w)) {
+      return {
+        ok: false,
+        conflict: {
+          leftInst: cur.r.instName,
+          rightInst: cur.r.instName,
+          fixed: true,
+          reason: `Every pin-access pattern of ${cur.r.instName} (${cur.r.cell}, ${cur.r.orientation}) comes too near the power grid: ${fixedWhy[0]}.`,
+          fix: `Move ${cur.r.instName} by a site or flip it, or move the power straps (layout.stdCells.powerGrid).`,
+        },
+      };
+    }
     for (let p = 0; p < cur.entry!.patterns.length; p++) {
       const pat = cur.entry!.patterns[p];
+      if (fixedWhy[p]) {
+        states.push({ score: -Infinity, from: -1 });
+        continue;
+      }
       if (!prev) {
         states.push({ score: pat.score, from: -1 });
         continue;
@@ -869,7 +915,7 @@ export function selectRowPinPatterns(row: RowPlacement[], table: PinAccessTable,
     }
     if (prev && states.every((s) => s.score === -Infinity)) {
       const reachable = table2[k - 1].findIndex((s) => s.score !== -Infinity);
-      const why = rowClash({ pattern: prev.entry!.patterns[reachable], entry: prev.entry, x: prev.r.x }, { pattern: cur.entry!.patterns[0], entry: cur.entry, x: cur.r.x }, table, rules);
+      const why = rowClash({ pattern: prev.entry!.patterns[reachable], entry: prev.entry, x: prev.r.x }, { pattern: cur.entry!.patterns[Math.max(0, fixedWhy.findIndex((w) => !w))], entry: cur.entry, x: cur.r.x }, table, rules);
       return {
         ok: false,
         conflict: {

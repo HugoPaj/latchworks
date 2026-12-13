@@ -9,7 +9,7 @@
 import type { Pdk, PdkStdCellRouteLayer } from "./pdk.ts";
 import { CUT_LINKS, METAL_STACK, deriveRules, type Box, type DrcRules, type LayerName } from "./layout-types.ts";
 import type { PnrRouteSegment } from "./digital-pnr.ts";
-import { metalIndex } from "./digital-util.ts";
+import { cmp, metalIndex } from "./digital-util.ts";
 
 export const BIG = 1e300;
 
@@ -367,6 +367,23 @@ export function routedNetShapes(net: Pick<RoutedNetGeometry, "segments" | "vias"
         const wired = net.segments.some((s) => s.layer === l.layer && (h ? s.y1 === c2 && s.y2 === c2 && Math.min(s.x1, s.x2) <= lo && Math.max(s.x1, s.x2) >= hi : s.x1 === c2 && s.x2 === c2 && Math.min(s.y1, s.y2) <= lo && Math.max(s.y1, s.y2) >= hi));
         if (!wired) continue;
         out.push({ layer: l.layer, box: h ? { x1: a.x1, y1: a.y1, x2: b.x2, y2: a.y2 } : { x1: a.x1, y1: a.y1, x2: a.x2, y2: b.y2 }, kind: "pad" });
+      }
+    }
+    // Two landings face to face on neighbouring tracks closer than the spacing (a jog of one pitch
+    // between two pins of one cell on one net, which the kernel cannot route otherwise): the gap
+    // between them is filled. No other net's metal can be there, as it would be too near both.
+    const across = new Map<string, Box[]>();
+    for (const b of pads) {
+      const k = h ? `${b.x1},${b.x2}` : `${b.y1},${b.y2}`;
+      (across.get(k) ?? across.set(k, []).get(k)!).push(b);
+    }
+    for (const k of [...across.keys()].sort(cmp)) {
+      const list = across.get(k)!.sort((a, b) => (h ? a.y1 - b.y1 : a.x1 - b.x1));
+      for (let i = 0; i + 1 < list.length; i++) {
+        const a = list[i], b = list[i + 1];
+        const lo = h ? a.y2 : a.x2, hi = h ? b.y1 : b.x1;
+        if (!(hi > lo && hi - lo < l.spacing)) continue;
+        out.push({ layer: l.layer, box: h ? { x1: a.x1, y1: lo, x2: a.x2, y2: hi } : { x1: lo, y1: a.y1, x2: hi, y2: a.y2 }, kind: "pad" });
       }
     }
   }

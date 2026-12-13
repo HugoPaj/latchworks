@@ -650,7 +650,9 @@ and IHP SG13G2, DRC and LVS can both run with KLayout alone. GF180MCU's DRC and 
 layer used in netlist extraction" on any DNWELL, the foundry's own bipolars included, and its
 LVS deck takes the labels inside the bipolar cells as names of the parent's nets. Its LVS
 schematic writes a bipolar with `m=N` as N parallel copies (`elements` maps `npn` and `pnp` to
-`Q`), which the deck combines like the N placed cells. They run from the layout workspace (**Verify → Sign-off**),
+`Q`), which the deck combines like the N placed cells. IHP SG13G2's DRC and antenna decks run deep too, for speed (a pad
+ring's DRC in a quarter of the flat run's time, with the same findings): a deep deck reports a
+finding in the cell it lies in, which the reader places back in the layout. They run from the layout workspace (**Verify → Sign-off**),
 from `node tools/cli.ts signoff <projectDir>`, and from the MCP tool
 `generate_and_verify_layout` with `signoff: true`. A deck that stops early is reported as
 stopped, never as clean.

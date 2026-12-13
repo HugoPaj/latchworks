@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { generateLayoutFromCell } from "../core/layout.ts";
 import { buildNetlist } from "../core/netlist.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
-import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, loopBreaks, netParasitics, parsePexStats, pexOnlyNets, rankParasiticNets } from "../core/pex.ts";
+import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, loopBreaks, observedNets, netParasitics, parsePexStats, pexOnlyNets, rankParasiticNets } from "../core/pex.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
@@ -120,6 +120,21 @@ test("the extraction must bring out every net the test bench drives: the ports a
   assert.throws(() => backAnnotate(circuit, short), /does not bring out in, which the rest of the circuit drives/);
   const full = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit) });
   assert.doesNotThrow(() => backAnnotate(circuit, full));
+});
+
+test("a net the specs read is brought out even when nothing on the bench loads it (a block's output)", () => {
+  const pdk = loadPdk(listPdkIds()[0]);
+  const nand = nand2Cell(pdk);
+  const bench = nand2BenchCell(nand);
+  const full = toCircuit(bench, { pdk, project: project(pdk, [nand, bench]) }).circuit;
+  const netsOf = (i: (typeof full.instances)[number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
+  // The bench with nothing on y but the block (and y no pin of the bench).
+  const circuit = { ...full, ports: [], instances: full.instances.filter((i) => "block" in i || !netsOf(i).includes("y")) };
+  assert.ok(!backAnnotatePorts(circuit).includes("y"));
+  assert.deepEqual(observedNets([{ signal: "v(y)" }, { signal: "i(vdd)" }, { signal: "a", reference: "b" }]), ["y", "a", "b"]);
+  assert.ok(backAnnotatePorts(circuit, { observe: ["Y"] }).includes("y"));
+  // A net no laid-out part touches is not one the extraction can bring out.
+  assert.ok(!backAnnotatePorts(circuit, { observe: ["nowhere"] }).includes("nowhere"));
 });
 
 test("a loop probe is a wire in the layout; a loop-gain analysis through it keeps it as a break in the extraction (its other side a port of its own)", () => {

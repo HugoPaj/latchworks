@@ -59,7 +59,7 @@ import { rankLayoutVariants, type LayoutVariantMetrics } from "../core/agent-exp
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { emCheck } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { layoutCircuit } from "../core/model/circuit.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { deviceCurrentsOf, generateOptionsFromArgs, pexPortsOf } from "./mcp-tools-layout.ts";
@@ -539,7 +539,7 @@ async function variantMetrics(name: string, project: Project, cellName: string, 
   const pdk = pdkOf(project.pdk.id);
   const cell = cellArg(project, cellName);
   const env: Env = { pdk, project };
-  const circuit = toCircuit(cell, env).circuit;
+  const circuit = layoutCircuit(cell, env).circuit;
   const v = verifySummary(circuit, layout, { pdk }, cell.layoutConstraints ?? layout.layoutConstraints);
   const cons = cell.layoutConstraints ?? layout.layoutConstraints ?? [];
   const bad = new Set(v.findings.filter((x) => x.severity === "error").map((x) => x.constraint));
@@ -593,14 +593,14 @@ export const copilotTools: ToolDef[] = [
   defTool("get_layout_constraints", (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     return { json: { cell: cell.name, ...constraintsReport(circuit, cell.layoutConstraints ?? [], rt.layout ?? cell.layout) } };
   }),
   defTool("set_layout_constraints", (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const action = String(a.action ?? "add");
     let list: LayoutConstraint[] = [...(cell.layoutConstraints ?? [])];
     const given: Record<string, any>[] = Array.isArray(a.constraints) ? a.constraints : [];
@@ -649,7 +649,7 @@ export const copilotTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     if (!Array.isArray(a.ops) || !a.ops.length) throw new ToolError("ops must be a non-empty list of layout operations.");
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const env = { pdk: t.pdk };
     const rt = runtimeOf(server, t.key(cell.name));
     const start = workingLayout(server, t, cell);
@@ -663,7 +663,7 @@ export const copilotTools: ToolDef[] = [
       const known = runtimeOf(server, t.key(child.name)).layout ?? child.layout;
       if (known) return { layout: known, source: child.id };
       try {
-        return { layout: generateLayoutFromCell(toCircuit(child, t.env).circuit, { pdk: t.pdk }, child.layoutConstraints?.length ? { layoutConstraints: child.layoutConstraints } : {}), source: child.id };
+        return { layout: generateLayoutFromCell(layoutCircuit(child, t.env).circuit, { pdk: t.pdk }, child.layoutConstraints?.length ? { layoutConstraints: child.layoutConstraints } : {}), source: child.id };
       } catch (e) {
         throw new ToolError(`place_cell: ${child.name} has no layout and none could be generated: ${(e as Error).message}`);
       }
@@ -741,7 +741,7 @@ export const copilotTools: ToolDef[] = [
   defTool("inspect_layout_digest", (server, a) => {
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
-    const circuit = toCircuit(cell, t.env).circuit;
+    const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const L = workingLayout(server, t, cell);
     const drc = runDrc(L);
@@ -790,7 +790,7 @@ export const copilotTools: ToolDef[] = [
         const e = em.fork(a.name, src, a.note, a.from ?? "live");
         const ecell = cellArg(e.project, cellName);
         const env: Env = { pdk: pdkOf(e.project.pdk.id), project: e.project };
-        const circuit = toCircuit(ecell, env).circuit;
+        const circuit = layoutCircuit(ecell, env).circuit;
         // Start from the source's working layout, or generate one with the options asked for.
         const srcRt = server.runtime.get(`${a.from ?? "live"}:${cellName}`);
         const regenerate = a.floorplan !== undefined || a.matchPairs !== undefined || a.guardRings !== undefined || a.addDummies !== undefined || a.pinEdges !== undefined || a.regenerate;
@@ -835,7 +835,7 @@ export const copilotTools: ToolDef[] = [
         server.store.write(replaceCell(live, next));
         runtimeOf(server, `live:${cellName}`).layout = layout;
         const env: Env = { pdk: pdkOf(live.pdk.id), project: live };
-        const lvs = runLvs(toCircuit(liveCell, env).circuit, layout, { pdk: env.pdk });
+        const lvs = runLvs(layoutCircuit(liveCell, env).circuit, layout, { pdk: env.pdk });
         return { json: { promoted: a.name, cell: cellName, saved: true, store: server.store.kind, lvs: { clean: lvs.clean, verdict: lvs.verdict, summary: lvs.summary }, note: lvs.clean ? "The experiment's layout is now the live cell's layout." : "Promoted, but LVS against the live schematic is not clean (the schematics differ): run patch_layout update_from_schematic." } };
       }
       case "list":

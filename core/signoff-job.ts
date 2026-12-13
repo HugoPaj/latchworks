@@ -66,9 +66,13 @@ function magicDrcScript(cell: string, style: string | undefined, abstracts = fal
     "set oscale [cif scale out]",
     `set f [open ${MAGIC_DRC_OUT} w]`,
     'puts $f "style\\t[drc list style]"',
-    "foreach {why boxes} [drc listall why] {",
-    "  foreach b $boxes {",
-    '    puts $f "rule\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
+    // `drc listall why` runs the rules again over the box to name each error: on a clean layout
+    // (no error areas, subcells included) that second pass is skipped, nearly half a pad ring's run.
+    "if {[drc listall count total] > 0} {",
+    "  foreach {why boxes} [drc listall why] {",
+    "    foreach b $boxes {",
+    '      puts $f "rule\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
+    "    }",
     "  }",
     "}",
     'puts $f "done"',
@@ -77,6 +81,13 @@ function magicDrcScript(cell: string, style: string | undefined, abstracts = fal
     "",
   ].join("\n");
 }
+
+/**
+ * Extraction for connectivity and devices only: LVS netlists (`ext2spice lvs`) and the antenna
+ * check use no parasitics, and extracting them is most of the time on a pad ring (one package's
+ * antenna run: 216 s to 48 s). Background DRC is off too: nothing reads it here.
+ */
+const MAGIC_EXTRACT_DEVICES_ONLY = ["drc off", "extract no capacitance", "extract no coupling", "extract no resistance", "extract no adjust", "extract no length"];
 
 /**
  * Magic's antenna check: extract the layout (in the run folder), run `antennacheck`, and write
@@ -88,6 +99,7 @@ function magicAntennaScript(cell: string): string {
     `load ${cell}`,
     "select top cell",
     "extract do local",
+    ...MAGIC_EXTRACT_DEVICES_ONLY,
     "extract all",
     // Extraction leaves its own feedback (a dummy transistor whose source and drain are one
     // node is "missing 1 terminal"): cleared, so only the antenna check's marks are read.
@@ -516,6 +528,7 @@ function magicBlackBoxExtractScript(cell: string, rename: string[] = []): string
     ...rename.map((s) => `cellname rename ${s} ${s}${FOUNDRY_RENAME}`),
     `load ${cell}`,
     "select top cell",
+    ...MAGIC_EXTRACT_DEVICES_ONLY,
     "extract all",
     "ext2spice lvs",
     "ext2spice blackbox on",
@@ -540,6 +553,7 @@ function magicExtractScript(cell: string, rename: string[] = []): string {
     ...rename.map((s) => `cellname rename ${s} ${s}${FOUNDRY_RENAME}`),
     `load ${cell}`,
     "select top cell",
+    ...MAGIC_EXTRACT_DEVICES_ONLY,
     "extract all",
     "ext2spice lvs",
     `ext2spice -o ${LVS_LAYOUT}`,

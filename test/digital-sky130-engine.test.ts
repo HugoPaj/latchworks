@@ -120,7 +120,7 @@ set_false_path -from [get_ports rst_n]
 `;
 
 for (const isolate of [false, true]) {
-  test(`SKY130 hardened counter${isolate ? " with its ground in the deep N-well" : ""}: clean SS/TT/FF STA, Magic DRC, KLayout DRC and Netgen LVS`, { skip: deckSkip, timeout: 1_800_000 }, () => {
+  test(`SKY130 hardened counter${isolate ? " with its ground in the deep N-well" : ""}: clean SS/TT/FF STA, Magic DRC, KLayout DRC and Netgen LVS`, { skip: deckSkip, timeout: 1_800_000 }, async () => {
     const a = assets();
     const h = hardenDigitalBlock({ netlist: counterJson(), context: a.context, timing: { corners: a.corners, sdc: SDC }, name: isolate ? "ctr_iso" : "ctr", floorplan: { utilization: 0.4 }, cdl: a.cdl, cellLef: a.cellLef, ...(isolate ? { isolateGround: true } : {}) });
     assert.ok(h.ok && h.macro, JSON.stringify(h.error));
@@ -142,7 +142,7 @@ for (const isolate of [false, true]) {
     const proj = mkdtempSync(join(tmpdir(), "lw-macro-signoff-"));
     try {
       writeMacroDir(proj, h.macro.manifest, h.macro.files);
-      const saved = signoffMacro(proj, layout.name, pdk);
+      const saved = await signoffMacro(proj, layout.name, pdk);
       assert.deepEqual(saved.reports.map((r) => [r.check, r.clean]), DECKS.map((d) => [d, true]), saved.reports.map((r) => r.summary).join("\n"));
       assert.equal(saved.clean, true);
       assert.deepEqual(readMacroSignoff(proj, layout.name)?.checks.map((c) => c.clean), DECKS.map(() => true));
@@ -154,7 +154,7 @@ for (const isolate of [false, true]) {
       assert.ok(x >= 0, "a cell driving q[0]");
       lines[x] = lines[x].replace(/ q(\[?)0(\]?) /, " q$11$2 ");
       writeFileSync(cdlFile, lines.join("\n"));
-      const broken = signoffMacro(proj, layout.name, pdk, { checks: ["lvs-netgen"] });
+      const broken = await signoffMacro(proj, layout.name, pdk, { checks: ["lvs-netgen"] });
       assert.deepEqual([broken.stale, broken.clean, broken.recorded], [true, false, null]);
     } finally {
       rmSync(proj, { recursive: true, force: true });

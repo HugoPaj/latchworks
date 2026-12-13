@@ -11,7 +11,7 @@ import { base64Bytes } from "../macros.ts";
 import { backend } from "../../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../../core/foundry-cells.ts";
 import { derived, pdkOf, useApp } from "../../store.ts";
-import { toCircuit } from "../../../../core/model/circuit.ts";
+import { layoutCircuit } from "../../../../core/model/circuit.ts";
 import type { Cell, Project } from "../../../../core/model/types.ts";
 import { type LayoutState, get, initialLayoutState, set } from "./state.ts";
 import { resetWorkerState } from "./worker-sync.ts";
@@ -38,7 +38,7 @@ export function withSupplyPins(project: Project, cell: Cell, layout: LayoutCell)
   if (!pdk || pdk.id !== layout.pdk) return layout;
   let out = layout;
   try {
-    out = addSupplyPins(layout, supplyNets(toCircuit(cell, { pdk, project }).circuit)).layout;
+    out = addSupplyPins(layout, supplyNets(layoutCircuit(cell, { pdk, project }).circuit)).layout;
   } catch {
     // A schematic that does not netlist yet: show the layout as saved.
   }
