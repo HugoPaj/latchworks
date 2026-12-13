@@ -15,7 +15,7 @@ import { writeGds } from "./gds.ts";
 import { generateLef, generateLiberty, guessPin, characterizeLibertyAnalytical, type LefDirection, type LefOptions, type LibertyLibrary } from "./macro-char.ts";
 import { cellPorts } from "./model/symbols.ts";
 import type { Cell } from "./model/types.ts";
-import { buildNetlist, type Circuit, type Subcircuit } from "./netlist.ts";
+import { buildNetlist, type Circuit, type SourceInstance, type Subcircuit } from "./netlist.ts";
 import { lvsNaming, type Pdk } from "./pdk.ts";
 import { formatTouchstone, rfResultToTouchstone, summarizeRf, touchstoneToRfResult, type RfResult, type TouchstoneData } from "./touchstone.ts";
 
@@ -225,6 +225,11 @@ export interface TapeoutBundleInput {
   layout: LayoutCell;
   /** The schematic as a core circuit: written as the SPICE netlist of the cell. */
   circuit?: Circuit;
+  /**
+   * The sources its test benches drive its pins with (`benchSources`), for the clock frequency a
+   * shuttle's info.yaml asks for when the cell itself has none.
+   */
+  benchSources?: SourceInstance[];
   /** A ready SPICE netlist (used instead of `circuit`). */
   spice?: string;
   /** Post-layout (PEX) subcircuit. */
@@ -543,7 +548,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   };
   // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its paths.
   const sub = layout.harness && pdk.layout?.harnesses?.[layout.harness.id]?.submission && !harnessSubmissionProblems(layout, pdk).length
-    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}), ...(input.clockHz !== undefined ? { clockHz: input.clockHz } : {}), ...(input.circuit ? { circuit: input.circuit } : {}) })
+    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}), ...(input.clockHz !== undefined ? { clockHz: input.clockHz } : {}), ...(input.circuit || input.benchSources?.length ? { circuit: { instances: [...(input.circuit?.instances ?? []), ...(input.benchSources ?? [])] } } : {}) })
     : null;
   if (sub) {
     for (const [path, content] of Object.entries(sub.files)) {

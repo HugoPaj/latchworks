@@ -4,8 +4,9 @@
 
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessSubmissionProblems } from "../core/harness-submission.ts";
-import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
+import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
+import { checkParasiticMismatch, couplingKey } from "../core/pex-budget.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -78,7 +79,7 @@ export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<
     ...(a.route !== undefined ? { route: !!a.route } : {}),
     ...(a.wiring !== undefined ? { wiring: oneOf(a.wiring, ["full", "no-channel", "devices-only"] as const, "wiring") } : {}),
     ...(a.diffusion !== undefined ? { diffusion: oneOf(a.diffusion, ["shared", "per-device", "per-finger"] as const, "diffusion") } : {}),
-    ...(a.floorplan && a.floorplan !== "row" ? { floorplan: a.floorplan as Floorplan } : {}),
+    ...(a.floorplan ? { floorplan: a.floorplan as Floorplan } : {}),
     ...(pinEdges && Object.keys(pinEdges).length ? { pinEdges } : {}),
     ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}),
     ...blockRowOptions(a, project),
@@ -153,7 +154,7 @@ export const layoutTools: ToolDef[] = [
     const out: Record<string, unknown> = {
       cell: cell.name,
       saved: !!a.save,
-      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.maxWidth !== undefined || gen.blockRows ? "block rows" : gen.floorplan ?? "row", ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
+      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.maxWidth !== undefined || gen.blockRows ? "block rows" : floorplanOf(gen), ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
       drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
       lvs: {
         clean: lvs.clean,
@@ -172,7 +173,16 @@ export const layoutTools: ToolDef[] = [
       const pexPorts = pexPortsOf(circuit, layout);
       if (a.pexMode !== undefined && a.pexMode !== "lumped" && a.pexMode !== "distributed") throw new ToolError('pexMode must be "lumped" or "distributed".');
       const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, ...(a.pexMode ? { mode: a.pexMode } : {}), ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
-      out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}) };
+      // Nets that should load alike (diff pairs, symmetric devices, a placed block's mirrored pins), from this extraction.
+      const cc: Record<string, number> = {};
+      const coupling: Record<string, number> = {};
+      for (const k of pex.coupling) {
+        cc[k.a] = (cc[k.a] ?? 0) + k.c;
+        cc[k.b] = (cc[k.b] ?? 0) + k.c;
+        coupling[couplingKey(k.a, k.b)] = (coupling[couplingKey(k.a, k.b)] ?? 0) + k.c;
+      }
+      const balance = checkParasiticMismatch(layout.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout, exclude: supplyNets(circuit) }).alerts;
+      out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}), ...(balance.length ? { unbalanced: balance.map((m) => ({ nets: [m.a, m.b], c_F: [sig(m.cA, 3), sig(m.cB, 3)], r_ohm: [sig(m.rA, 3), sig(m.rB, 3)], message: m.message, fix: m.fix })) } : {}) };
       if (a.simulate) {
         try {
           const engine = cell.sim.engine ?? "ngspice";
@@ -194,7 +204,7 @@ export const layoutTools: ToolDef[] = [
           out.prePost = {
             summary: cmp.summary,
             worst: cmp.worst,
-            ...(!lvs.clean ? { warning: "LVS is not clean: these post-layout numbers are of a circuit that differs from the schematic. Fix LVS first." } : {}),
+            ...(!lvs.clean ? { warning: "LVS is not clean: these post-layout numbers are of a circuit that differs from the schematic. Fix LVS first." } : pre.warnings[0]?.includes("no source, so") ? { warning: pre.warnings[0] } : {}),
             rows: cmp.rows.map((r) => ({ name: r.name, pre: sig(r.pre), post: sig(r.post), pct: sig(r.pct, 3), worse: r.worse, ...(r.passPost !== undefined ? { passPost: r.passPost } : {}) })),
             ...(lost.length ? { notMeasuredAfterLayout: lost.map((k) => ({ name: k, why: postR.why[k] ?? "The post-layout run gave no value." })) } : {}),
           };

@@ -898,7 +898,9 @@ export function netBudgets(cal: SpecBudgetCalibration, report: SpecRiskReport | 
 export interface MismatchPair {
   a: string;
   b: string;
-  source: "diff-pair" | "symmetry";
+  source: "diff-pair" | "symmetry" | "block";
+  /** The placed block whose symmetry pairs the nets (`source` "block"). */
+  block?: string;
   /** Total capacitance of each net (to ground and coupling, F) and their difference. */
   cA: number;
   cB: number;
@@ -910,6 +912,12 @@ export interface MismatchPair {
   dRPct: number;
   capFlagged: boolean;
   resFlagged: boolean;
+  /**
+   * The worst difference in coupling to one other net (its mirror image for a net of a pair):
+   * a clock wire that runs by one net of the pair only kicks it back alone, though the totals match.
+   */
+  coupling?: { net: string; partner: string; cA: number; cB: number };
+  couplingFlagged?: boolean;
   flagged: boolean;
   message: string;
   fix?: string;
@@ -929,25 +937,29 @@ export interface MismatchOptions {
   /** R mismatch flagged above both (default 5 % and 1 Ω). */
   resPct?: number;
   resAbsOhm?: number;
-  /** For symmetry pairs: the layout's devices and their nets. */
-  layout?: Pick<LayoutCell, "devices">;
+  /** For symmetry pairs: the layout's devices and their nets, and the blocks it places. */
+  layout?: Pick<LayoutCell, "devices" | "refs" | "library">;
   /** Nets never compared (supplies, ground). */
   exclude?: string[];
   preview?: PreviewDelta | PreviewDelta[] | null;
 }
 
-/** The net pairs a layout's constraints say should match: diff pairs, and the nets symmetric devices connect to. */
-export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, layout?: Pick<LayoutCell, "devices">, exclude: string[] = []): { a: string; b: string; source: "diff-pair" | "symmetry" }[] {
-  const out: { a: string; b: string; source: "diff-pair" | "symmetry" }[] = [];
+/**
+ * The net pairs a layout's constraints say should match: diff pairs, the nets symmetric devices
+ * connect to, and (`block`) the parent's nets on a placed block's pins that the block's own
+ * symmetry pairs (a comparator's outputs into its latch: the parent's wiring loads them too).
+ */
+export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, layout?: Pick<LayoutCell, "devices" | "refs" | "library">, exclude: string[] = []): { a: string; b: string; source: "diff-pair" | "symmetry" | "block"; block?: string }[] {
+  const out: { a: string; b: string; source: "diff-pair" | "symmetry" | "block"; block?: string }[] = [];
   const seen = new Set<string>();
   const skip = new Set(exclude.map(lcKey));
   for (const c of constraints ?? []) if (c.kind === "net" && c.role === "supply") skip.add(lcKey(c.net));
-  const add = (a: string, b: string, source: "diff-pair" | "symmetry") => {
+  const add = (a: string, b: string, source: "diff-pair" | "symmetry" | "block", block?: string) => {
     if (!a || !b || lcKey(a) === lcKey(b) || skip.has(lcKey(a)) || skip.has(lcKey(b))) return;
     const k = couplingKey(lcKey(a), lcKey(b));
     if (seen.has(k)) return;
     seen.add(k);
-    out.push({ a, b, source });
+    out.push({ a, b, source, ...(block ? { block } : {}) });
   };
   for (const c of constraints ?? []) if (c.kind === "net" && c.role === "diff-pair" && c.partnerNet) add(c.net, c.partnerNet, "diff-pair");
   const devs = new Map((layout?.devices ?? []).map((d) => [lcKey(d.id), d]));
@@ -963,6 +975,46 @@ export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, lay
       }
     }
   }
+  // A placed block's pairs, under the parent's names: its pins' nets, and its inner nets as the
+  // flattened layout names them (`X1/n1`), which the parent's wires over the block load too.
+  for (const r of layout?.refs ?? []) {
+    const child = layout?.library?.[r.cell];
+    if (!child) continue;
+    const nets = new Map(Object.entries(r.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+    const named = (n: string) => nets.get(lcKey(n)) ?? `${r.id}/${n}`;
+    for (const p of matchedNetPairs(child.layoutConstraints, child)) if (p.source !== "diff-pair") add(named(p.a), named(p.b), "block", r.id);
+  }
+  return out;
+}
+
+/**
+ * The nets a layout's symmetry maps onto themselves: those both devices of a pair share (a
+ * StrongARM's clock on its two resets) and those of its self-symmetric devices (the tail), with a
+ * placed block's under the parent's names. A pair's nets should couple to them alike. A
+ * transistor's bulk net (the supply, ground) is left out: it is coupled to everything, and its
+ * share is in the totals.
+ */
+export function selfMirroredNets(constraints: LayoutConstraint[] | undefined, layout?: Pick<LayoutCell, "devices" | "refs" | "library">): Set<string> {
+  const out = new Set<string>();
+  const devs = new Map((layout?.devices ?? []).map((d) => [lcKey(d.id), d]));
+  const bulk = new Set((layout?.devices ?? []).flatMap((d) => (d.nets.b !== undefined ? [lcKey(d.nets.b)] : [])));
+  for (const c of constraints ?? []) {
+    if (c.kind !== "symmetry") continue;
+    for (const [x, y] of c.pairs) {
+      const da = devs.get(lcKey(x)), db = devs.get(lcKey(y));
+      if (!da || !db) continue;
+      for (const [pin, n] of Object.entries(da.nets)) if (db.nets[pin] !== undefined && lcKey(db.nets[pin]) === lcKey(n)) out.add(lcKey(n));
+    }
+    for (const id of c.selfSymmetric ?? []) for (const n of Object.values(devs.get(lcKey(id))?.nets ?? {})) out.add(lcKey(n));
+  }
+  for (const r of layout?.refs ?? []) {
+    const child = layout?.library?.[r.cell];
+    if (!child) continue;
+    const nets = new Map(Object.entries(r.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+    for (const n of selfMirroredNets(child.layoutConstraints, child)) out.add(lcKey(nets.get(n) ?? `${r.id}/${n}`));
+    for (const d of child.devices) if (d.nets.b !== undefined) bulk.add(lcKey(nets.get(lcKey(d.nets.b)) ?? `${r.id}/${d.nets.b}`));
+  }
+  for (const n of bulk) out.delete(n);
   return out;
 }
 
@@ -970,9 +1022,41 @@ export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, lay
  * Parasitic mismatch of the nets that should match (differential pairs and the nets of
  * symmetric devices), straight from the snapshot: no simulation needed.
  */
-export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefined, snapshot: Pick<FastPexSnapshot, "nets"> | null, opts: MismatchOptions = {}): MismatchReport {
+export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefined, snapshot: (Pick<FastPexSnapshot, "nets"> & Partial<Pick<FastPexSnapshot, "coupling">>) | null, opts: MismatchOptions = {}): MismatchReport {
   const capPct = opts.capPct ?? 0.05, capAbs = opts.capAbsF ?? 0.5e-15, resPct = opts.resPct ?? 0.05, resAbs = opts.resAbsOhm ?? 1;
   const nets = new Map(Object.entries(snapshot?.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
+  const matched = matchedNetPairs(constraints, opts.layout, opts.exclude);
+  // Coupling by net, and each paired net's mirror image, for the per-neighbour comparison.
+  const couple = new Map<string, Map<string, number>>();
+  for (const [k, c] of Object.entries(snapshot?.coupling ?? {})) {
+    const [x, y] = k.split("|").map(lcKey);
+    if (!x || !y) continue;
+    for (const [p, q] of [[x, y], [y, x]]) {
+      const m = couple.get(p) ?? new Map<string, number>();
+      m.set(q, (m.get(q) ?? 0) + c);
+      couple.set(p, m);
+    }
+  }
+  const selfNets = selfMirroredNets(constraints, opts.layout);
+  // Nets never compared (`exclude`: the supplies); a bulk net is already left out of `selfNets`.
+  const skip = new Set((opts.exclude ?? []).map(lcKey));
+  const mirrorOf = new Map<string, string>();
+  for (const p of matched) {
+    mirrorOf.set(lcKey(p.a), lcKey(p.b));
+    mirrorOf.set(lcKey(p.b), lcKey(p.a));
+  }
+  const worstCoupling = (a: string, b: string): MismatchPair["coupling"] => {
+    const ca = couple.get(lcKey(a)), cb = couple.get(lcKey(b));
+    if (!ca && !cb) return undefined;
+    let worst: MismatchPair["coupling"];
+    for (const x of new Set([...(ca?.keys() ?? []), ...[...(cb?.keys() ?? [])].map((y) => mirrorOf.get(y) ?? y)])) {
+      if (x === lcKey(a) || x === lcKey(b) || !selfNets.has(x) || skip.has(x)) continue;
+      const px = mirrorOf.get(x) ?? x;
+      const va = ca?.get(x) ?? 0, vb = cb?.get(px) ?? 0;
+      if (!worst || Math.abs(va - vb) > Math.abs(worst.cA - worst.cB)) worst = { net: x, partner: px, cA: va, cB: vb };
+    }
+    return worst;
+  };
   const previews = opts.preview ? (Array.isArray(opts.preview) ? opts.preview : [opts.preview]) : [];
   const valueOf = (n: string, withPreview: boolean) => {
     const v = nets.get(lcKey(n));
@@ -985,15 +1069,29 @@ export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefin
         }
     return { c, r, known: !!v };
   };
-  const measure = (a: string, b: string, source: "diff-pair" | "symmetry", withPreview: boolean): MismatchPair | null => {
+  const measure = (a: string, b: string, source: "diff-pair" | "symmetry" | "block", withPreview: boolean, block?: string): MismatchPair | null => {
     const va = valueOf(a, withPreview), vb = valueOf(b, withPreview);
     if (!va.known && !vb.known) return null;
     const dC = Math.abs(va.c - vb.c), dR = Math.abs(va.r - vb.r);
     const dCPct = dC / Math.max(va.c, vb.c, 1e-30), dRPct = dR / Math.max(va.r, vb.r, 1e-30);
     const capFlagged = dCPct > capPct && dC > capAbs, resFlagged = dRPct > resPct && dR > resAbs;
     const heavier = va.c > vb.c ? a : b, longer = va.r > vb.r ? a : b;
-    const parts = [capFlagged ? `ΔC ${eng(dC, "F", 2)} (${(dCPct * 100).toFixed(0)}%)` : "", resFlagged ? `ΔR ${eng(dR, "Ω", 2)} (${(dRPct * 100).toFixed(0)}%)` : ""].filter(Boolean);
-    const flagged = capFlagged || resFlagged;
+    // A neighbour coupled to one net of the pair well over the other (by 0.2 fF and a third): a
+    // clock's kickback reaches one side only, which moves a comparator's offset more than its load.
+    const cw = worstCoupling(a, b);
+    const cd = cw ? Math.abs(cw.cA - cw.cB) : 0;
+    const couplingFlagged = !!cw && cd > 0.4 * capAbs && cd > Math.max(cw.cA, cw.cB) / 3;
+    const parts = [
+      capFlagged ? `ΔC ${eng(dC, "F", 2)} (${(dCPct * 100).toFixed(0)}%)` : "",
+      resFlagged ? `ΔR ${eng(dR, "Ω", 2)} (${(dRPct * 100).toFixed(0)}%)` : "",
+      couplingFlagged && cw ? `${a} couples ${eng(cw.cA, "F", 2)} to ${cw.net}, ${b} ${eng(cw.cB, "F", 2)} to ${cw.partner}` : "",
+    ].filter(Boolean);
+    const flagged = capFlagged || resFlagged || couplingFlagged;
+    const fixOf = () => {
+      const near = couplingFlagged && cw ? (cw.cA > cw.cB ? a : b) : "";
+      const which = capFlagged ? `${heavier} carries more wire or ${source === "block" ? "load" : "neighbours"}` : resFlagged ? `${longer} has the longer or narrower wiring` : `a wire of ${cw!.net === cw!.partner ? cw!.net : `${cw!.net} or ${cw!.partner}`} runs by ${near} more than by its partner (over ${source === "block" ? block : "the pair"} off its axis): route it on the axis or around`;
+      return source === "block" ? `Load ${a} and ${b} alike outside ${block}: the same wire lengths and load pins, and no other net routed over ${block} beside one of them (place what they drive centred under ${block}; bring a pin that must leave the other way out on ${block}'s side edge, pinEdges E or W); ${which}.` : `Route ${a} and ${b} alike: the same layers, lengths and vias (Route → Diff pair or Symmetric mode); ${which}.`;
+    };
     return {
       a,
       b,
@@ -1008,19 +1106,21 @@ export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefin
       dRPct,
       capFlagged,
       resFlagged,
+      ...(cw ? { coupling: cw, couplingFlagged } : {}),
       flagged,
-      message: flagged ? `${a} and ${b} (${source === "diff-pair" ? "differential pair" : "symmetric devices"}) are unbalanced: ${parts.join(", ")}.` : `${a} and ${b} are balanced (ΔC ${eng(dC, "F", 2)}, ΔR ${eng(dR, "Ω", 2)}).`,
-      ...(flagged ? { fix: `Route ${a} and ${b} alike: the same layers, lengths and vias (Route → Diff pair or Symmetric mode); ${capFlagged ? `${heavier} carries more wire or neighbours` : `${longer} has the longer or narrower wiring`}.` } : {}),
+      ...(block ? { block } : {}),
+      message: flagged ? `${a} and ${b} (${source === "diff-pair" ? "differential pair" : source === "block" ? `${block}'s mirrored pins` : "symmetric devices"}) are unbalanced: ${parts.join(", ")}.` : `${a} and ${b} are balanced (ΔC ${eng(dC, "F", 2)}, ΔR ${eng(dR, "Ω", 2)}).`,
+      ...(flagged ? { fix: fixOf() } : {}),
     };
   };
   const pairs: MismatchPair[] = [];
   let previewWarning: string | undefined;
-  for (const p of matchedNetPairs(constraints, opts.layout, opts.exclude)) {
-    const m = measure(p.a, p.b, p.source, true);
+  for (const p of matched) {
+    const m = measure(p.a, p.b, p.source, true, p.block);
     if (!m) continue;
     pairs.push(m);
     if (previews.length && m.flagged && previews.some((x) => lcKey(x.net) === lcKey(p.a) || lcKey(x.net) === lcKey(p.b))) {
-      const before = measure(p.a, p.b, p.source, false);
+      const before = measure(p.a, p.b, p.source, false, p.block);
       if (!before || m.dC > before.dC || m.dR > before.dR) {
         const mine = previews.find((x) => lcKey(x.net) === lcKey(p.a)) ? p.a : p.b;
         const other = mine === p.a ? p.b : p.a;

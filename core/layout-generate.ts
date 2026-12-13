@@ -35,6 +35,7 @@ import {
   type LayoutRef,
   type LayoutTerminal,
   type MatchedGroupConstraint,
+  type ModgenPattern,
   type SymmetryConstraint,
 } from "./layout-types.ts";
 import { bboxOf, ceil5, ceilGrid, flattenLayout, grow, refBoxOf, snap, snapGrid, withMappedPoints } from "./layout-spatial.ts";
@@ -122,7 +123,10 @@ export interface GenerateOptions {
   /**
    * "row" (default): every device in one row under the routing channel. "2d-rows": PMOS in a
    * row above the channel (facing down), NMOS and the rest below it, neighbouring wells merged.
-   * "symmetric": one row with the `symmetry` constraint's pairs mirrored about its axis.
+   * "symmetric": the `symmetry` constraint's pairs mirrored about its axis, in two rows mirrored
+   * about one axis (PMOS over the channel) when the cell has PMOS and other devices, else in one;
+   * a matched group that is a pair of the symmetry is split into halves either side of the axis
+   * (`splitModgen`). Left out: symmetric when the cell has a vertical symmetry constraint, else "row".
    */
   floorplan?: Floorplan;
   /**
@@ -304,6 +308,9 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   };
 
   const split = splitOf(opts);
+  // A matched pair that the symmetric floorplan also mirrors is split about its axis.
+  const sym = !only && floorplanOf(opts) === "symmetric" ? verticalSymmetry(constraints) : undefined;
+  const symPairs = new Set((sym?.pairs ?? []).flatMap(([a, b]) => (a === b ? [] : [`${a}|${b}`, `${b}|${a}`])));
   // Matched groups of transistors: one modgen each.
   for (const grp of groups) {
     const members = grp.devices.map((id) => mos.find((s) => s.id === id));
@@ -324,8 +331,20 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     try {
       const specs = members as MosSpec[];
       const wMin = findDevice(pdk, specs[0].device).params.w?.min;
-      units.push(oriented(mosModgen(rules, specs, grp.pattern, { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, tie: opts.bodyTies !== false, ...(split ? { split } : {}), group: grp.id, minFingerW: wMin ? Math.round(wMin * 1000) : undefined }), grp.devices));
+      const mg = { dummies: grp.dummies ?? !!opts.addDummies, guard: grp.guardRing ?? !!opts.guardRings, tie: opts.bodyTies !== false, ...(split ? { split } : {}), group: grp.id, minFingerW: wMin ? Math.round(wMin * 1000) : undefined };
+      let unsplit: string | undefined;
+      if (specs.length === 2 && symPairs.has(`${specs[0].id}|${specs[1].id}`)) {
+        const halves = splitModgen(rules, specs, grp.pattern, mg);
+        if (halves.units) {
+          units.push(...halves.units);
+          for (const s of specs) used.add(s.id);
+          continue;
+        }
+        unsplit = halves.why;
+      }
+      units.push(oriented(mosModgen(rules, specs, grp.pattern, mg), grp.devices));
       for (const s of specs) used.add(s.id);
+      if (unsplit) notes.push(`${grp.id}: ${unsplit} It is drawn whole, centred on the axis only when it is the one self-symmetric unit.`);
     } catch (e) {
       notes.push(`${grp.id}: ${(e as Error).message} Its devices are drawn one by one.`);
     }
@@ -664,16 +683,87 @@ export function putUnit(out: Placement, u: Unit, dx: number, dy: number, flipY =
   }
 }
 
+/** The floorplan a generation uses: the one asked for, else symmetric when the cell has a vertical symmetry constraint, else one row. */
+export function floorplanOf(opts: Pick<GenerateOptions, "floorplan" | "layoutConstraints">): Floorplan {
+  return opts.floorplan ?? (verticalSymmetry(opts.layoutConstraints ?? []) ? "symmetric" : "row");
+}
+
+/** The first vertical symmetry constraint: the one the symmetric floorplan mirrors about. */
+function verticalSymmetry(constraints: readonly { kind: string }[]): SymmetryConstraint | undefined {
+  return constraints.find((c): c is SymmetryConstraint => c.kind === "symmetry" && (c as SymmetryConstraint).axis === "vertical");
+}
+
+/**
+ * A matched pair of the symmetric floorplan's symmetry split into two modgens of half the fingers
+ * each, placed either side of the axis: the right one is the left one mirrored with the devices
+ * swapped (ABBA | BAAB), so the pair's nets mirror and, with a common-centroid pattern, each
+ * device's centroid is on the axis (a comparator's input pair, latch and loads stacked about one
+ * axis instead of side by side). Each device's finger count is doubled (each finger half as wide)
+ * until it splits evenly and each half draws in the pattern.
+ */
+export function splitModgen(rules: DrcRules, specs: MosSpec[], pattern: ModgenPattern, opts: Parameters<typeof mosModgen>[3]): { units?: Unit[]; why?: string } {
+  const grid = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const minW = Math.max(rules.minWidth.DIFF ?? 3 * rules.lambda, opts.minFingerW ?? 0);
+  // Widths per finger in a whole ratio are drawn as fingers of the narrowest, as mosModgen does.
+  const wMin = Math.min(...specs.map((s) => s.wf));
+  let eff = specs.every((s) => s.wf % wMin === 0) ? specs.map((s) => (s.wf === wMin ? s : { ...s, nf: s.nf * (s.wf / wMin), wf: wMin })) : specs;
+  if (eff.some((s) => s.nf % 2)) {
+    if (!eff.every((s) => s.wf % (2 * grid) === 0 && s.wf / 2 >= minW)) return { why: `to split it about the symmetry's axis each device needs an even finger count (nf × m), and its fingers are too narrow to halve. Give ${specs.map((s) => s.id).join(" and ")} an even nf, or wider fingers.` };
+    eff = eff.map((s) => ({ ...s, nf: s.nf * 2, wf: s.wf / 2 }));
+  }
+  const half = (s: MosSpec): MosSpec => ({ ...s, nf: s.nf / 2, wUm: s.wUm / 2 });
+  // A half the pattern cannot draw (a 2D common centroid needs an even count in each half) is
+  // tried again with every finger halved, while the fingers stay drawable.
+  for (let tries = 0; ; tries++) {
+    try {
+      const left = mosModgen(rules, eff.map(half), pattern, opts);
+      const right = mosModgen(rules, [...eff].reverse().map(half), pattern, opts);
+      // Each half's records stand for the whole device (one record per id once placed), with the
+      // fingers both halves draw (a half may draw more, narrower, than it was given).
+      const drawn = (id: string) => [left, right].reduce((n, u) => n + (u.devices.find((d) => d.id === id)?.fingers ?? 0), 0);
+      for (const u of [left, right]) {
+        u.devices = u.devices.map((d) => {
+          const s = specs.find((x) => x.id === d.id)!;
+          return { ...d, w: s.wUm * s.m, fingers: drawn(d.id), split: true };
+        });
+      }
+      left.half = { group: opts.group ?? specs.map((s) => s.id).join("|"), side: "left" };
+      right.half = { group: left.half.group, side: "right" };
+      return { units: [left, right] };
+    } catch (e) {
+      if (tries < 2 && eff.every((s) => s.wf % (2 * grid) === 0 && s.wf / 2 >= minW)) {
+        eff = eff.map((s) => ({ ...s, nf: s.nf * 2, wf: s.wf / 2 }));
+        continue;
+      }
+      // Each half draws half the fingers in the pattern, so a count that suits the whole modgen
+      // may not suit a half (a 2D common centroid needs an even count in each half).
+      return { why: `each half of a split about the symmetry's axis takes half of each device's fingers, and ${pattern} cannot draw that half (${(e as Error).message.replace(/\.$/, "")}). Give ${specs.map((s) => s.id).join(" and ")} a finger count (nf × m) that is a multiple of 4, or wider fingers.` };
+    }
+  }
+}
+
 /** The order and gaps of a symmetric row: the symmetry pairs mirrored about the middle of their section. */
-function symmetricRow(rules: DrcRules, units: Unit[], sym: SymmetryConstraint | undefined, notes: string[]): { units: Unit[]; gaps: number[] } {
+function symmetricRow(rules: DrcRules, units: Unit[], sym: SymmetryConstraint | undefined, notes: string[], all: Unit[] = units): { units: Unit[]; gaps: number[]; s0: number } {
   const lam = rules.lambda;
   const unitOf = (id: string) => units.findIndex((u) => u.devices.some((d) => d.id === id) || u.ref?.id === id);
+  // A device in the other row of a two-row floorplan is not missing.
+  const elsewhere = (id: string) => all.some((u) => !units.includes(u) && (u.devices.some((d) => d.id === id) || u.ref?.id === id));
   const taken = new Set<number>();
   const pairs: [number, number][] = [];
   const self: number[] = [];
   for (const [a, b] of sym?.pairs ?? []) {
+    // A modgen split about the axis: its halves are the pair.
+    const halves = units.flatMap((u, i) => (u.half && u.devices.some((d) => d.id === a) ? [i] : []));
+    if (halves.length === 2) {
+      const [l, r] = units[halves[0]].half!.side === "left" ? halves : [halves[1], halves[0]];
+      if (!taken.has(l) && !taken.has(r)) pairs.push([l, r]);
+      taken.add(l);
+      taken.add(r);
+      continue;
+    }
     const ia = unitOf(a), ib = unitOf(b);
     if (ia < 0 || ib < 0) {
+      if (elsewhere(ia < 0 ? a : b)) continue;
       notes.push(`${sym!.id}: ${ia < 0 ? a : b} is not a device or block of this cell. Edit the symmetry pairs.`);
       continue;
     }
@@ -709,7 +799,18 @@ function symmetricRow(rules: DrcRules, units: Unit[], sym: SymmetryConstraint | 
     gaps[s0 + j] = g;
     gaps[s0 + k] = g;
   }
-  return { units: order, gaps };
+  return { units: order, gaps, s0 };
+}
+
+/** Where `placeRow` puts each unit of a row (from x = 0): its left and right edges. */
+function rowSpans(rules: DrcRules, units: Unit[], gaps?: number[]): { x1: number; x2: number }[] {
+  let cursor = 0;
+  return units.map((u, i) => {
+    const bb = u.extent ?? bboxOf(u.shapes);
+    const span = { x1: cursor, x2: cursor + bb.x2 - bb.x1 };
+    cursor = span.x2 + (gaps?.[i] ?? Math.max(10 * rules.lambda, ceil5(wellGapBetween(rules, u, units[i + 1]))));
+    return span;
+  });
 }
 
 /**
@@ -768,7 +869,7 @@ function mirrorNets(columns: PlacedColumn[], sym: SymmetryConstraint, rules: Drc
   const mirrorOf = (cs: PlacedColumn[]): string | undefined => {
     let m: string | undefined;
     for (const c of cs) {
-      if (c.down || !c.pins.length) return undefined;
+      if (!c.pins.length) return undefined;
       for (const p of c.pins) {
         const pd = partnerDev.get(p.device);
         const n = pd === undefined ? undefined : netOfPin.get(`${pd}|${p.pin}`);
@@ -783,7 +884,7 @@ function mirrorNets(columns: PlacedColumn[], sym: SymmetryConstraint, rules: Drc
     const m = mirrorOf(cs);
     const ms = m === undefined ? undefined : byNet.get(m);
     if (!ms || ms.length !== cs.length) continue;
-    if (cs.every((c) => ms.some((o) => Math.abs(mid(o) - (2 * axis - mid(c))) <= 2 * g))) partner.set(net, m!);
+    if (cs.every((c) => ms.some((o) => !!o.down === !!c.down && Math.abs(mid(o) - (2 * axis - mid(c))) <= 2 * g))) partner.set(net, m!);
   }
   for (const [a, b] of partner) if (partner.get(b) !== a) partner.delete(a);
   return partner.size ? { axis, partner } : undefined;
@@ -905,10 +1006,10 @@ function twistConflicts(rules: DrcRules, cell: LayoutCell, crossings: { key: str
 }
 
 /** One row: every unit's access edge on y = 0, spaced by 10 lambda (or the well spacing). */
-function placeRow(rules: DrcRules, units: Unit[], gaps?: number[]): Placement {
+function placeRow(rules: DrcRules, units: Unit[], gaps?: number[], x0 = 0): Placement {
   const lam = rules.lambda;
   const out: Placement = { shapes: [], columns: [], devices: [], refs: [], library: {} };
-  let cursor = 0;
+  let cursor = x0;
   units.forEach((u, i) => {
     const bb = u.extent ?? bboxOf(u.shapes);
     const dx = cursor - bb.x1, dy = -u.yMax;
@@ -1372,12 +1473,12 @@ function widenDeviceWiring(rules: DrcRules, cell: LayoutCell, wide: Map<string, 
  * y = 0, PMOS above mirrored top to bottom so their risers hang down to y = `top`. Neighbouring
  * PMOS wells on one net are merged (the gap filled with well) where neither needs its own.
  */
-function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set<string>): Placement {
+function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set<string>, rows?: SymmetricRows): Placement {
   const lam = rules.lambda;
   const lower = units.filter((u) => !onlyPmos(u));
   const upper = units.filter(onlyPmos);
-  const out = placeRow(rules, lower);
-  let cursor = 0;
+  const out = placeRow(rules, lower, rows?.lowerGaps, rows?.lowerDx ?? 0);
+  let cursor = rows?.upperDx ?? 0;
   let prevWell: Box | null = null, prevNet: string | undefined, prevOwn = false;
   upper.forEach((u, i) => {
     const bb = u.extent ?? bboxOf(u.shapes);
@@ -1398,10 +1499,13 @@ function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set
     const next = upper[i + 1];
     const nextOwn = !!next?.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]);
     const merge = !!next && !own && !nextOwn && next.shapes.find((s) => s.layer === "NWELL")?.net === net;
-    cursor = bb.x2 + dx + (merge ? 10 * lam : Math.max(10 * lam, ceil5(wellGapBetween(rules, u, next))));
+    cursor = bb.x2 + dx + (rows ? rows.upperGaps[i] : merge ? 10 * lam : Math.max(10 * lam, ceil5(wellGapBetween(rules, u, next))));
   });
   return out;
 }
+
+/** The symmetric floorplan in two rows: each row's gaps, and the shift that puts both rows' axes on one line. */
+interface SymmetricRows { lowerGaps: number[]; upperGaps: number[]; lowerDx: number; upperDx: number }
 
 /**
  * The order of a row of blocks with the shortest total span of the nets between them (each net from
@@ -1497,7 +1601,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     if (opts.maxWidth !== undefined || opts.blockRows?.length) notes.push("Rows: maxWidth and blockRows arrange a cell made only of blocks; this cell has devices of its own, so it is laid out in one row.");
   }
 
-  let floorplan: Floorplan = opts.floorplan ?? "row";
+  let floorplan: Floorplan = floorplanOf(opts);
   if (floorplan === "2d-rows" && (opts.portsOnTop || !built.units.some(onlyPmos) || built.units.every(onlyPmos))) {
     if (!opts.portsOnTop) notes.push("Floorplan: two rows need PMOS and other devices; this cell is laid out in one row.");
     floorplan = "row";
@@ -1505,12 +1609,29 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   let units = built.units;
   let gaps: number[] | undefined;
   let sym: SymmetryConstraint | undefined;
+  let symRows: SymmetricRows | undefined;
   if (floorplan === "symmetric") {
     const syms = constraints.filter((c): c is SymmetryConstraint => c.kind === "symmetry");
-    sym = syms.find((s) => s.axis === "vertical");
+    sym = verticalSymmetry(syms);
     if (!sym) notes.push(syms.length ? "Floorplan: the symmetric floorplan mirrors about a vertical axis; this cell's symmetry is horizontal, so it is laid out in one row." : "Floorplan: symmetric, but the cell has no symmetry constraint. Add one (Constraints, Symmetry) and regenerate.");
     if (syms.length > 1) notes.push("Floorplan: only the first vertical symmetry constraint shapes the placement.");
-    ({ units, gaps } = symmetricRow(rules, units, sym, notes));
+    const upper = units.filter(onlyPmos), lower = units.filter((u) => !onlyPmos(u));
+    if (sym && !opts.portsOnTop && upper.length && lower.length) {
+      // PMOS over the channel and the rest under it, each row mirrored about one axis (a
+      // StrongARM's loads over its latch and input pair), so the cell is not one long row.
+      const lo = symmetricRow(rules, lower, sym, notes, units), up = symmetricRow(rules, upper, sym, notes, units);
+      const rowOf = (id: string) => (upper.some((u) => u.devices.some((d) => d.id === id)) ? "upper" : lower.some((u) => u.devices.some((d) => d.id === id) || u.ref?.id === id) ? "lower" : undefined);
+      const across = sym.pairs.filter(([a, b]) => a !== b && rowOf(a) && rowOf(b) && rowOf(a) !== rowOf(b));
+      if (across.length) notes.push(`${sym.id}: ${across.map(([a, b]) => `${a} and ${b}`).join(", ")} stand in different rows (PMOS over the channel, the rest under it), so ${across.length > 1 ? "they are" : "it is"} not mirrored. Pair devices of one kind.`);
+      const axisOf = (r: { units: Unit[]; gaps: number[]; s0: number }) => {
+        const sp = rowSpans(rules, r.units, r.gaps).slice(r.s0);
+        return sp.length ? (sp[0].x1 + sp[sp.length - 1].x2) / 2 : undefined;
+      };
+      const al = axisOf(lo), au = axisOf(up);
+      const shift = al !== undefined && au !== undefined ? snapGrid(al - au, rules.grid && rules.grid > 0 ? rules.grid : 5) : 0;
+      symRows = { lowerGaps: lo.gaps, upperGaps: up.gaps, lowerDx: Math.max(0, -shift), upperDx: Math.max(0, shift) };
+      units = [...lo.units, ...up.units];
+    } else ({ units, gaps } = symmetricRow(rules, units, sym, notes));
   } else {
     const s = constraints.find((c): c is SymmetryConstraint => c.kind === "symmetry" && c.axis === "vertical");
     if (s) notes.push(`${s.id}: this floorplan does not mirror the symmetry's pairs, so their nets' wiring and parasitics differ (a comparator's offset after layout). Choose the symmetric floorplan to mirror them.`);
@@ -1540,7 +1661,8 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   // Channel tracks: one track per multi-column net (and per net with an E or W pin), left-edge packed.
   const edges = opts.portsOnTop || bare ? {} : { ...(opts.pinEdges ?? {}) };
   if (bare && Object.keys(opts.pinEdges ?? {}).length) notes.push("Pin edges: with devices-only wiring each pin stays on its device's terminal pad. Route the net to the edge by hand, or generate with the channel to place it there.");
-  if (floorplan === "2d-rows") for (const [net, e] of Object.entries(edges)) if (e === "N") {
+  const twoRows = floorplan === "2d-rows" || !!symRows;
+  if (twoRows) for (const [net, e] of Object.entries(edges)) if (e === "N") {
     notes.push(`${net}: an N pin is not drawn in two rows (the PMOS row is on top); it stays at its column. Ask for E or W to bring it to the cell's edge.`);
     delete edges[net];
   }
@@ -1549,7 +1671,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     delete edges[net];
   }
   // Placement does not depend on the tracks, so a first pass gives the columns' x positions.
-  const trial = floorplan === "2d-rows" ? placeTwoRows(rules, units, 0, isolated) : placeRow(rules, units, gaps);
+  const trial = twoRows ? placeTwoRows(rules, units, 0, isolated, symRows) : placeRow(rules, units, gaps);
   const byNet = new Map<string, PlacedColumn[]>();
   for (const c of trial.columns) {
     const list = byNet.get(c.net);
@@ -1619,18 +1741,26 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     if (symmetric) {
       const plan = symmetricTracks(rules, spans, mirror!, byNet, ch, noTwist, noteOnce);
       spans.length = 0;
+      // Twists (packed first, all across the axis, so one over the other) keep their metal-4
+      // jumpers apart: one right over a twist whose jumper runs along its lower track runs along
+      // its upper track (their risers at either end), and none goes right over one along its upper
+      // track (the two jumpers would be on neighbouring tracks): it moves up one, over a track left to other nets.
+      const under = (t: number) => crossings.find((c) => c.track === t - 2);
       for (const it of plan.items) {
         let t = 0;
-        while (!Array.from({ length: it.rows }, (_, k) => it.segs.every((sg) => free(t + k, sg))).every(Boolean)) t++;
+        while (!Array.from({ length: it.rows }, (_, k) => it.segs.every((sg) => free(t + k, sg))).every(Boolean) || (it.twist && under(t)?.low === false)) t++;
         for (let k = 0; k < it.rows; k++) for (const sg of it.segs) (rowsUsed[t + k] ??= []).push(sg);
         for (const sp of it.spans) {
           sp.track += t;
           spans.push(sp);
         }
-        if (it.twist) crossings.push({ ...it.twist, track: t });
+        if (it.twist) {
+          crossings.push({ ...it.twist, track: t, low: !under(t) });
+          // The track left free under it keeps clear of the crossing: a net there would rise
+          // through it (a column hanging down from the row above, on metal 4) beside the jumper.
+          if (t > 0 && !crossings.some((c) => c.track === t - 2 || c.track === t - 1)) (rowsUsed[t - 1] ??= []).push({ x1: it.twist.cx1 - 2 * ch.pitch, x2: it.twist.cx2 + 2 * ch.pitch, space: ch.trackGap });
+        }
       }
-      // Twists one over the other alternate their jumpers (along the lower track, then the upper).
-      crossings.sort((a, b) => a.track - b.track).forEach((tw, k) => (tw.low = k % 2 === 0));
     } else {
       // Left-edge packing, the wide tracks first (lowest: their risers are the shortest).
       const order = [...spans].sort((a, b) => b.rows - a.rows || a.x1 - b.x1);
@@ -1659,14 +1789,14 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     const tracksTop = band + (trackEnd.length ? base + (trackEnd.length - 1) * pitch + trackW : base);
     const y3lo = tracksTop + ceil5(Math.max(3 * lam, rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET2 ?? 0));
     const channelTop = y3lo + landingHeight(rules);
-    const placed = floorplan === "2d-rows" ? placeTwoRows(rules, units, channelTop, isolated) : trial;
+    const placed = twoRows ? placeTwoRows(rules, units, channelTop, isolated, symRows) : trial;
     for (const [k, v] of Object.entries(placed.library)) library[k] = v;
     let shapes = [...placed.shapes];
     const columns = placed.columns;
     const devices = placed.devices;
     const refs = placed.refs;
     // In one row the channel sits above everything the units drew (a block's pins may stand above y = 0).
-    const lift = floorplan === "2d-rows" ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
+    const lift = twoRows ? 0 : Math.max(0, bboxOf(shapes.length ? shapes : [{ x1: 0, y1: 0, x2: 0, y2: 0 }]).y2);
 
     const terminals: LayoutTerminal[] = [];
     for (const c of columns) for (const p of c.pins) terminals.push({ device: p.device, pin: p.pin, net: c.net, x: (c.x1 + c.x2) / 2, y: c.at ?? c.ay, layer: "MET2" });
@@ -1734,7 +1864,11 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     const refBoxes = refs.map((r) => refBoxOf(r, library[r.cell].bbox));
     const columnPin = (net: string): LayoutPin => {
       const cs = nets.get(net)!;
-      const c = cs.find((x) => !x.down) ?? cs[0];
+      // A mirrored net's pin on its column nearest the axis, so a pair's pins are mirror images
+      // and the parent's wires to them start alike (a comparator's outputs into its latch).
+      const ups = cs.filter((x) => !x.down);
+      const near = mirror?.partner.has(net) ? [...(ups.length ? ups : cs)].sort((a, b) => Math.abs((a.x1 + a.x2) / 2 - mirror.axis) - Math.abs((b.x1 + b.x2) / 2 - mirror.axis))[0] : undefined;
+      const c = near ?? ups[0] ?? cs[0];
       if (c.at !== undefined) return { name: net, net, layer: "MET2", x1: c.x1, y1: c.at - 2 * lam, x2: c.x2, y2: c.at + 2 * lam };
       return c.down ? { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay, x2: c.x2, y2: c.ay + 4 * lam } : { name: net, net, layer: "MET2", x1: c.x1, y1: c.ay - 4 * lam, x2: c.x2, y2: c.ay };
     };

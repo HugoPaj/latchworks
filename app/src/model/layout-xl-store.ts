@@ -194,7 +194,7 @@ export const layoutXlActions = {
     const c = cell?.layoutConstraints?.find((x) => x.id === id);
     if (!c) return;
     if (c.kind === "symmetry" || c.kind === "net") {
-      actions.toast(c.kind === "symmetry" ? "Symmetry is a placement: choose the Symmetric floorplan in Options and Regenerate." : "Net constraints are checked, not drawn: widen or shield the net's wires, and the check updates.");
+      actions.toast(c.kind === "symmetry" ? "Symmetry is a placement: Regenerate to mirror the pairs (Options, Floorplan: Automatic or Symmetric)." : "Net constraints are checked, not drawn: widen or shield the net's wires, and the check updates.");
       return;
     }
     const first = c.kind === "matched-group" ? c.devices[0] : c.device;

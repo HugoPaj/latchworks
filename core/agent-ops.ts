@@ -22,7 +22,11 @@ import { runChecks, type Issue } from "./model/checks.ts";
 import { connectivity, type Net } from "./model/connectivity.ts";
 import { addPart, addWires } from "./model/edit.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "./model/templates.ts";
-import { freeViewId, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
+import { freeViewId, layoutGeometryHash, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
+import { toCircuit } from "./model/circuit.ts";
+import { extractParasiticSubckt } from "./pex.ts";
+import { runLvs } from "./layout-lvs.ts";
+import { harnessCore } from "./harness.ts";
 import { parseSpiceSubckts } from "./subckt.ts";
 import { cellPorts, localPins, partBox, partPins, supplyNetName, type Box, type Env } from "./model/symbols.ts";
 import { beautifySchematic } from "./model/xschem.ts";
@@ -700,8 +704,9 @@ function blockViewId(child: Cell, want: string): string | undefined {
 function setView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
   const kinds: CellView["kind"][] = ["spice", "extracted", "behavioral"];
   if (!kinds.includes(op.kind)) throw new PatchError(`set_view: kind "${op.kind}" is not a view kind. Use spice (a .subckt), extracted (a post-layout netlist) or behavioral (Verilog).`);
+  if (op.kind === "extracted" && !String(op.code ?? "").trim()) return extractView(d, op);
   const code = String(op.code ?? "");
-  if (!code.trim()) throw new PatchError("set_view needs code: the .subckt text or the Verilog module.");
+  if (!code.trim()) throw new PatchError("set_view needs code: the .subckt text or the Verilog module (an extracted view without code is extracted from the cell's saved layout).");
   let subckt = op.subckt;
   if (op.kind === "behavioral") {
     try {
@@ -730,6 +735,36 @@ function setView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
     if (sync.missing.length || sync.extra.length) d.warnings.push(`${d.cell.name}: view ${id} ${[sync.missing.length ? `lacks the cell's pins ${sync.missing.join(", ")}` : "", sync.extra.length ? `has ports the cell has no pin for: ${sync.extra.join(", ")}` : ""].filter(Boolean).join(" and ")}. A block netlists the view's ports in the cell's pin order, so make them agree.`);
   }
   d.applied.push(`${had ? "replaced" : "added"} view ${id} (${op.kind}${subckt ? `, .subckt ${subckt}` : ""}, ${spiceOrVerilogPortCount(view)} ports) on ${d.cell.name}`);
+}
+
+/**
+ * The cell's saved layout extracted (built-in PEX) into its "extracted" view, recording the layout
+ * it was taken from (`layoutHash`), as the app's Extract PEX does: a block on the view then follows
+ * a regenerated layout, and the stale-view check knows when it no longer does.
+ */
+function extractView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
+  const saved = d.cell.layout;
+  if (!saved) throw new PatchError(`${d.cell.name} has no saved layout to extract. Generate it (generate_and_verify_layout save=true, or the app's Layout), then add the view.`);
+  if (saved.chip) throw new PatchError(`${d.cell.name}'s layout is a chip with a pad ring; extract its core cell instead.`);
+  // A harnessed layout's core is extracted; the hash is of the saved layout, which the stale-view check reads.
+  const layout = saved.harness ? harnessCore(saved) : saved;
+  const circuit = toCircuit(d.cell, d.env).circuit;
+  const ports = cellPorts(d.cell).map((p) => p.name);
+  const name = `${d.cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
+  let pex: ReturnType<typeof extractParasiticSubckt>;
+  try {
+    pex = extractParasiticSubckt(circuit, layout, { pdk: d.env.pdk }, { ...(ports.length ? { ports } : {}), name });
+  } catch (e) {
+    throw new PatchError(`${d.cell.name}: its layout could not be extracted (${(e as Error).message}).`);
+  }
+  const lvs = runLvs(circuit, layout, { pdk: d.env.pdk });
+  if (!lvs.clean) d.warnings.push(`${d.cell.name}: LVS is not clean (${lvs.summary}), so the extracted view is of a circuit that differs from the schematic. Fix LVS and extract again.`);
+  const views = d.cell.views ?? [];
+  const id = op.id ?? "extracted";
+  const had = views.some((v) => v.id === id);
+  const view: CellView = { id, name: op.name ?? views.find((v) => v.id === id)?.name ?? "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name, layoutHash: layoutGeometryHash(saved) };
+  d.cell = { ...d.cell, views: had ? views.map((v) => (v.id === id ? view : v)) : [...views, view] };
+  d.applied.push(`${had ? "replaced" : "added"} view ${id} on ${d.cell.name}: its saved layout extracted (${pex.stats.resistors} R, ${pex.stats.capacitors} C)`);
 }
 
 const spiceOrVerilogPortCount = (v: CellView) => (v.kind === "behavioral" ? verilogPorts(v.code) : spicePorts(v.code, v.subckt)).length;

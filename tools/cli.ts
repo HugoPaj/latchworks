@@ -21,7 +21,7 @@
 //   node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
 //   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
 //                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
-//   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+//   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -70,8 +70,8 @@ import { VIEW_KIND_LABEL, defaultCellView, spicePorts, verilogPorts } from "../c
 import type { MacroFiles, MacroManifest } from "../core/digital-macro.ts";
 import { TclError, type TclFs } from "../core/tcl.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { runChecks, type Issue } from "../core/model/checks.ts";
-import { baseSubcktName, toCircuit } from "../core/model/circuit.ts";
+import { runChecks, undrivenInputsNote, type Issue } from "../core/model/checks.ts";
+import { baseSubcktName, benchSources, toCircuit } from "../core/model/circuit.ts";
 import { blockViewRows, configuredForRun, isEmptyViewConfig } from "../core/model/view-config.ts";
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
@@ -354,7 +354,7 @@ const USAGE = `Latchworks CLI
           --isolate-ground puts the macro's ground in a deep N-well (ring on --dnwell-tie, default the supply; --ground
           is the parent layout's ground), --xspice adds <top>.xspice.cir (with --save also the view "xspice" of the cell
           <top>, so a block of it simulates through the model), --sdf writes <top>.sdf beside <top>.spef in --out
-  view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+  view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
           lists a cell's views, or adds one (replacing the one of that id): a .subckt, a post-layout netlist or a Verilog
           module from a file, or with --macro the hardened macro's XSPICE model (view "xspice"); a cell with no schematic
           netlists its view, so a block of it simulates through it. The cell is created when it does not exist.
@@ -453,7 +453,7 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   // saved layout in place, so the run sees the layout that block is signed off with.
   // (A block placed in a shuttle harness is its core.)
   const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && !c.layout.chip && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
-  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk }, blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), c.layout!.harness ? harnessCore(c.layout!) : c.layout!])) } : {});
+  const layout = saved ? (saved.harness ? harnessCore(saved) : saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), c.layout!.harness ? harnessCore(c.layout!) : c.layout!])) } : {}) });
   const from: PostLayout["summary"]["layout"] = saved ? (saved.harness ? "harness core" : "saved") : "generated";
   // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
   const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
@@ -526,7 +526,8 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
         transform = post.transform;
       }
       // The testbench's saved view configuration is applied by planRuns, as in the app.
-      const views = viewConfigNotes(cell, env);
+      const undriven = undrivenInputsNote(cell, env);
+      const views = [...(undriven ? [undriven] : []), ...viewConfigNotes(cell, env)];
       const plan = planRuns(cell, env, { corner, engine: cellEngine, ...(transform ? { transform } : {}) });
       const runs: HeadlessRun[] = [];
       for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
@@ -861,7 +862,7 @@ function cmdExport(a: Args, io: Io): number {
       writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
       written.push(f);
     } else if (format === "lib") {
-      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk });
+      const layout = generateLayoutFromCell(toCircuit(cell, env).circuit, { pdk }, constraintsOf(cell));
       const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
       const f = safeExportPath(outRoot, `${safe(cell.name)}.lib`);
       writeFileSync(f, generateLiberty(lib));
@@ -891,6 +892,7 @@ function cmdExport(a: Args, io: Io): number {
         pdk,
         layout,
         circuit,
+        benchSources: benchSources(cell, env),
         lvs: runLvs(circuit, layout, { pdk }),
         macroChecks: projectMacroPrechecks(a.dir, layout, pdk, circuit.ground ?? "0"),
         lefOptions: { pinDirections: cellPinDirections(cell) },
@@ -1012,7 +1014,7 @@ function storedChip(cell: Cell): LayoutCell | null {
  */
 function cellLayout(cell: Cell, circuit: Circuit, pdk: LoadedPdk, dir?: string): LayoutCell {
   const macros = dir ? projectMacroCells(dir, pdk).cells : {};
-  const layout = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, Object.keys(macros).length ? { blockLayouts: macros } : {});
+  const layout = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(Object.keys(macros).length ? { blockLayouts: macros } : {}) });
   if (dir) provideMacroFiles(dir, layout, pdk);
   return layout;
 }
@@ -1056,7 +1058,7 @@ function cmdPadring(a: Args, io: Io): number {
   if (!info.padRing) throw new UsageError(info.padRingNote!);
   const { circuit } = toCircuit(cell, env);
   // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
-  const core = cell.layout ? addSupplyPins(chipCore(cell.layout), supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk });
+  const core = cell.layout ? addSupplyPins(chipCore(cell.layout), supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to put a pad ring around. Draw a schematic with devices first.`);
   const supplies = { ...(typeof a.flags.supply === "string" ? { supply: a.flags.supply } : {}), ...(typeof a.flags.ground === "string" ? { ground: a.flags.ground } : {}) };
   const pads = typeof a.flags.pads === "string" ? parsePads(a.flags.pads) : suggestPads(core, pdk, supplies);
@@ -1130,7 +1132,7 @@ function cmdRoute(a: Args, io: Io): number {
   const [cell] = pickCells(project, typeof a.flags.cell === "string" ? a.flags.cell : project.cells[0]?.name);
   if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
   const { circuit } = toCircuit(cell, env);
-  const start = cell.layout ?? generateLayoutFromCell(circuit, { pdk });
+  const start = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (start.harness || start.chip) throw new UsageError(`${cell.name}'s layout is placed in a ${start.harness ? "harness" : "pad ring"}; route its core cell instead.`);
   const list = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string).split(",").map((x) => x.trim()).filter(Boolean) : undefined);
   const layers = list("layers")?.map((l) => l.toUpperCase() as LayerName);
@@ -1178,7 +1180,7 @@ function cmdPlace(a: Args, io: Io): number {
     return out;
   };
   const { circuit } = toCircuit(cell, env);
-  const layoutOf = (c: typeof cell) => c.layout ?? generateLayoutFromCell(toCircuit(c, env).circuit, { pdk }, c.layoutConstraints?.length ? { layoutConstraints: c.layoutConstraints } : {});
+  const layoutOf = (c: typeof cell) => c.layout ?? generateLayoutFromCell(toCircuit(c, env).circuit, { pdk }, constraintsOf(c));
   const start = layoutOf(cell);
   const modes = [str("child") !== undefined, str("array") !== undefined, str("delete") !== undefined].filter(Boolean).length;
   if (modes !== 1) throw new UsageError("place needs one of --child <cell> (place it), --id <name> --array RxC (copy a placement), or --delete <name> (remove one).");
@@ -1264,7 +1266,7 @@ function cmdHarness(a: Args, io: Io): number {
   const { circuit } = toCircuit(cell, env);
   if (cell.layout?.chip) throw new UsageError(`${cell.name} is saved with a pad ring; the shuttle provides the pads. Remove it first (padring --remove), then place the core in the harness.`);
   const base = cell.layout?.harness ? harnessCore(cell.layout) : cell.layout;
-  const core = base ? addSupplyPins(base, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk });
+  const core = base ? addSupplyPins(base, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to place. Draw a schematic with devices first.`);
   const suggested = suggestHarnessConnections(core, pdk, id, supplyNets(circuit));
   const pairs = (flag: string, spec: unknown) => {
@@ -1333,11 +1335,16 @@ function cmdHarness(a: Args, io: Io): number {
 
 // ---------- layout diff ----------
 
+/** A cell's layout constraints (matched groups, symmetry) as generator options: a layout the CLI generates honours them. */
+function constraintsOf(cell: Cell): { layoutConstraints?: Cell["layoutConstraints"] } {
+  return cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {};
+}
+
 /** The layout a cell has: the stored one, else the one generated from its schematic (null without devices). */
 function layoutOf(cell: Cell, env: Env, pdk: LoadedPdk): { layout: LayoutCell; circuit: Circuit } | null {
   const { circuit } = toCircuit(cell, env);
   if (cell.layout) return { layout: cell.layout, circuit };
-  const layout = generateLayoutFromCell(circuit, { pdk });
+  const layout = generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   return layout.devices.length ? { layout, circuit } : null;
 }
 
@@ -1904,10 +1911,11 @@ function cmdView(a: Args, io: Io): number {
     }
   } else if (typeof a.flags.add === "string") {
     if (!["spice", "extracted", "behavioral"].includes(a.flags.add)) throw new UsageError(`--add takes spice, extracted or behavioral (got ${a.flags.add}).`);
-    if (typeof a.flags.from !== "string") throw new UsageError("Give the view's text with --from <file> (a .subckt … .ends, or a Verilog module).");
-    const f = resolve(a.flags.from);
-    if (!existsSync(f)) throw new UsageError(`There is no file ${f}.`);
-    op = { op: "set_view", kind: a.flags.add as "spice", code: readFileSync(f, "utf8"), ...(typeof a.flags.id === "string" ? { id: a.flags.id } : {}), ...(typeof a.flags.name === "string" ? { name: a.flags.name } : {}), ...(typeof a.flags.subckt === "string" ? { subckt: a.flags.subckt } : {}) };
+    // An extracted view without a file is the cell's saved layout, extracted.
+    if (typeof a.flags.from !== "string" && a.flags.add !== "extracted") throw new UsageError("Give the view's text with --from <file> (a .subckt … .ends, or a Verilog module).");
+    const f = typeof a.flags.from === "string" ? resolve(a.flags.from) : undefined;
+    if (f && !existsSync(f)) throw new UsageError(`There is no file ${f}.`);
+    op = { op: "set_view", kind: a.flags.add as "spice", code: f ? readFileSync(f, "utf8") : "", ...(typeof a.flags.id === "string" ? { id: a.flags.id } : {}), ...(typeof a.flags.name === "string" ? { name: a.flags.name } : {}), ...(typeof a.flags.subckt === "string" ? { subckt: a.flags.subckt } : {}) };
   } else if (typeof a.flags.delete === "string") op = { op: "remove_view", id: a.flags.delete };
   let next = project;
   const out: { applied?: string[]; warnings?: string[] } = {};

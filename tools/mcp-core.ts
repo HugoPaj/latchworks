@@ -2,6 +2,7 @@
 // (options, stores, live link, tools), defining a tool, the argument and project helpers every
 // tool family uses, running a simulation for a tool, and where tools may write files.
 
+import { undrivenInputsNote } from "../core/model/checks.ts";
 import { addTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { SignoffCheck, SignoffReport } from "../core/signoff.ts";
 import { withEvaluatedLiterals } from "../core/model/expr-literals.ts";
@@ -223,7 +224,8 @@ export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; e
   }
   const plots: PlotData[] = [];
   let seconds = 0;
-  const warnings: string[] = [];
+  const undriven = undrivenInputsNote(cell, env);
+  const warnings: string[] = undriven ? [undriven] : [];
   let netlist = "";
   let phaseNoise: TransientPhaseNoise | undefined;
   for (const planned of plan.runs) {

@@ -341,6 +341,11 @@ export interface LayoutDevice {
   placeholder?: boolean;
   /** The modgen (matched group) this device is laid out in: its constraint id. Moves, turns and mirrors take the whole group. */
   modgen?: string;
+  /**
+   * Drawn as two mirrored halves either side of the symmetry's axis (`splitModgen`), its record's
+   * box spanning both: an update in place cannot redraw it, only regenerating the cell.
+   */
+  split?: boolean;
   /** Rows (MOS) or legs (resistor) the device is folded into, when more than one. */
   folds?: number;
   /** Orientation the generator drew it in, when not R0. */

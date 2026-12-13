@@ -87,12 +87,19 @@ Make risky changes in an experiment (below), not on the live design.
    `set_layout_constraints` (matched groups such as a `common-centroid-2d` quad, symmetry
    pairs, diff-pair / shielded / supply nets, per-device overrides; saved on the cell) and
    check it with `get_layout_constraints`. Generate with `floorplan` (`row`, `2d-rows`,
-   `symmetric`) and `pinEdges`, or try several with `layout_experiment` fork → compare →
-   promote. For a differential circuit whose offset matters (a comparator, a latch, an OTA's
-   input stage), give each half-circuit's devices as symmetry pairs and generate with
-   `symmetric`: the pairs and their channel tracks are mirrored, so both sides' parasitics
-   match. A plain row with modgens matches the devices but not their wiring (a StrongARM's
-   offset after layout was tens of mV in a row and under 1 mV mirrored). Read the layout with `inspect_layout_digest` (ratsnest, constraint status, DRC
+   `symmetric`; left out, `symmetric` when the cell has a vertical symmetry constraint) and
+   `pinEdges`, or try several with `layout_experiment` fork → compare → promote. For a
+   differential circuit whose offset matters (a comparator, a latch, an OTA's input stage),
+   give each half-circuit's devices as symmetry pairs: the pairs and their channel tracks are
+   mirrored (PMOS over the channel, the rest under it), and a matched group that is also a
+   symmetry pair is split ABBA | BAAB about the axis, so both sides' parasitics match. A plain
+   row with modgens matches the devices but not their wiring (a StrongARM's offset after
+   layout was tens of mV in a row and under 1 mV mirrored). The block's wiring in its parent
+   counts too: read `pex.unbalanced` from `generate_and_verify_layout` on the parent. A latch
+   beside the comparator, or a clock wire climbing through it to the other edge, gave a
+   comparator chip 6 to 9 mV. Put the load in a row of its own under the block (`blockRows`),
+   and bring a pin that must leave the other way out on the block's side edge (`pinEdges`
+   E or W on the block). Read the layout with `inspect_layout_digest` (ratsnest, constraint status, DRC
    clusters, LVS, top parasitics, `next` steps; `violationIndex`, `net` or `device` crops the
    SVG). Edit with one atomic `patch_layout` (`route_diff_pair`, `mirror_route`, `route_bus`,
    `assist_route`, `shield_net`, `abut`, `regenerate_device`, `update_from_schematic`,

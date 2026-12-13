@@ -15,15 +15,15 @@ import { addRectangle } from "../core/layout-edit.ts";
 import { LAYER } from "../core/layout-types.ts";
 import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessesOf, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
-import { harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
+import { clockFrequencyOf, harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { buildTapeoutBundle, circuitToSpiceSubckt, globalsAsPorts } from "../core/tapeout.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkHarness } from "../core/pdk.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
 import { infoTopModule, parseResultsMd, runTtPrecheck } from "../tools/tt-precheck.ts";
-import { toCircuit } from "../core/model/circuit.ts";
-import { inverterCell } from "../app/src/model/examples.ts";
+import { benchSources, toCircuit } from "../core/model/circuit.ts";
+import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 
 const withHarness = ["sky130", "gf180mcu"].map((id) => loadPdk(id));
@@ -239,4 +239,20 @@ test("the netlist of a cell with blocks: the supplies are block ports, the block
   const r = text.split("\n").find((l) => /^XR1 /.test(l))!;
   assert.match(r, /^XR1 x x /, "the probe's two nets are one");
   assert.match(r, /_1p41 /, `the resistor as the PDK's extraction names it: ${r}`);
+});
+
+test("benchSources: a test bench's sources on the cell's pins, under the pins' names, give the clock", () => {
+  const pdk = loadPdk("sky130");
+  const nand = nand2Cell(pdk);
+  // A bench of its own: no pins (the example's output pin dropped).
+  const bench = nand2BenchCell(nand);
+  bench.parts = bench.parts.filter((p) => p.kind !== "pin");
+  const project = { name: "t", pdk: { id: pdk.id }, corner: "tt", cells: [nand, bench] } as unknown as Project;
+  const src = benchSources(nand, { pdk, project });
+  assert.deepEqual(src.map((s) => s.conn.p).sort(), ["a", "b"]);
+  assert.ok(src.every((s) => s.conn.n === "0" && s.id.startsWith("bench/")));
+  assert.equal(clockFrequencyOf({ instances: src }, "a"), 1e8);
+  assert.equal(clockFrequencyOf({ instances: src }, "b"), 5e7);
+  // A cell with pins that places it is not a bench.
+  assert.deepEqual(benchSources(nand, { pdk, project: { ...project, cells: [nand, nand2BenchCell(nand)] } }), []);
 });

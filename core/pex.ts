@@ -149,10 +149,40 @@ export function deviceAnchors(d: Pick<ExtractedDevice, "id" | "kind" | "bbox" | 
     const group = `${d.id}|gate`;
     return d.gates.map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, layer: "POLY" as LayerName, group }));
   }
+  // A transistor whose fingers stand in clusters apart (a modgen split about a symmetry axis, rows
+  // of a 2D one far apart): its source and drain are reached at each cluster, as one terminal; its
+  // outline's middle may lie between them, on nothing of its own.
+  if (mos && role !== "gate" && d.gates && d.gates.length > 1) {
+    const cl = fingerClusters(d.gates);
+    if (cl.length > 1) return cl.map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, group: `${d.id}|${role ?? ""}` }));
+  }
   return (d.parts?.length ? d.parts : [d.bbox]).map((b) => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, ...(mos ? (role === "gate" ? { layer: "POLY" as LayerName } : {}) : { metal: true as const, box: b }) }));
 }
 
+/**
+ * A transistor's gate fingers in clusters: fingers closer than 2 µm (or four gate lengths) to a
+ * finger of the cluster belong to it, so interleaved fingers stay one cluster and halves far apart do not.
+ */
+function fingerClusters(gates: Box[]): Box[] {
+  const L = Math.min(...gates.map((g) => Math.min(g.x2 - g.x1, g.y2 - g.y1)));
+  const reach = Math.max(2000, 4 * L);
+  const gap = (a: Box, b: Box) => Math.max(0, a.x1 - b.x2, b.x1 - a.x2, a.y1 - b.y2, b.y1 - a.y2);
+  const of = gates.map((_, i) => i);
+  const find = (i: number): number => (of[i] === i ? i : (of[i] = find(of[i])));
+  for (let i = 0; i < gates.length; i++) for (let j = i + 1; j < gates.length; j++) if (gap(gates[i], gates[j]) <= reach) of[find(i)] = find(j);
+  const out = new Map<number, Box>();
+  gates.forEach((g, i) => {
+    const r = find(i), b = out.get(r);
+    out.set(r, b ? { x1: Math.min(b.x1, g.x1), y1: Math.min(b.y1, g.y1), x2: Math.max(b.x2, g.x2), y2: Math.max(b.y2, g.y2) } : { ...g });
+  });
+  return [...out.values()];
+}
+
 const sanitize = (n: string) => (n === "0" ? "0" : n.replace(/[^A-Za-z0-9_]/g, "_"));
+
+/** The largest mesh (nodes) and terminal count the net resistance solves exactly (dense, all pairs); larger nets solve between their extreme terminals. */
+const EXACT_NODES = 128;
+const EXACT_ANCHORS = 32;
 
 /**
  * Computes effective end-to-end resistance (Ohm) of a net from its RC mesh conductance matrix,
@@ -195,9 +225,12 @@ export function effectiveNetResistance(
   for (const e of posEdges) compUf[cfind(find(e.b))] = cfind(find(e.a));
 
   // For huge nets (power rails with hundreds of devices), reduce anchors to geometric extremes
-  // + a small sample so anchor lookup stays O(N) rather than O(A * N).
+  // + a small sample so anchor lookup stays O(N) rather than O(A * N). The sample is taken in
+  // geometric order (a mirrored net samples mirrored anchors only when the step divides evenly;
+  // nets up to EXACT_ANCHORS anchors are solved exactly and are not sampled).
   let pickedAnchors = anchors;
-  if (anchors.length > 16) {
+  if (anchors.length > EXACT_ANCHORS) {
+    anchors = [...anchors].sort((p, q) => p.x - q.x || p.y - q.y);
     let minX = anchors[0], maxX = anchors[0], minY = anchors[0], maxY = anchors[0];
     for (const a of anchors) {
       if (a.x < minX.x) minX = a;
@@ -280,7 +313,7 @@ export function effectiveNetResistance(
       compAnchors = [start, far(start)];
     }
     const N = nodes.length;
-    if (N <= 48 && compAnchors.length <= 16) {
+    if (N <= EXACT_NODES && compAnchors.length <= EXACT_ANCHORS) {
       // Exact nodal conductance solve for small/medium nets.
       const ref = compAnchors[0];
       const map = nodes.map((_, i) => (i === ref ? -1 : i < ref ? i : i - 1));

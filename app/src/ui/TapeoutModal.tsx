@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { SHUTTLE_TEMPLATES, type ShuttleTemplate } from "../../../core/digital-flow.ts";
 import { runLvs, type LayoutCell } from "../../../core/layout.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty, guessPin, type LefDirection } from "../../../core/macro-char.ts";
-import type { Circuit } from "../../../core/netlist.ts";
+import type { Circuit, SourceInstance } from "../../../core/netlist.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { padNetlistFiles } from "../../../core/pad-ring.ts";
 import { buildTapeoutBundle, type Deliverable, type SpecSummaryRow, type TapeoutBundleResult } from "../../../core/tapeout.ts";
@@ -22,7 +22,7 @@ import {
   type TouchstoneData,
 } from "../../../core/touchstone.ts";
 import { backend } from "../bridge.ts";
-import { toCircuit } from "../../../core/model/circuit.ts";
+import { benchSources, toCircuit } from "../../../core/model/circuit.ts";
 import { currentLayout, layoutActions, loadFoundryCells, placedMacroPrechecksOf, useLayout } from "../model/layout-store.ts";
 import { summarise, toCaceYaml } from "../model/specs.ts";
 import { cellPorts } from "../../../core/model/symbols.ts";
@@ -76,11 +76,11 @@ async function copy(text: string) {
 }
 
 /** The open cell as a core circuit, or null when it does not netlist. */
-function cellCircuit(): { circuit: Circuit; cell: Cell; pdk: Pdk } | null {
+function cellCircuit(): { circuit: Circuit; cell: Cell; pdk: Pdk; bench: SourceInstance[] } | null {
   const d = derived();
   if (!d) return null;
   try {
-    return { circuit: toCircuit(d.cell, d.env).circuit, cell: d.cell, pdk: d.env.pdk };
+    return { circuit: toCircuit(d.cell, d.env).circuit, cell: d.cell, pdk: d.env.pdk, bench: benchSources(d.cell, d.env) };
   } catch {
     return null;
   }
@@ -192,7 +192,7 @@ function BundleTab() {
         shuttle,
         pdk,
         layout: lay,
-        ...(cc ? { circuit: cc.circuit } : {}),
+        ...(cc ? { circuit: cc.circuit, benchSources: cc.bench } : {}),
         ...(lvs ? { lvs } : {}),
         ...(pex?.spice ? { pexSpice: pex.spice } : {}),
         ...(cc ? { caceYaml: toCaceYaml(cc.cell, pdk, runs) } : {}),

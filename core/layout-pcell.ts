@@ -44,6 +44,8 @@ export interface Unit {
   library?: LayoutCell;
   /** The footprint placement spaces the unit by, when not its shapes' box (a dummy that stands in for a whole unit). */
   extent?: Box;
+  /** One half of a modgen split about the symmetric floorplan's axis (`group`, the matched group): placed as a mirrored pair. */
+  half?: { group: string; side: "left" | "right" };
 }
 
 export class Builder {

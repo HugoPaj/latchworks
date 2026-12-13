@@ -19,6 +19,7 @@ import {
   extractLayout,
   flipLayoutInstance,
   freeConstraintId,
+  floorplanOf,
   generateLayoutFromCell,
   isLayer,
   LAYER,
@@ -188,7 +189,7 @@ function constraintsReport(circuit: Circuit, list: LayoutConstraint[], layout: L
     const f = checkLayoutConstraints(layout, list);
     const bad = new Set(f.filter((x) => x.severity === "error").map((x) => x.constraint));
     out.layout = { checked: true, passing: list.filter((c) => !bad.has(c.id)).length, total: list.length, findings: f.map((x) => ({ constraint: x.constraint, severity: x.severity, message: x.message, fix: x.fix })) };
-  } else out.layout = { checked: false, note: "No layout yet: generate_and_verify_layout draws the constraints (matched groups as modgens, symmetry with floorplan symmetric)." };
+  } else out.layout = { checked: false, note: "No layout yet: generate_and_verify_layout draws the constraints (matched groups as modgens, symmetry with the symmetric floorplan, its default when the cell has one)." };
   return out;
 }
 
@@ -640,7 +641,7 @@ export const copilotTools: ToolDef[] = [
     const layout = rt.layout ?? cell.layout;
     if (rt.layout) rt.layout = { ...rt.layout, layoutConstraints: list };
     presence(server, cell, [], "constraints");
-    return { json: { cell: cell.name, action, saved: true, ...constraintsReport(circuit, list, layout), hint: "Saved on the cell. generate_and_verify_layout draws matched groups as modgens (floorplan symmetric honours symmetry); patch_layout update_from_schematic or regenerate_device apply them to an existing layout in place." } };
+    return { json: { cell: cell.name, action, saved: true, ...constraintsReport(circuit, list, layout), hint: "Saved on the cell. generate_and_verify_layout draws matched groups as modgens (the symmetric floorplan, the default with a vertical symmetry constraint, mirrors its pairs); patch_layout update_from_schematic or regenerate_device apply them to an existing layout in place." } };
   }),
   defTool("patch_layout", (server, a) => {
     const t = target(server, a);
@@ -791,13 +792,15 @@ export const copilotTools: ToolDef[] = [
         // Start from the source's working layout, or generate one with the options asked for.
         const srcRt = server.runtime.get(`${a.from ?? "live"}:${cellName}`);
         const regenerate = a.floorplan !== undefined || a.matchPairs !== undefined || a.guardRings !== undefined || a.addDummies !== undefined || a.pinEdges !== undefined || a.regenerate;
-        const layout = regenerate || !(srcRt?.layout ?? ecell.layout) ? generateLayoutFromCell(circuit, { pdk: env.pdk }, generateOptionsFromArgs(circuit, ecell, a)) : (srcRt?.layout ?? ecell.layout)!;
+        const generated = regenerate || !(srcRt?.layout ?? ecell.layout);
+        const genOpts = generateOptionsFromArgs(circuit, ecell, a);
+        const layout = generated ? generateLayoutFromCell(circuit, { pdk: env.pdk }, genOpts) : (srcRt?.layout ?? ecell.layout)!;
         em.update(e.name, replaceCell(e.project, { ...ecell, layout }));
         runtimeOf(server, `${e.name}:${cellName}`).layout = layout;
         if (srcRt?.op) runtimeOf(server, `${e.name}:${cellName}`).op = srcRt.op;
         const drc = runDrc(layout);
         const lvs = runLvs(circuit, layout, { pdk: env.pdk });
-        return { json: { forked: e.name, parent: e.parent, cell: cellName, generated: !!regenerate, floorplan: a.floorplan ?? "row", layout: { widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, devices: layout.devices.length }, drc: drc.length, lvs: lvs.verdict, hint: `Edit it with patch_layout experiment:"${e.name}", then layout_experiment compare and promote.` } };
+        return { json: { forked: e.name, parent: e.parent, cell: cellName, generated: !!regenerate, floorplan: generated ? floorplanOf(genOpts) : "as the source", layout: { widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, devices: layout.devices.length }, drc: drc.length, lvs: lvs.verdict, hint: `Edit it with patch_layout experiment:"${e.name}", then layout_experiment compare and promote.` } };
       }
       case "compare": {
         const names: string[] = Array.isArray(a.names) && a.names.length ? a.names.map(String) : em.list().map((x) => x.name);

@@ -801,3 +801,24 @@ export function dcIslands(cell: Cell, conn: Connectivity, env: Env): { nets: Net
   }
   return islands;
 }
+
+/**
+ * A cell simulated with input pins nothing drives (a block whose sources are in its testbench):
+ * its measurements say nothing about it. The note names the inputs and the cells that place it,
+ * for the run's warnings (the app refuses such a run; the CLI and MCP run it and say so).
+ */
+export function undrivenInputsNote(cell: Cell, env: Env): string | null {
+  const ins = runChecks(cell, env).filter((i) => i.id.startsWith("undriven-") && i.severity === "warning").map((i) => i.id.slice("undriven-".length).toUpperCase());
+  if (!ins.length) return null;
+  // The testbenches above it: the cells that place it, or a cell placing it, and have no pins of their own.
+  const benches: string[] = [];
+  const seen = new Set([cell.id]);
+  for (let up = [cell.id]; up.length; ) {
+    const parents = env.project.cells.filter((c) => !seen.has(c.id) && c.parts.some((p) => p.kind === "block" && up.includes(p.cell ?? "")));
+    for (const c of parents) seen.add(c.id);
+    benches.push(...parents.filter((c) => !c.parts.some((p) => p.kind === "pin")).map((c) => c.name));
+    up = parents.filter((c) => c.parts.some((p) => p.kind === "pin")).map((c) => c.id);
+  }
+  const list = ins.length > 1 ? `${ins.slice(0, -1).join(", ")} and ${ins[ins.length - 1]} have` : `${ins[0]} has`;
+  return `${list} no source, so ${cell.name} runs with ${ins.length > 1 ? "them" : "it"} undriven and its measurements say nothing about it. ${benches.length ? `Simulate the testbench that drives it (${benches.join(", ")})` : "Connect sources to its inputs, or simulate a testbench that places it"}.`;
+}

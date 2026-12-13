@@ -741,8 +741,8 @@ function LayoutOptionsFooter({ label }: { label: string }) {
           ))}
           <hr />
           <p className="menu-title">Floorplan</p>
-          {([["row", "One row"], ["2d-rows", "PMOS over NMOS"], ["symmetric", "Symmetric (pairs mirrored)"]] as const).map(([v, text]) => (
-            <button key={v} role="menuitemradio" aria-checked={(gen.floorplan ?? "row") === v} onClick={() => layoutActions.setGen({ floorplan: v })}>{check((gen.floorplan ?? "row") === v)}{text}</button>
+          {([[undefined, "Automatic", "Symmetric when the cell has a vertical symmetry constraint, else one row"], ["row", "One row", undefined], ["2d-rows", "PMOS over NMOS", undefined], ["symmetric", "Symmetric (pairs mirrored)", undefined]] as const).map(([v, text, tip]) => (
+            <button key={v ?? "auto"} role="menuitemradio" aria-checked={gen.floorplan === v} title={tip} onClick={() => layoutActions.setGen({ floorplan: v })}>{check(gen.floorplan === v)}{text}</button>
           ))}
           <button role="menuitemcheckbox" aria-checked={gen.placement !== "schematic"} title="Order and mirror the devices for the fewest channel tracks and the shortest wires; off keeps the schematic's order" onClick={() => layoutActions.setGen({ placement: gen.placement === "schematic" ? "optimized" : "schematic" })}>{check(gen.placement !== "schematic")}Optimise placement</button>
           <hr />

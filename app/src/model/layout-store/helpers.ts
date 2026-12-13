@@ -197,7 +197,7 @@ export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): Gener
   // The project's hardened macros: a block of one is placed as the macro, reached from outside its keep-out.
   const pdk = derived()?.env.pdk;
   const macros = pdk ? projectMacroLayouts(useApp.getState().project, pdk).cells : {};
-  return { ...(Object.keys(macros).length ? { blockLayouts: macros } : {}), addDummies: g.addDummies, guardRings: g.guardRings, route: wiring === "full", ...(wiring !== "full" ? { wiring } : {}), ...(g.diffusion && g.diffusion !== "shared" ? { diffusion: g.diffusion } : {}), ...(g.bodyTies === false ? { bodyTies: false } : {}), ...(g.placement === "schematic" ? { placement: "schematic" as const } : {}), matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan && g.floorplan !== "row" ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
+  return { ...(Object.keys(macros).length ? { blockLayouts: macros } : {}), addDummies: g.addDummies, guardRings: g.guardRings, route: wiring === "full", ...(wiring !== "full" ? { wiring } : {}), ...(g.diffusion && g.diffusion !== "shared" ? { diffusion: g.diffusion } : {}), ...(g.bodyTies === false ? { bodyTies: false } : {}), ...(g.placement === "schematic" ? { placement: "schematic" as const } : {}), matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
 }
 
 /** The layout of a cell generated from its own schematic (with the workspace's options). */

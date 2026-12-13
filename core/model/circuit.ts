@@ -631,3 +631,45 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
     },
   };
 }
+
+/**
+ * The sources the test benches that place `cell` drive its pins with, as if inside it: each
+ * source of a bench (a cell placing it with no pins of its own) on a net that reaches one of the
+ * cell's pins, renamed to that pin (`clockFrequencyOf` reads a chip's clock from them).
+ */
+export function benchSources(cell: Cell, env: Env): SourceInstance[] {
+  const out: SourceInstance[] = [];
+  for (const bench of env.project.cells) {
+    if (bench.id === cell.id || bench.parts.some((p) => p.kind === "pin")) continue;
+    // The bench's placements of this cell, by instance name (an iterated one, `X[0:1]`, as `X_0`, `X_1`).
+    const ids = new Set(
+      bench.parts
+        .filter((p) => p.kind === "block" && p.cell === cell.id)
+        .flatMap((p) => {
+          const it = parseIteratedName(p.name);
+          return it.count === 1 ? [p.name] : it.indices.map((i) => `${it.base}_${i}`);
+        }),
+    );
+    if (!ids.size) continue;
+    let circuit: Circuit;
+    try {
+      circuit = toCircuit(bench, env).circuit;
+    } catch {
+      continue;
+    }
+    for (const inst of circuit.instances) {
+      if (!("block" in inst) || !ids.has(inst.id)) continue;
+      // The block's ports: its schematic's subcircuit, else the view's own .subckt line.
+      const ports = circuit.subcircuits?.find((sc) => sc.name === inst.block)?.ports ?? (circuit.rawSubckts ?? []).flatMap((t) => parseSpiceSubckts(t)).find((p) => p.name.toLowerCase() === inst.block.toLowerCase())?.ports.map(spiceNetName);
+      if (!ports) continue;
+      const pinOf = new Map<string, string>();
+      inst.nets.forEach((n, i) => {
+        if (ports[i] !== undefined && !pinOf.has(n)) pinOf.set(n, ports[i]);
+      });
+      const ground = circuit.ground ?? "0";
+      const at = (n: string) => (n === ground ? "0" : pinOf.get(n) ?? `${bench.name}/${n}`);
+      for (const src of circuit.instances) if ("source" in src && src.source && (pinOf.has(src.conn.p) || pinOf.has(src.conn.n))) out.push({ ...(src as SourceInstance), id: `${bench.name}/${src.id}`, conn: { p: at(src.conn.p), n: at(src.conn.n) } });
+    }
+  }
+  return out;
+}

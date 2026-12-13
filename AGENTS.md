@@ -57,7 +57,7 @@ node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngs
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
-node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral --from file [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
@@ -517,7 +517,8 @@ edits (`withUpdatedBounds`). `core/harness-submission.ts` (pure) writes what the
 repository takes (`submission`: GDS with the top cell renamed, LEF with the frame's directions,
 Verilog black box, info.yaml and docs from the package's templates; `{clockHz}` is the frequency of
 the frame's `clockPin` when the design wires it: `clockHz` (`cli export --clock MHz`), else the
-pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`) and lists, before writing,
+pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`, including a bench
+that places the cell, `benchSources` in `core/model/circuit.ts`) and lists, before writing,
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
 `harness` item and `buildTapeoutBundle` use). `cli export --format tapeout --unpack` and MCP
 `build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
@@ -593,7 +594,10 @@ fingers along its length is, so a gate bar shared by fingers counts for each gat
 latch's output, also a drain nearby, is not cut short on that drain's metal); a dummy transistor is
 no terminal; its other terminals at its middle, any
 other device on its lowest metal inside each copy it was merged from (`deviceAnchors` with the
-terminal's role, `ExtractedDevice.parts`), and poly no terminal lands on (a resistor's head) is left to the device.
+terminal's role, `ExtractedDevice.parts`; a transistor's source or drain whose fingers stand in
+several clusters, a split modgen's halves, one anchor per cluster, joined as one terminal), and poly
+no terminal lands on (a resistor's head) is left to the device. Up to 128 nodes and 32 anchors the
+mesh is solved exactly, so mirrored nets measure alike (past that, anchors are sampled in geometric order).
 A piece of a net with fewer than two terminals is measured from one end to the node farthest from
 it, and the mesh's 1 µΩ joins are merged before the solve, so a mirrored copy measures the same.
 `comparePrePost` leaves a measurement with neither limits nor a direction unjudged (`unjudged`) but
@@ -602,7 +606,11 @@ layout it was taken from (`CellView.layoutHash`, `layoutGeometryHash` in `core/m
 shapes, devices and placements with their nets, not pins; the app's built-in and Magic
 extractions record it, a view added as text does not), and the checks flag a block on one whose layout has
 changed since (`stale-view-<part>`): the view the run uses (the part's own or the view
-configuration's), at any depth. A block on an extracted or SPICE view is wired to the
+configuration's), at any depth. `cli view --add extracted` without `--from`, and `patch_schematic`'s
+`set_view` with kind `extracted` and no code, extract the cell's saved layout (a harnessed one's
+core) into that view (`extractView` in `core/agent-ops.ts`, warning when LVS is not clean). A cell
+whose input pins have no source runs them undriven: `cli sim`, MCP `simulate` and the pre/post
+comparison warn and name the test benches that drive it (`undrivenInputsNote` in `core/model/checks.ts`). A block on an extracted or SPICE view is wired to the
 subcircuit's ports by name (`buildInstances` in `core/model/circuit.ts`; the view's names as the
 netlister writes them, `d[0]` as `d_0`), also when the view has more ports than the cell's pins: a
 supply port goes to its rail (a standard cell's `VPWR` to the default supply's; the global one
@@ -701,7 +709,9 @@ qualify, anything else is matched in one row with a note (`capArrayProblem`).
 (`Cell.layoutConstraints`, saved in its file: matched groups, symmetry, net rules, per-device
 overrides), edits and validates the list, and checks a layout against it
 (`checkLayoutConstraints`). `generateLayoutFromCell` takes `layoutConstraints`, `floorplan`
-(`row`, `2d-rows`: PMOS over NMOS with the channel between, `symmetric`) and `pinEdges`.
+(`row`, `2d-rows`: PMOS over NMOS with the channel between, `symmetric`; `floorplanOf`: left out,
+`symmetric` when the cell has a vertical symmetry constraint, else `row`, in the app (Floorplan:
+Automatic), the MCP tools and the CLI, which passes each cell's constraints, `constraintsOf`) and `pinEdges`.
 `symmetric` mirrors the first vertical symmetry constraint's pairs about its axis and draws the
 channel mirrored too (`mirrorNets`, `symmetricTracks`): two nets whose columns mirror share a track
 when apart, cross over at the axis on two tracks when they overlap (one on a metal-3 jog, the other
@@ -712,7 +722,15 @@ that is its own mirror gets a track of its own, so each net of a
 pair sees the same wiring around it (a StrongARM's offset after layout: 0.6 mV against 74 mV,
 `test/layout-modgen-constraints.test.ts`). A net width rule over several track rows, or an edge pin
 on a mirrored net, leaves those tracks unmirrored with a note; any other floorplan with a vertical
-symmetry constraint says in a note that the pairs are not mirrored.
+symmetry constraint says in a note that the pairs are not mirrored. With PMOS and other devices it
+draws two rows, PMOS over the channel and the rest under it, each mirrored about one axis
+(`placeTwoRows`, `SymmetricRows`; a pair split across the rows is noted). A matched group of two
+devices that is also a pair of the symmetry is split about the axis (`splitModgen`: ABBA | BAAB,
+each half's fingers doubled and halved in width until each half draws in its pattern; `Unit.half`,
+`LayoutDevice.split`), so its nets mirror and, with a common-centroid pattern, each device's
+centroid is on the axis. An update in place (`updateLayoutFromSource`, `regenerateDevice`) leaves
+split halves as drawn, with a note to regenerate. A mirrored net's pin is its column
+nearest the axis, so a pair's pins are mirror images for the parent.
 `core/layout-eco.ts` (pure) diffs a layout against its schematic (`diffLayoutAgainstSource`)
 and updates it in place (`updateLayoutFromSource`: devices and blocks added, removed, resized
 and rewired, with the rest of the layout and its hand edits kept; `regenerateDevice` redraws
@@ -840,7 +858,10 @@ Live spec budget (edit → live PEX → spec risk):
   C, R and coupling of the critical nets through `scaleNetParasitics` in `core/pex.ts`, with each
   net's remaining fF / Ω budget, anchored to `schematicHashOf` and `specsHashOf`);
   `predictSpecRisk` (linear estimate, ok / tight / risk, top drivers, a HUD line for a wire being
-  drawn); `checkParasiticMismatch` (diff pairs and symmetric devices, no simulation);
+  drawn); `checkParasiticMismatch` (diff pairs, symmetric devices, and a placed block's pairs under
+  the parent's names, `matchedNetPairs` source `block`: total C and R, and coupling to a net the
+  symmetry maps onto itself, `selfMirroredNets`, so a clock wire by one output only is flagged;
+  MCP `generate_and_verify_layout` lists them as `pex.unbalanced`, no simulation);
   `estimateSupplyRisk` (IR drop / EM from cached operating-point currents).
 - App: the layout worker also answers `fast-pex` (`runInWorker`; it keeps the incremental state
   per cell); `app/src/model/pex-budget-store.ts` schedules it on layout edits, holds calibrations,

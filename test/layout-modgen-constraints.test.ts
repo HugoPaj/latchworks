@@ -11,10 +11,12 @@ import {
   checkLayoutConstraints,
   deviceCentroid,
   extractLayout,
+  floorplanOf,
   freeConstraintId,
   generateLayoutFromCell,
   modgenOrder,
   modgenRows,
+  regenerateDevice,
   removeConstraint,
   runDrc,
   runLvs,
@@ -215,9 +217,78 @@ test("symmetric floorplan: a StrongARM's mirrored nets get mirrored tracks, so e
     }
     assert.ok(!layout.notes.some((n) => n.startsWith("Symmetry:")), `${pdk.id}: ${layout.notes.filter((n) => n.startsWith("Symmetry:")).join(" ")}`);
     // The same constraint on the plain row is not drawn mirrored, and the generator says so.
-    const row = generateLayoutFromCell(circuit, { pdk }, { name: cell.name, layoutConstraints: [sym] });
+    const row = generateLayoutFromCell(circuit, { pdk }, { name: cell.name, floorplan: "row", layoutConstraints: [sym] });
     assert.ok(row.notes.some((n) => n.startsWith("S1: this floorplan does not mirror")), `${pdk.id}: the row says to choose the symmetric floorplan`);
+    // With no floorplan chosen, a vertical symmetry constraint makes it symmetric.
+    assert.equal(floorplanOf({ layoutConstraints: [sym] }), "symmetric");
+    assert.equal(floorplanOf({ layoutConstraints: [{ ...sym, axis: "horizontal" } as LayoutConstraint] }), "row");
+    const auto = generateLayoutFromCell(circuit, { pdk }, { name: cell.name, layoutConstraints: [sym] });
+    assert.deepEqual(auto.shapes.filter((s) => s.layer === "MET4").length, layout.shapes.filter((s) => s.layer === "MET4").length, `${pdk.id}: the default is the symmetric floorplan`);
   }
+});
+
+test("symmetric floorplan: a matched pair of the symmetry is split about the axis (ABBA | BAAB), so it is common-centroid and mirrored at once", () => {
+  // Three modgens (input pair, latch, loads) side by side gave 53 mV of offset after layout on
+  // SKY130: only one can sit on the axis, so the nets between them were not mirrored. Split in
+  // halves either side of the axis, each device's fingers centre on it and every pair mirrors.
+  const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"], ["M5", "M6"], ["M7", "M8"], ["M9", "M10"]], selfSymmetric: ["M0"] };
+  const groups = [group("MG1", ["M1", "M2"], "common-centroid-1d", { dummies: true }), group("MG2", ["M3", "M4"], "common-centroid-1d", { dummies: true }), group("MG3", ["M5", "M6"], "common-centroid-1d", { dummies: true })];
+  for (const pdk of PDKS) {
+    const project = templateProject("strongarm", pdk);
+    const cell = project.cells[0];
+    const { circuit } = toCircuit(cell, { pdk, project });
+    const layout = clean(pdk, circuit, { name: cell.name, layoutConstraints: [...groups, sym] }, `${pdk.id} StrongARM split modgens`);
+    assert.deepEqual(checkLayoutConstraints(layout).filter((f) => f.severity === "error").map((f) => f.message), [], `${pdk.id}: constraints hold`);
+    assert.ok(!layout.notes.some((n) => n.startsWith("Symmetry:") || n.startsWith("MG") || n.startsWith("S1")), `${pdk.id}: ${layout.notes.join(" ")}`);
+    // Two rows about one axis: the PMOS loads over the channel, the latch and input pair under it.
+    const box = (id: string) => layout.devices.find((d) => d.id === id)!.bbox;
+    assert.ok(box("M5").y1 > box("M1").y2 && box("M9").y1 > box("M3").y2, `${pdk.id}: PMOS over NMOS`);
+    assert.ok(layout.bbox.x2 - layout.bbox.x1 < 3 * (layout.bbox.y2 - layout.bbox.y1) + 40000, `${pdk.id}: not one long row (${layout.bbox.x2 - layout.bbox.x1} × ${layout.bbox.y2 - layout.bbox.y1} nm)`);
+    // Each device's gate fingers, by x: the axis is halfway between M9 and M10.
+    const fingers = (id: string) => layout.shapes.filter((s) => s.layer === "POLY" && s.device === id && s.role !== "dummy" && s.y2 - s.y1 > s.x2 - s.x1).map((s) => (s.x1 + s.x2) / 2).sort((a, b) => a - b);
+    const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+    const axis = (mean(fingers("M9")) + mean(fingers("M10"))) / 2;
+    for (const [a, b] of [["M1", "M2"], ["M3", "M4"], ["M5", "M6"]]) {
+      const fa = fingers(a), fb = fingers(b);
+      assert.ok(fa.length >= 4 && fa.length === fb.length, `${pdk.id} ${a}: ${fa.length} fingers`);
+      assert.ok(fa.some((x) => x < axis) && fa.some((x) => x > axis), `${pdk.id} ${a}: fingers either side of the axis`);
+      assert.ok(Math.abs(mean(fa) - axis) <= 10 && Math.abs(mean(fb) - axis) <= 10, `${pdk.id} ${a}/${b}: centroids ${mean(fa)}, ${mean(fb)} on the axis ${axis}`);
+      // Mirror images with the devices swapped.
+      assert.deepEqual(fa.map((x) => Math.round(2 * axis - x)).sort((p, q) => p - q), fb.map(Math.round), `${pdk.id} ${a} mirrors onto ${b}`);
+    }
+    const P = netParasitics(extractParasiticSubckt(circuit, layout, { pdk }));
+    const near = (a: number, b: number, rel: number, abs: number) => Math.abs(a - b) <= abs + rel * Math.max(a, b);
+    for (const [a, b] of [["inp", "inn"], ["outp", "outn"], ["n1", "n2"]]) {
+      const x = P.get(a)!, y = P.get(b)!;
+      // The crossover is the one thing drawn differently (a metal-4 jumper and its via 3s against a metal-3 jog).
+      assert.ok(near(x.r, y.r, 0.12, 1), `${pdk.id} ${a}/${b}: R ${x.r} vs ${y.r} Ω`);
+      assert.ok(near(x.c + x.cc, y.c + y.cc, 0.03, 0), `${pdk.id} ${a}/${b}: C ${x.c + x.cc} vs ${y.c + y.cc} F`);
+      for (const n of ["clk", "vdd", "0", "n3"]) {
+        const cx = x.couplings.find((k) => k.net === n)?.c ?? 0, cy = y.couplings.find((k) => k.net === n)?.c ?? 0;
+        assert.ok(near(cx, cy, 0.1, 0.05e-15), `${pdk.id} ${a}/${b} to ${n}: ${cx} vs ${cy} F`);
+      }
+    }
+  }
+});
+
+test("symmetric floorplan: a 2D common-centroid pair splits too (each half's fingers halved until it draws), and an update in place leaves the halves to a regeneration", () => {
+  const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"], ["M5", "M6"], ["M7", "M8"], ["M9", "M10"]], selfSymmetric: ["M0"] };
+  const groups = [group("MG1", ["M1", "M2"], "common-centroid-2d"), group("MG2", ["M3", "M4"], "common-centroid-2d"), group("MG3", ["M5", "M6"], "common-centroid-2d")];
+  const pdk = loadPdk("sky130");
+  const project = templateProject("strongarm", pdk);
+  const cell = project.cells[0];
+  const { circuit } = toCircuit(cell, { pdk, project });
+  const opts = { name: cell.name, layoutConstraints: [...groups, sym] };
+  const layout = clean(pdk, circuit, opts, "StrongARM 2D split modgens");
+  assert.ok(!layout.notes.some((n) => n.startsWith("MG")), layout.notes.join(" "));
+  for (const id of ["M1", "M2", "M3", "M4", "M5", "M6"]) assert.equal(layout.devices.find((d) => d.id === id)!.split, true, `${id} split`);
+  // The record's finger count is what is drawn.
+  const drawn = layout.shapes.filter((s) => s.layer === "POLY" && s.device === "M1" && s.role !== "dummy" && s.y2 - s.y1 > s.x2 - s.x1).length;
+  assert.equal(layout.devices.find((d) => d.id === "M1")!.fingers, drawn);
+  const r = regenerateDevice(circuit, layout, { pdk }, "M1", opts);
+  assert.equal(runLvs(circuit, r.layout, { pdk }).clean, true, "LVS stays clean");
+  assert.deepEqual(r.summary.relocated, []);
+  assert.ok(r.summary.notes.some((n) => /M1 and M2: drawn as halves/.test(n)), r.summary.notes.join(" "));
 });
 
 test("symmetric floorplan: two crossing pairs stacked in the channel both cross over, their jumpers kept apart", () => {

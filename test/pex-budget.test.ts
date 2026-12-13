@@ -314,6 +314,26 @@ test("diff-pair and symmetry mismatch: flagged when unbalanced, quiet when match
   assert.equal(s.alerts.length, 1);
   assert.equal(s.alerts[0].a, "x");
   assert.equal(s.alerts[0].source, "symmetry");
+
+  // A placed block's pairs under the parent's names (pins through the placement's nets, inner
+  // nets as flattened), and a clock wire by one side only flagged though the totals match.
+  const dev = (id: string, nets: Record<string, string>) => ({ id, kind: "nmos" as const, device: "n", w: 1, l: 1, fingers: 1, m: 1, nets, bbox: { x1: 0, y1: 0, x2: 1, y2: 1 } });
+  const child = {
+    name: "cmp", ports: ["outn", "outp", "clk"], layoutConstraints: [{ id: "s", kind: "symmetry", axis: "vertical", pairs: [["M3", "M4"], ["M1", "M2"]], selfSymmetric: [] }],
+    devices: [dev("M3", { d: "outn", g: "clk", s: "n1", b: "0" }), dev("M4", { d: "outp", g: "clk", s: "n2", b: "0" }), dev("M1", { d: "n1", g: "a", s: "0", b: "0" }), dev("M2", { d: "n2", g: "b", s: "0", b: "0" })],
+  } as unknown as LayoutCell;
+  const parent = { devices: [], refs: [{ id: "XC", cell: "cmp", x: 0, y: 0, rot: 0, nets: { outn: "on", outp: "op", clk: "ck" } }], library: { cmp: child } } as unknown as Pick<LayoutCell, "devices" | "refs" | "library">;
+  const bp = matchedNetPairs(undefined, parent);
+  assert.deepEqual(bp.map((p) => [p.a, p.b, p.source, p.block]), [["on", "op", "block", "XC"], ["XC/n1", "XC/n2", "block", "XC"], ["XC/a", "XC/b", "block", "XC"]]);
+  const even = { nets: { on: { r: 10, c: 20e-15, cc: 2e-15 }, op: { r: 10, c: 20e-15, cc: 2e-15 } } };
+  assert.equal(checkParasiticMismatch(undefined, { ...even, coupling: { "ck|on": 0.6e-15, "ck|op": 0.6e-15 } }, { layout: parent }).alerts.length, 0);
+  const kick = checkParasiticMismatch(undefined, { ...even, coupling: { "ck|on": 1e-15, "ck|op": 0.6e-15 } }, { layout: parent }).alerts;
+  assert.equal(kick.length, 1);
+  assert.ok(kick[0].couplingFlagged && !kick[0].capFlagged);
+  assert.match(kick[0].message, /on couples 1 fF to ck, op 0.6 fF to ck/);
+  assert.match(kick[0].fix ?? "", /no other net routed over XC/);
+  // A supply passed as `exclude` is not compared (its share is in the totals).
+  assert.equal(checkParasiticMismatch(undefined, { ...even, coupling: { "ck|on": 1e-15, "ck|op": 0.6e-15 } }, { layout: parent, exclude: ["ck"] }).alerts.length, 0);
 });
 
 // ---------- supply risk ----------

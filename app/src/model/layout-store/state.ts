@@ -73,7 +73,7 @@ export interface LayoutGenOptions {
   wiring?: Wiring;
   /** Diffusion shared between fingers ("shared", default), or an island per transistor or per finger. */
   diffusion?: "shared" | "per-device" | "per-finger";
-  /** How Generate places the devices: one row (default), PMOS over NMOS, or mirrored about a centre line. */
+  /** How Generate places the devices: one row, PMOS over NMOS, or mirrored about a centre line; unset, mirrored when the cell has a vertical symmetry constraint, else one row. */
   floorplan?: Floorplan;
 }
 

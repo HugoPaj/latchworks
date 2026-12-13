@@ -13,7 +13,7 @@ import { buildTapeoutBundle, cellPinDirections, sha256Hex, unpackZip } from "../
 import { buildSignoffJob, readSignoffRun, signoffChecks } from "../core/signoff.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
 import { techDir } from "../core/pdk-node.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { benchSources, toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
 import { exportXschem } from "../core/model/xschem.ts";
@@ -161,6 +161,7 @@ export const exportTools: ToolDef[] = [
       pdk: t.pdk,
       layout,
       circuit,
+      benchSources: benchSources(cell, t.env),
       drc,
       lvs,
       lefOptions: { pinDirections: cellPinDirections(cell) },

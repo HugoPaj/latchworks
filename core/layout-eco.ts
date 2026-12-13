@@ -604,6 +604,12 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
   for (const ids of groups) {
     const idSet = new Set(ids);
     const old = L.devices.filter((d) => idSet.has(d.id));
+    // Halves either side of the symmetry's axis, with other devices between them: no place to
+    // redraw them in, so they stay as drawn until the cell is regenerated.
+    if (old.some((d) => d.split)) {
+      summary.notes.push(`${ids.join(" and ")}: drawn as halves either side of the symmetry's axis, so an update in place cannot redraw them. Regenerate the layout to redraw them.`);
+      continue;
+    }
     const anchor = bboxOf(old.map((d) => d.bbox));
     const acc = deviceAccesses(L, idSet);
     const flipY = acc.length > 0 && acc.every((a) => a.down);
