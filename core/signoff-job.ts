@@ -620,7 +620,7 @@ export function macroLvsSchematic(pdk: Pdk, layout: LayoutCell, circuit: Circuit
 }
 
 /**
- * A netlist without the instances of its empty subcircuits (a standard-cell filler, `sg13g2_fill_1`):
+ * A netlist without the instances of its empty subcircuits (a standard-cell filler):
  * Netgen in black-box mode (a chip with a pad ring) keeps an empty subcircuit as a box to match,
  * while Magic's extraction has nothing of such a cell, so every filler would be one too many.
  */
