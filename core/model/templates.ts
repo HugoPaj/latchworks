@@ -42,8 +42,8 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     category: "Analog",
     description: "NMOS input pair folded into PMOS cascodes, with a self-biased NMOS cascode mirror at the bottom. Cascode gate voltages come from wide-swing diode bias branches fed by one reference current.",
     summary: "High-gain single stage with a wide output swing.",
-    highlights: ["NMOS input pair", "PMOS folding current sources + cascodes", "Wide-swing NMOS cascode mirror", "Single reference current", "Open-loop AC setup"],
-    analyses: ["Operating point", "AC (gain, bandwidth, phase margin)"],
+    highlights: ["NMOS input pair", "PMOS folding current sources + cascodes", "Wide-swing NMOS cascode mirror", "Single reference current", "iprobe for loop gain and phase margin"],
+    analyses: ["Operating point", "Stability (loop gain, phase margin)"],
   },
   {
     id: "ring_vco",
@@ -406,8 +406,11 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
   const ln = analogL(n);
   const lp = analogL(p);
-  const vcm = r3(0.6 * vdd);
-  const s = new Sheet(base(name, { tran: false, stop: 1e-6, step: 1e-9, op: true, ac: { on: true, input: "VP", scale: "dec", points: 20, start: 1, stop: 10e9 } }), pdk);
+  // Half the supply: the input pair (its Vgs over the tail's) and the output, which the unity-gain
+  // loop holds there (under the folding sources and their cascodes), both keep every device in
+  // saturation, also on a 1.2 V package.
+  const vcm = r3(0.5 * vdd);
+  const s = new Sheet(base(name, { tran: false, stop: 1e-6, step: 1e-9, op: true, stb: { on: true, probe: "IP1", scale: "dec", points: 20, start: 1, stop: 10e9 } }), pdk);
   // Bias generator: one reference current, mirrored into diode branches that set the four
   // bias voltages, which reach the core by name.
   const i1 = s.put(100, 140, { kind: "isource", name: "I1", wave: dcV(10e-6) }, { p: "vdd", n: "nb1" });
@@ -423,7 +426,7 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.wire(mb1.at("gate"), mb2.at("gate"));
   s.wire(mb3.at("drain"), mb2.at("drain"));
   s.wire(mb3.at("gate"), pt(170, 100), pt(170, 180), pt(220, 180));
-  const mb5 = mos(s, 340, 100, "MB5", p, sized(p, { w: 1, l: lp }), { d: "pb2", g: "pb2", s: "vdd", b: "vdd" }, true);
+  const mb5 = mos(s, 340, 100, "MB5", p, sized(p, { w: 1, l: 3 * lp }), { d: "pb2", g: "pb2", s: "vdd", b: "vdd" }, true);
   const mb4 = mos(s, 340, 260, "MB4", n, sized(n, { w: 2, l: ln }), { d: "pb2", g: "nb1", s: "0", b: "0" });
   s.vdd(mb5.at("source"));
   s.gnd(mb4.at("source"));
@@ -431,7 +434,7 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.wire(mb5.at("gate"), pt(380, 100), pt(380, 150), pt(340, 150));
   s.wire(pt(160, 260), pt(160, 330), pt(290, 330), pt(290, 260), mb4.at("gate"));
   const mb6 = mos(s, 460, 100, "MB6", p, sized(p, { w: 4, l: lp }), { d: "nb2", g: "pb1", s: "vdd", b: "vdd" });
-  const mb7 = mos(s, 460, 260, "MB7", n, sized(n, { w: 0.5, l: ln }), { d: "nb2", g: "nb2", s: "0", b: "0" }, true);
+  const mb7 = mos(s, 460, 260, "MB7", n, sized(n, { w: 0.5, l: 2 * ln }), { d: "nb2", g: "nb2", s: "0", b: "0" }, true);
   s.vdd(mb6.at("source"));
   s.gnd(mb7.at("source"));
   s.wire(mb6.at("drain"), mb7.at("drain"));
@@ -460,8 +463,8 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.label(pt(C, 200), "pb2");
   s.wire(m3.at("drain"), m5.at("source"));
   s.wire(m4.at("drain"), m6.at("source"));
-  const m1 = mos(s, L + 90, 270, "M1", n, sized(n, { w: 4, l: ln }), { d: "f1", g: "inp", s: "tail", b: "0" });
-  const m2 = mos(s, R - 90, 270, "M2", n, sized(n, { w: 4, l: ln }), { d: "f2", g: "inn", s: "tail", b: "0" }, true);
+  const m1 = mos(s, L + 90, 270, "M1", n, sized(n, { w: 8, l: ln }), { d: "f1", g: "inp", s: "tail", b: "0" });
+  const m2 = mos(s, R - 90, 270, "M2", n, sized(n, { w: 8, l: ln }), { d: "f2", g: "inn", s: "tail", b: "0" }, true);
   s.wire(m1.at("drain"), pt(L + 90, 150), pt(L, 150));
   s.wire(m2.at("drain"), pt(R - 90, 150), pt(R, 150));
   const m0 = mos(s, C, 410, "M0", n, sized(n, { w: 2, l: ln, m: 2 }), { d: "tail", g: "nb1", s: "0", b: "0" });
@@ -474,14 +477,14 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.label(pt(L + 40, 270), "inp");
   s.wire(m2.at("gate"), pt(R - 40, 270));
   s.label(pt(R - 40, 270), "inn");
-  const m7 = mos(s, L, 370, "M7", n, sized(n, { w: 2, l: ln }), { d: "mirr", g: "nb2", s: "x9", b: "0" }, true);
-  const m8 = mos(s, R, 370, "M8", n, sized(n, { w: 2, l: ln }), { d: "out", g: "nb2", s: "x10", b: "0" });
+  const m7 = mos(s, L, 370, "M7", n, sized(n, { w: 6, l: ln }), { d: "mirr", g: "nb2", s: "x9", b: "0" }, true);
+  const m8 = mos(s, R, 370, "M8", n, sized(n, { w: 6, l: ln }), { d: "out", g: "nb2", s: "x10", b: "0" });
   s.wire(m7.at("gate"), m8.at("gate"));
   s.label(pt(C + 60, 370), "nb2");
   s.wire(m5.at("drain"), m7.at("drain"));
   s.wire(m6.at("drain"), m8.at("drain"));
-  const m9 = mos(s, L, 490, "M9", n, sized(n, { w: 2, l: ln }), { d: "x9", g: "mirr", s: "0", b: "0" }, true);
-  const m10 = mos(s, R, 490, "M10", n, sized(n, { w: 2, l: ln }), { d: "x10", g: "mirr", s: "0", b: "0" });
+  const m9 = mos(s, L, 490, "M9", n, sized(n, { w: 2, l: 2 * ln }), { d: "x9", g: "mirr", s: "0", b: "0" }, true);
+  const m10 = mos(s, R, 490, "M10", n, sized(n, { w: 2, l: 2 * ln }), { d: "x10", g: "mirr", s: "0", b: "0" });
   s.wire(m7.at("source"), m9.at("drain"));
   s.wire(m8.at("source"), m10.at("drain"));
   s.wire(m9.at("gate"), m10.at("gate"));
@@ -493,18 +496,22 @@ function foldedCascode(pdk: Pdk, name: string): Cell {
   s.wire(pt(R + 80, 270), pt(R + 120, 270));
   s.label(pt(R + 120, 270), "out");
   s.gnd(cl.at("n"));
-  // Inputs at the common-mode level; the AC stimulus is on VP.
+  // Unity-gain feedback through the loop-gain probe, from the output back to the inverting input:
+  // the loop sets the output's DC level (an open-loop bench leaves it to a millivolt of offset),
+  // and the stability analysis reads the open-loop gain. VP holds the input at the common mode.
   const vp = s.put(100, 480, { kind: "vsource", name: "VP", wave: dcV(vcm), ac: { mag: 1, phase: 0 } }, { p: "inp", n: "0" });
-  const vn = s.put(220, 480, { kind: "vsource", name: "VN", wave: dcV(vcm) }, { p: "inn", n: "0" });
-  for (const [v, net] of [[vp, "inp"], [vn, "inn"]] as const) {
-    s.wire(v.at("p"), pt(v.at("p").x, 430), pt(v.at("p").x + 40, 430));
-    s.label(pt(v.at("p").x + 40, 430), net);
-    s.gnd(v.at("n"));
-  }
+  s.wire(vp.at("p"), pt(vp.at("p").x, 430), pt(vp.at("p").x + 40, 430));
+  s.label(pt(vp.at("p").x + 40, 430), "inp");
+  s.gnd(vp.at("n"));
+  const ip = s.put(220, 470, { kind: "iprobe", name: "IP1" }, { p: "out", n: "inn" }, { rot: 1 });
+  s.wire(ip.at("p"), pt(ip.at("p").x + 40, ip.at("p").y));
+  s.label(pt(ip.at("p").x + 40, ip.at("p").y), "out");
+  s.wire(ip.at("n"), pt(ip.at("n").x + 40, ip.at("n").y));
+  s.label(pt(ip.at("n").x + 40, ip.at("n").y), "inn");
   return withSpecs(s.done(), [
-    { name: "DC gain", analysis: "ac", kind: "gain", signal: "out" },
-    { name: "Unity-gain frequency", analysis: "ac", kind: "ugf", signal: "out" },
-    { name: "Phase margin", analysis: "ac", kind: "pm", signal: "out" },
+    { name: "Loop gain", analysis: "stb", kind: "gain" },
+    { name: "Unity-gain frequency", analysis: "stb", kind: "ugf" },
+    { name: "Phase margin", analysis: "stb", kind: "pm" },
   ]);
 }
 
