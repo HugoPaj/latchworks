@@ -10,7 +10,7 @@ import { buildNetlist } from "../core/netlist.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { buildTapeoutBundle, cellPinDirections, sha256Hex, unpackZip } from "../core/tapeout.ts";
-import { buildSignoffJob, readSignoffRun, signoffChecks } from "../core/signoff.ts";
+import { buildSignoffJobs, readSignoffRun, signoffChecks } from "../core/signoff.ts";
 import { runSignoffJobs } from "../core/physical-tools.ts";
 import { techDir } from "../core/pdk-node.ts";
 import { benchSources, layoutCircuit, toCircuit } from "../core/model/circuit.ts";
@@ -145,9 +145,12 @@ export const exportTools: ToolDef[] = [
       try {
         dir = techDir(t.pdk);
       } catch {}
-      const jobs = signoffChecks(t.pdk)
-        .filter((c) => c.kind === "drc" || c.kind === "lvs")
-        .map((c) => buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit }));
+      const jobs = buildSignoffJobs(
+        signoffChecks(t.pdk)
+          .filter((c) => c.kind === "drc" || c.kind === "lvs")
+          .map((c) => c.check),
+        { pdk: t.pdk, layout, circuit },
+      );
       const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir }) : [];
       signoff = jobs.map((job, i) => {
         const r = readSignoffRun(job, runs[i]);

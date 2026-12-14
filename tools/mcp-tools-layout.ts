@@ -11,7 +11,7 @@ import type { Circuit } from "../core/netlist.ts";
 import { techDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
-import { buildSignoffJob, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
+import { buildSignoffJob, buildSignoffJobs, readSignoffRun, signoffChecks, signoffGdsShare, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
 import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
@@ -225,9 +225,10 @@ export const layoutTools: ToolDef[] = [
       // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
       // Each deck's job first (one that cannot take this layout fails alone), then the decks side by side.
       const decks = signoffChecks(t.pdk).filter((c) => c.kind !== "density");
+      const share = signoffGdsShare();
       const built = decks.map((c) => {
         try {
-          return { job: buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit }) };
+          return { job: buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit, share }) };
         } catch (e) {
           // A deck that cannot take this layout (two options of one process step) fails alone; the rest still run.
           return { failed: { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] } };
@@ -394,7 +395,8 @@ export const layoutTools: ToolDef[] = [
       } catch {}
       const checked = area ? { ...layout, shapes: [...layout.shapes.filter((x) => x.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY" as const, ...area, role: "cell" as const }] } : layout;
       withMacroFiles(server, checked, t.pdk);
-      const jobs = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => buildSignoffJob(c.check, { pdk: t.pdk, layout: checked, circuit }));
+      const checks = signoffChecks(t.pdk).filter((c) => c.kind === "antenna" || c.kind === "density").map((c) => c.check);
+      const jobs = buildSignoffJobs(checks, { pdk: t.pdk, layout: checked, circuit });
       const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir }) : [];
       out.decks = jobs.map((job, i) => {
         const r = readSignoffRun(job, runs[i]);
@@ -522,7 +524,7 @@ export const layoutTools: ToolDef[] = [
     const drc = runDrc(placed.layout);
     const lvs = runLvs(circuit, placed.layout, { pdk: t.pdk });
     const decks: Record<string, unknown>[] = [];
-    const jobs = wanted.map((want) => buildSignoffJob(want as SignoffCheck, { pdk: t.pdk, layout: placed.layout, circuit }));
+    const jobs = buildSignoffJobs(wanted as SignoffCheck[], { pdk: t.pdk, layout: placed.layout, circuit });
     const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: techDir(t.pdk), timeoutMs: 3_600_000 }) : [];
     for (const [i, job] of jobs.entries()) {
       const r = readSignoffRun(job, runs[i]);

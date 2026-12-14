@@ -48,31 +48,40 @@ const LVS_ABSTRACTS = "abstracts.lef";
 
 function magicDrcScript(cell: string, style: string | undefined, abstracts = false, flatten: string[] = []): string {
   return [
+    // Magic checks in the background as cells are read and painted; here every check is explicit.
+    "drc off",
+    "drc euclidean on",
+    ...(style ? [`drc style ${style}`] : []),
+    // Nothing is marked for checking as the GDS is read: only what is named below is checked.
+    "gds drccheck no",
     // Foundry cells read as abstract views: the same-named (empty) structures of the GDS are not read over them.
     ...(abstracts ? [`lef read ${LVS_ABSTRACTS}`, "gds noduplicates true"] : []),
     // Structures flattened into the cell that places them as the GDS is read.
     ...flatten.map((s) => `gds flatglob {${s}}`),
     `gds read ${cell}.gds`,
+    // "drc listall why" runs the rules over the top cell and its interactions itself, and takes
+    // the errors inside each placed cell from that cell's own check (Magic's DRCWhyAll reads no
+    // error the top cell's own check would leave). So the placed cells are checked first, and the
+    // chip once: the same findings as checking the whole chip and then naming its errors, which
+    // ran the rules over it twice.
+    `foreach c [cellname list children ${cell}] {`,
+    "  load $c",
+    "  select top cell",
+    "  drc check",
+    "}",
+    "drc catchup",
     `load ${cell}`,
     "select top cell",
     "expand",
     // Check (and list) a margin around the cell: a width or spacing error at its edge is
     // marked just outside the cell's bounding box, and Magic only reports what the box covers.
     "box grow c 5um",
-    "drc euclidean on",
-    ...(style ? [`drc style ${style}`] : []),
-    "drc check",
-    "drc catchup",
     "set oscale [cif scale out]",
     `set f [open ${MAGIC_DRC_OUT} w]`,
     'puts $f "style\\t[drc list style]"',
-    // `drc listall why` runs the rules again over the box to name each error: on a clean layout
-    // (no error areas, subcells included) that second pass is skipped, nearly half a pad ring's run.
-    "if {[drc listall count total] > 0} {",
-    "  foreach {why boxes} [drc listall why] {",
-    "    foreach b $boxes {",
-    '      puts $f "rule\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
-    "    }",
+    "foreach {why boxes} [drc listall why] {",
+    "  foreach b $boxes {",
+    '    puts $f "rule\\t$why\\t[expr {[lindex $b 0] * $oscale}]\\t[expr {[lindex $b 1] * $oscale}]\\t[expr {[lindex $b 2] * $oscale}]\\t[expr {[lindex $b 3] * $oscale}]"',
     "  }",
     "}",
     'puts $f "done"',
@@ -721,6 +730,34 @@ export interface SignoffInput {
    * standard cells), `flat` those of them it compares flat (a package's `flatLvsCells`).
    */
   gds?: { bytes: Uint8Array; kept: string[]; flat?: string[] };
+  /**
+   * GDS already exported for other decks of the same run, by export options (`buildSignoffJobs`,
+   * or `signoffGdsShare()` passed to each `buildSignoffJob` of one layout): a pad ring's 35 MB GDS
+   * is written once, not once per deck. Only for one `layout` and `pdk`.
+   */
+  share?: SignoffGdsShare;
+}
+
+/** The GDS of one layout, exported once per set of export options and shared by the decks of a run. */
+export interface SignoffGdsShare {
+  layout?: LayoutCell;
+  gds: Map<string, string>;
+}
+
+/** An empty share for the decks of one run (see `SignoffInput.share`). */
+export const signoffGdsShare = (): SignoffGdsShare => ({ gds: new Map() });
+
+/** The layout's GDS, base64, exported with `opts` once per share (a share serves one layout only). */
+function sharedGds(share: SignoffGdsShare | undefined, layout: LayoutCell, opts: Parameters<typeof exportGds>[1]): string {
+  const write = () => toBase64(exportGds(layout, opts));
+  if (!share) return write();
+  if (share.layout && share.layout !== layout) throw new Error("A sign-off GDS share serves one layout. Make a new share (signoffGdsShare) for each layout.");
+  share.layout = layout;
+  const { pdk: _pdk, ...rest } = opts ?? {};
+  const key = JSON.stringify(rest);
+  let b64 = share.gds.get(key);
+  if (b64 === undefined) share.gds.set(key, (b64 = write()));
+  return b64;
 }
 
 /**
@@ -846,6 +883,12 @@ function ownShapesIn(layout: LayoutCell, boxes: Box[]): Box[] {
     .map((s) => ({ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }));
 }
 
+/** The jobs for several checks of one layout, its GDS exported once per set of export options (`SignoffInput.share`). */
+export function buildSignoffJobs(checks: SignoffCheck[], input: SignoffInput): SignoffJob[] {
+  const share = input.share ?? signoffGdsShare();
+  return checks.map((check) => buildSignoffJob(check, { ...input, share }));
+}
+
 export function buildSignoffJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   const job = buildJob(check, input);
   const lvs = signoffChecks(input.pdk).find((c) => c.check === check)?.kind === "lvs";
@@ -871,7 +914,7 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
   const keep = kept.length ? { preserveStructures: kept } : {};
   // An inductor this check cannot compare goes without its coil (Magic reads one as a wire joining its ports).
   const cutCoils = check === "lvs-netgen" && uncomparedDevices(pdk, layout, check).some((u) => pdk.layout?.devices?.[u.device]?.spiral);
-  const gds: SignoffFile = { name: `${cell}.gds`, base64: toBase64(input.gds ? input.gds.bytes : exportGds(layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}), ...(cutCoils ? { cutCoils } : {}) })) };
+  const gds: SignoffFile = { name: `${cell}.gds`, base64: input.gds ? toBase64(input.gds.bytes) : sharedGds(input.share, layout, { pdk, flatten: true, ...keep, ...(boxed.length ? { abstracts: boxed } : {}), ...(cutCoils ? { cutCoils } : {}) }) };
   // A cell read as its abstract view shows nothing of its inside: what the package records there is not expected.
   const cells = signoffFoundryCells(layout, { pdk, check }).map((c) => (drcBoxed.includes(c.structure) && c.expected ? (({ expected: _, ...rest }) => rest)(c) : c));
   const texts = check === "lvs-klayout" ? devicePortTexts(pdk, layout) : [];

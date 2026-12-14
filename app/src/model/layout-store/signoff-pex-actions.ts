@@ -6,7 +6,7 @@ import { exportGds, exportOasis, runLvs, type LvsReport } from "../../../../core
 import { hasLayoutWorker, NoWorker, runInWorker } from "../layout-worker.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../../jobs-store.ts";
 import { uid } from "../../../../core/model/types.ts";
-import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, type SignoffCheck } from "../../../../core/signoff.ts";
+import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, signoffGdsShare, type SignoffCheck } from "../../../../core/signoff.ts";
 import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections, specLimits, specScales } from "../../../../core/pex.ts";
 import { backend } from "../../bridge.ts";
 import { padNetlistFiles } from "../../../../core/pad-ring.ts";
@@ -127,6 +127,8 @@ export const signoffPexActions = {
     if (!todo.length) return;
     set({ signoffBusy: [...get().signoffBusy, ...todo.map((c) => c.check)] });
     const runs = todo.map((c) => ({ c, name: uid("signoff") }));
+    // The decks of this run share one export of the layout's GDS per set of export options.
+    const share = signoffGdsShare();
     const jobIds = queueJobs(runs.map(({ c, name }) => ({ kind: "signoff" as const, label: `${c.title} ${layout.name}`, cellId, cancel: () => void api.cancel([name]) })));
     runs.forEach(({ c }, i) => signoffJobs.set(c.check, jobIds[i]));
     const runOne = async (i: number) => {
@@ -138,7 +140,7 @@ export const signoffPexActions = {
           return;
         }
         patchJob(jobId, { status: "running" });
-        const built = { ...buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit }), job: name };
+        const built = { ...buildSignoffJob(c.check, { pdk: job.pdk, layout, circuit: job.circuit, share }), job: name };
         const report = readSignoffRun(built, await api.runSignoff(built));
         set({ signoff: { ...get().signoff, [c.check]: { report, cellId, layout } } });
         const message = report.fix ? `${report.summary} ${report.fix}` : report.summary;

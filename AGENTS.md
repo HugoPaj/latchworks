@@ -56,8 +56,8 @@ node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
-node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--json]
-node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--json]
+node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
+node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
@@ -298,9 +298,21 @@ reads the result; a backend only runs it: `runSignoffJob` in `core/physical-tool
 `app/src-tauri/src/signoff.rs` (desktop app). Several decks run side by side, each in its own
 folder: `runSignoffJobs` in `core/physical-tools.ts` (CLI `signoff`, `export --signoff`, `padring`,
 `harness`, the macro sign-off and the MCP tools; `signoffConcurrency`: up to four, one per 3 GB of
-memory, `LATCHWORKS_SIGNOFF_JOBS` sets it), and in the app up to three (`signoffLanes`). Magic's
-DRC script asks `drc listall why` only when `drc listall count total` finds something (it runs
-the rules again), and its extractions for LVS and the antenna check take no parasitics
+memory, `LATCHWORKS_SIGNOFF_JOBS` sets it), and in the app up to three (`signoffLanes`). The decks
+of one run share one GDS export per set of export options (`buildSignoffJobs`, or one
+`signoffGdsShare()` passed to each `buildSignoffJob` of a layout: `SignoffInput.share`). A deck
+whose inputs are those of an earlier finished run is not run again (`core/signoff-cache.ts`,
+`signoff_cache.rs` in the desktop app): the key hashes the job's files by content, its steps and
+outputs, the tech folder by content (a file's hash kept while its size and time stay) and each
+program by path, size, time, version and launch settings; only runs whose every step exited 0 are
+kept (`<cache>/signoff-runs`, the newest 256), and a hit comes back with `SignoffRun.reused` /
+`SignoffReport.reused` and says so in its summary. `cache: false` (`SignoffRunOptions`; the CLI's
+`--no-cache`, KLayout's comparison) or LATCHWORKS_SIGNOFF_CACHE=0 runs every deck, and the
+variable with a path moves the folder. Magic's DRC script checks in one pass: with background DRC
+off and nothing marked as the GDS is read (`gds drccheck no`), it checks each placed cell's own
+tree, then `drc listall why` runs the rules over the top cell and takes each placed cell's errors
+from that check (Magic's `DRCWhyAll` reads nothing else), the same findings as checking the whole
+chip and then naming its errors. Its extractions for LVS and the antenna check take no parasitics
 (`MAGIC_EXTRACT_DEVICES_ONLY`); IHP SG13G2's KLayout DRC and antenna decks run deep (a pad ring's
 DRC 281 s to 61 s, the same findings). In the app each deck run is a job in the Jobs tab
 (`runSignoff` in `layout-store.ts`); Cancel (the job, or the deck's row in

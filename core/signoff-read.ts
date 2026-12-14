@@ -262,6 +262,19 @@ export function magicLoadProblem(job: SignoffJob, run: SignoffRun): string | nul
 
 /** Turns a finished run into a report: findings with a place and a fix, or why the check could not run. */
 export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
+  const report = readJobRun(job, run);
+  return run.reused ? { ...report, reused: run.reused, summary: `${report.summary.replace(/\.$/, "")} (not run again: same inputs as the run of ${runTime(run.reused.at)}).` } : report;
+}
+
+/** An ISO time as "2026-12-14 09:30" in local time. */
+function runTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function readJobRun(job: SignoffJob, run: SignoffRun): SignoffReport {
   const res = readRun(job, run);
   const u = job.unplacedBlocks ?? [];
   if (!u.length || res.status !== "ran") return res;

@@ -15,7 +15,7 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { runSignoffJob } from "../core/physical-tools.ts";
-import { buildSignoffJob, flatLvsStructures, inlineSubcktInstances, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
+import { buildSignoffJob, buildSignoffJobs, signoffGdsShare, flatLvsStructures, inlineSubcktInstances, klayoutLvsSchematicNetlist, parseKlayoutLvsReport, parseKlayoutReport, parseNetgenReport, readSignoffRun, signoffChecks, signoffCoverageNote, signoffFindingLine, unprovenDevices, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import type { Project } from "../core/model/types.ts";
@@ -127,6 +127,18 @@ for (const pdk of PDKS) {
     }
     assert.equal(unprovenDevices(pdk, layout).length, 0);
     assert.equal(signoffCoverageNote(pdk, layout), null);
+  });
+
+  test(`[${pdk.id}] the decks of one run share one GDS export per set of export options`, () => {
+    const { circuit, layout } = inverter(pdk);
+    const checks = signoffChecks(pdk).map((c) => c.check);
+    const share = signoffGdsShare();
+    const jobs = buildSignoffJobs(checks, { pdk, layout, circuit, share });
+    const gdsOf = (j: SignoffJob) => j.files.find((f) => f.name.endsWith(".gds"))!.base64!;
+    // each job's GDS is exactly what it gets alone
+    for (const [i, c] of checks.entries()) assert.equal(gdsOf(jobs[i]), gdsOf(buildSignoffJob(c, { pdk, layout, circuit })), `${c}: shared GDS differs from its own`);
+    assert.ok(share.gds.size >= 1 && share.gds.size < checks.length, `${share.gds.size} exports for ${checks.length} decks`);
+    assert.throws(() => buildSignoffJob(checks[0], { pdk, layout: { ...layout }, circuit, share }), /one layout/);
   });
 }
 

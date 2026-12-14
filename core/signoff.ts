@@ -38,6 +38,7 @@ export {
   abstractLef,
   boxedDeviceCircuit,
   buildSignoffJob,
+  buildSignoffJobs,
   deviceLvsVariables,
   flatLvsStructures,
   hierarchicalLvsStructures,
@@ -55,6 +56,8 @@ export {
   macroLvsSchematic,
   pinAbstractLef,
   signoffFoundryCells,
+  signoffGdsShare,
+  type SignoffGdsShare,
   type SignoffInput,
 } from "./signoff-job.ts";
 export {

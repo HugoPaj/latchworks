@@ -12,6 +12,7 @@ import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
 import { EM_TOOL_INFO, EM_TOOLS, type EmJob, type EmRun, type EmStepResult, type EmTool, type EmToolInfo } from "./em-job.ts";
 import { bundledTool, launchCommand, TECH_LINK, techNeedsLink, type ToolLaunch } from "./signoff-tools.ts";
 import { addonLaunch } from "./addons-node.ts";
+import { readCachedSignoffRun, signoffCacheDir, signoffCacheKey, signoffRunCacheable, writeCachedSignoffRun } from "./signoff-cache.ts";
 
 export type PhysicalTool = "klayout" | "netgen" | "magic" | "yosys" | "openroad";
 
@@ -184,6 +185,40 @@ function removeSignoffRun(dir: string, links: string[]) {
   rmSync(dir, { recursive: true, force: true });
 }
 
+/** How a sign-off job runs. */
+export interface SignoffRunOptions {
+  /** The PDK's installed tech folder ("{tech}" in the job). */
+  techDir: string;
+  /** Each program's time limit (default 10 minutes). */
+  timeoutMs?: number;
+  /** Where to look for the programs after LATCHWORKS_<TOOL> and the bundled copies. */
+  path?: string;
+  /**
+   * Reuse the result of an earlier run with exactly the same inputs instead of running the deck
+   * again (core/signoff-cache.ts; default on, LATCHWORKS_SIGNOFF_CACHE=0 turns it off). `false`
+   * always runs the deck (and keeps nothing).
+   */
+  cache?: boolean;
+}
+
+/** Where a job's result is kept, or null when it is not (cache off, or a program missing: the run reports that). */
+function signoffCacheFor(job: SignoffJob, opts: SignoffRunOptions, launches: (ToolLaunch | null)[]): { dir: string; key: string } | null {
+  if (opts.cache === false || !job.steps.length || launches.some((l) => !l)) return null;
+  const dir = signoffCacheDir();
+  if (!dir) return null;
+  try {
+    return { dir, key: signoffCacheKey(job, opts.techDir, launches as ToolLaunch[]) };
+  } catch {
+    return null;
+  }
+}
+
+/** The run, kept for next time when it finished cleanly. */
+function kept(job: SignoffJob, cache: { dir: string; key: string } | null, run: SignoffRun): SignoffRun {
+  if (cache && signoffRunCacheable(job, run)) writeCachedSignoffRun(cache.dir, cache.key, run);
+  return run;
+}
+
 /**
  * Runs a sign-off job: writes its files into a fresh folder, runs each program there and
  * reads the outputs back. `techDir` is the PDK's installed tech folder ("{tech}" in the
@@ -191,14 +226,18 @@ function removeSignoffRun(dir: string, links: string[]) {
  * (The CLI and the MCP server wait for it; a backend that must stay responsive and stop a run
  * on request uses `runSignoffJobAsync`.)
  */
-export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string }): SignoffRun {
+export function runSignoffJob(job: SignoffJob, opts: SignoffRunOptions): SignoffRun {
   if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
+  const launches = job.steps.map((s) => toolLaunch(s.tool, opts.path));
+  const cache = signoffCacheFor(job, opts, launches);
+  const hit = cache && readCachedSignoffRun(cache.dir, cache.key);
+  if (hit) return hit;
   const steps: SignoffStepResult[] = [];
   let run: ReturnType<typeof prepareSignoffRun> | null = null;
   try {
     run = prepareSignoffRun(job, opts.techDir);
-    for (const step of job.steps) {
-      const launch = toolLaunch(step.tool, opts.path);
+    for (const [i, step] of job.steps.entries()) {
+      const launch = launches[i];
       if (!launch) {
         steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
         break;
@@ -212,7 +251,7 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
       steps.push({ tool: step.tool, code: timedOut ? null : r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : ""), ...(timedOut ? { timedOutMin: limit / 60_000 } : {}) });
       if (r.error) break;
     }
-    return { steps, outputs: readSignoffOutputs(job, run.dir) };
+    return kept(job, cache, { steps, outputs: readSignoffOutputs(job, run.dir) });
   } finally {
     if (run) removeSignoffRun(run.dir, run.links);
   }
@@ -223,20 +262,24 @@ export function runSignoffJob(job: SignoffJob, opts: { techDir: string; timeoutM
  * stops the run (the program and its children are killed, nothing is read back, and the result
  * says `cancelled`). Never rejects.
  */
-export async function runSignoffJobAsync(job: SignoffJob, opts: { techDir: string; timeoutMs?: number; path?: string; signal?: AbortSignal }): Promise<SignoffRun> {
+export async function runSignoffJobAsync(job: SignoffJob, opts: SignoffRunOptions & { signal?: AbortSignal }): Promise<SignoffRun> {
   if (!existsSync(opts.techDir)) return { steps: [], outputs: {}, techMissing: true };
   if (opts.signal?.aborted) return { steps: [], outputs: {}, cancelled: true };
+  const launches = job.steps.map((s) => toolLaunch(s.tool, opts.path));
+  const cache = signoffCacheFor(job, opts, launches);
+  const hit = cache && readCachedSignoffRun(cache.dir, cache.key);
+  if (hit) return hit;
   const steps: SignoffStepResult[] = [];
   let run: ReturnType<typeof prepareSignoffRun> | null = null;
   let cancelled = false;
   try {
     run = prepareSignoffRun(job, opts.techDir);
-    for (const step of job.steps) {
+    for (const [i, step] of job.steps.entries()) {
       if (opts.signal?.aborted) {
         cancelled = true;
         break;
       }
-      const launch = toolLaunch(step.tool, opts.path);
+      const launch = launches[i];
       if (!launch) {
         steps.push({ tool: step.tool, code: null, stdout: "", stderr: "", missing: true });
         break;
@@ -253,7 +296,7 @@ export async function runSignoffJobAsync(job: SignoffJob, opts: { techDir: strin
       }
       if (r.code === null) break;
     }
-    return { steps, outputs: cancelled ? {} : readSignoffOutputs(job, run.dir), ...(cancelled ? { cancelled: true } : {}) };
+    return kept(job, cache, { steps, outputs: cancelled ? {} : readSignoffOutputs(job, run.dir), ...(cancelled ? { cancelled: true } : {}) });
   } catch (e) {
     return { steps: [...steps, { tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: `Could not set up the run: ${(e as Error).message}` }], outputs: {} };
   } finally {
@@ -275,7 +318,7 @@ export function signoffConcurrency(): number {
  * Runs independent sign-off jobs side by side (each in its own folder, as `runSignoffJobAsync`
  * does), at most `signoffConcurrency()` at a time; the runs come back in the jobs' order.
  */
-export async function runSignoffJobs(jobs: SignoffJob[], opts: { techDir: string; timeoutMs?: number; path?: string; signal?: AbortSignal; concurrency?: number }): Promise<SignoffRun[]> {
+export async function runSignoffJobs(jobs: SignoffJob[], opts: SignoffRunOptions & { signal?: AbortSignal; concurrency?: number }): Promise<SignoffRun[]> {
   const runs: SignoffRun[] = new Array(jobs.length);
   let next = 0;
   const lanes = Math.max(1, Math.min(opts.concurrency ?? signoffConcurrency(), jobs.length));

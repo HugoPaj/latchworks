@@ -12,6 +12,9 @@ import { detectTool, runSignoffJob, runSignoffJobAsync, toolLaunch } from "../co
 import { bundledTool, cygwinPath, launchCommand, signoffToolsDir, strmrunArgs } from "../core/signoff-tools.ts";
 import { readSignoffRun, type SignoffJob } from "../core/signoff.ts";
 
+// The stand-in programs' runs stay out of the user's result cache (the reuse test names its own).
+process.env.LATCHWORKS_SIGNOFF_CACHE = "0";
+
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
   for (const [k, v] of Object.entries(vars)) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -158,6 +161,60 @@ test("a deck stopped at the time limit is reported as such, with how to give it 
       saved.klayout === undefined ? delete process.env.LATCHWORKS_KLAYOUT : (process.env.LATCHWORKS_KLAYOUT = saved.klayout);
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a deck whose inputs are those of an earlier finished run is not run again; any changed input runs it, and a failed run is never kept", { skip: process.platform === "win32" ? "the stand-in tool is a shell script" : false }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "latchworks-reuse-"));
+  const saved = { magic: process.env.LATCHWORKS_MAGIC, cache: process.env.LATCHWORKS_SIGNOFF_CACHE };
+  try {
+    const count = join(root, "count.txt");
+    const fake = join(root, "fake-magic");
+    const stand = (body: string) => {
+      writeFileSync(fake, `#!/bin/sh\necho run >> '${count}'\n${body}\n`);
+      chmodSync(fake, 0o755);
+    };
+    stand("cat in.gds > out.txt");
+    const tech = join(root, "tech");
+    mkdirSync(join(tech, "magic"), { recursive: true });
+    writeFileSync(join(tech, "magic", "rules.tech"), "a");
+    process.env.LATCHWORKS_MAGIC = fake;
+    process.env.LATCHWORKS_SIGNOFF_CACHE = join(root, "cache");
+    const job = (gds: string, args = ["{tech}/magic/rules.tech"]) => ({ check: "drc-magic", pdkId: "p", title: "DRC with Magic", files: [{ name: "in.gds", base64: Buffer.from(gds).toString("base64") }], steps: [{ tool: "magic", args }], outputs: ["out.txt"] }) as unknown as SignoffJob;
+    const runs = () => (readFileSync(count, "utf8").match(/run/g) ?? []).length;
+    const first = runSignoffJob(job("one"), { techDir: tech, path: "" });
+    assert.equal(first.outputs["out.txt"], "one");
+    assert.equal(first.reused, undefined);
+    const again = await runSignoffJobAsync(job("one"), { techDir: tech, path: "" });
+    assert.equal(runs(), 1, "the same inputs are not run again");
+    assert.deepEqual(again.outputs, first.outputs);
+    assert.ok(again.reused && !Number.isNaN(Date.parse(again.reused.at)));
+    const rep = readSignoffRun(job("one"), again);
+    assert.deepEqual(rep.reused, again.reused);
+    assert.match(rep.summary, /\(not run again: same inputs as the run of \d{4}-\d\d-\d\d \d\d:\d\d\)\.$/);
+    assert.equal(runSignoffJob(job("one"), { techDir: tech, path: "", cache: false }).reused, undefined);
+    assert.equal(runs(), 2, "cache: false runs the deck");
+    runSignoffJob(job("two"), { techDir: tech, path: "" });
+    assert.equal(runs(), 3, "another GDS runs");
+    runSignoffJob(job("two", ["-x", "{tech}/magic/rules.tech"]), { techDir: tech, path: "" });
+    assert.equal(runs(), 4, "other arguments run");
+    writeFileSync(join(tech, "magic", "rules.tech"), "b");
+    runSignoffJob(job("two"), { techDir: tech, path: "" });
+    assert.equal(runs(), 5, "another deck runs");
+    runSignoffJob(job("two"), { techDir: tech, path: "" });
+    assert.equal(runs(), 5);
+    stand("echo changed > out.txt\nexit 1");
+    for (let i = 0; i < 2; i++) assert.equal(runSignoffJob(job("two"), { techDir: tech, path: "" }).steps[0].code, 1);
+    assert.equal(runs(), 7, "another program runs, and a run that failed is not kept");
+    process.env.LATCHWORKS_SIGNOFF_CACHE = "off";
+    stand("cat in.gds > out.txt");
+    runSignoffJob(job("three"), { techDir: tech, path: "" });
+    runSignoffJob(job("three"), { techDir: tech, path: "" });
+    assert.equal(runs(), 9, "LATCHWORKS_SIGNOFF_CACHE=off runs every deck");
+  } finally {
+    saved.magic === undefined ? delete process.env.LATCHWORKS_MAGIC : (process.env.LATCHWORKS_MAGIC = saved.magic);
+    process.env.LATCHWORKS_SIGNOFF_CACHE = saved.cache;
     rmSync(root, { recursive: true, force: true });
   }
 });

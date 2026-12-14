@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+#[path = "signoff_cache.rs"]
+mod cache;
+
 /// Physical tools detected for `detect_physical_tools` and supported by `run_physical_tool`.
 const DETECT_TOOLS: [(&str, &[&str], &str); 5] = [
     ("klayout", &["-v"], "DRC / layout viewing"),
@@ -704,6 +707,16 @@ pub fn run(root: &Path, job: &Job) -> Value {
         return json!({ "steps": [], "outputs": {}, "techMissing": true });
     };
     let tech = crate::sim::plain_path(&tech_dir).to_string_lossy().replace('\\', "/");
+    // A deck whose inputs (files, steps, tech folder, programs) are those of an earlier finished
+    // run is not run again: that run's result comes back with `reused` (signoff_cache.rs).
+    let launches: Option<Vec<Launch>> = job.steps.iter().map(|s| if SIGNOFF_TOOLS.contains(&s.tool.as_str()) { tool_launch(Some(root), &s.tool) } else { None }).collect();
+    let cached = match (cache::cache_dir(), &launches) {
+        (Some(d), Some(l)) if !job.steps.is_empty() => cache::key(job, &tech_dir, l).map(|k| (d, k)),
+        _ => None,
+    };
+    if let Some(hit) = cached.as_ref().and_then(|(d, k)| cache::read(d, k)) {
+        return hit;
+    }
     let check: String = job.check.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let dir = std::env::temp_dir().join(format!("latchworks-{check}-{}-{}", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
     if let Err(e) = fs::create_dir_all(&dir) {
@@ -770,7 +783,13 @@ pub fn run(root: &Path, job: &Job) -> Value {
             outputs.insert(name.clone(), json!(String::from_utf8_lossy(&bytes)));
         }
     }
-    json!({ "steps": steps, "outputs": outputs })
+    let result = json!({ "steps": steps, "outputs": outputs });
+    if let Some((d, k)) = &cached {
+        if cache::cacheable(job, &result) {
+            cache::write(d, k, &result);
+        }
+    }
+    result
 }
 
 fn contains_ci_word(lower: &str, words: &[&str]) -> bool {
@@ -1234,6 +1253,51 @@ mod tests {
         assert_eq!(r["steps"][0]["code"], json!(null));
         assert!(r["steps"][0]["stderr"].as_str().unwrap().contains("chip.gds is damaged"), "{r}");
         assert_eq!(r["outputs"], json!({}));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A deck whose inputs are those of an earlier finished run is not run again; any change to
+    /// a file, the tech folder or the program runs it, and a failed run is never kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_run_is_reused_until_an_input_changes() {
+        let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("latchworks-signoff-reuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tech = root.join("pdk-data").join("p").join("tech");
+        fs::create_dir_all(&tech).unwrap();
+        fs::write(tech.join("rules.tech"), "a").unwrap();
+        let count = root.join("count.txt");
+        let fake = root.join("fake-magic");
+        crate::write_stand_in(&fake, &format!("#!/bin/sh\necho run >> '{}'\ncat in.gds > out.txt\n", count.display()));
+        std::env::set_var("LATCHWORKS_MAGIC", &fake);
+        std::env::set_var("LATCHWORKS_SIGNOFF_CACHE", root.join("cache"));
+        let job = |gds: &str| -> Job {
+            serde_json::from_value(json!({
+                "check": "drc-magic", "pdkId": "p", "files": [{ "name": "in.gds", "text": gds }],
+                "steps": [{ "tool": "magic", "args": ["{tech}/rules.tech"] }], "outputs": ["out.txt"]
+            }))
+            .unwrap()
+        };
+        let runs = || fs::read_to_string(&count).map(|s| s.lines().count()).unwrap_or(0);
+        let first = run(&root, &job("one"));
+        assert_eq!(first["outputs"]["out.txt"], json!("one"), "{first}");
+        assert!(first.get("reused").is_none());
+        let again = run(&root, &job("one"));
+        assert_eq!(runs(), 1, "the same inputs are not run again");
+        assert_eq!(again["outputs"], first["outputs"]);
+        assert!(again["reused"]["at"].as_str().is_some_and(|t| t.ends_with('Z')), "{again}");
+        run(&root, &job("two"));
+        assert_eq!(runs(), 2, "another GDS runs");
+        fs::write(tech.join("rules.tech"), "b").unwrap();
+        run(&root, &job("two"));
+        assert_eq!(runs(), 3, "another deck runs");
+        crate::write_stand_in(&fake, &format!("#!/bin/sh\necho run >> '{}'\necho changed > out.txt\nexit 1\n", count.display()));
+        run(&root, &job("two"));
+        run(&root, &job("two"));
+        assert_eq!(runs(), 5, "another program runs, and a run that failed is not kept");
+        std::env::remove_var("LATCHWORKS_MAGIC");
+        std::env::remove_var("LATCHWORKS_SIGNOFF_CACHE");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -65,7 +65,8 @@ function runWith(kind: "bundled" | "reference", pdk: Pdk, check: string, layout:
   const want = kind === "reference" ? "env" : "bundled";
   if (launch?.source !== want) throw new Error(`The ${kind} KLayout was not found (got ${launch?.source ?? "none"}: ${launch?.program ?? ""}). Install the packs with npm run setup, or check --reference.`);
   const job = buildSignoffJob(check as never, { pdk, layout, circuit });
-  const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+  // Both copies of KLayout run every time: this compares the programs, so no earlier result stands in.
+  const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk), cache: false }));
   return { rep, out: outcome(rep) };
 }
 

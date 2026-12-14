@@ -227,6 +227,8 @@ export interface SignoffRun {
   techMissing?: boolean;
   /** The run was stopped on request (`cancel`) before it finished: it is no result. */
   cancelled?: boolean;
+  /** Not run: the result of an earlier run (at `at`, ISO time) with exactly the same inputs (core/signoff-cache.ts). */
+  reused?: { at: string };
 }
 
 export interface SignoffFinding {
@@ -273,6 +275,8 @@ export interface SignoffReport {
   note?: string;
   /** The tools' own output, for the details view. */
   log: string;
+  /** The deck was not run again: its inputs (layout, schematic, decks, program) are those of the run at `at` (ISO time), whose result this is. */
+  reused?: { at: string };
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9_]/g, "_") || "top";
