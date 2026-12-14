@@ -439,7 +439,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   generate_and_verify_layout: {
     title: "Layout + DRC/LVS/PEX",
-    description: "Schematic → PCell layout on the PDK's real mask layers and rules (optional common-centroid/interdigitated matched pairs, dummies, guard rings; the cell's layout constraints are always honoured: matched groups as modgens, symmetry, per-device overrides; floorplan row | 2d-rows | symmetric, pinEdges; a cell of blocks in rows with maxWidthUm or blockRows, useSavedBlocks to place their saved layouts) → DRC → LVS → parasitic extraction (per-net R/C, from the PDK package's numbers). LVS verdict \"incomplete\" means the laid-out devices match but parts inside the cell (ideal R, C, L, op-amps) have no layout: lvs.noLayout lists them with the fix (use a PDK device, or set the part off-chip with patch_schematic if it is testbench). signoff=true also runs the foundry decks in Magic/KLayout/Netgen. With simulate=true also runs the specs pre- and post-layout (backAnnotate PEX netlist in place of devices and blocks) and reports the deltas. pexMode=lumped for one R and C per net (default: an RC network along the wires), includeLde for layout-dependent effects, checkEmIr for IR drop and electromigration hot spots.",
+    description: "Schematic → PCell layout on the PDK's real mask layers and rules (optional common-centroid/interdigitated matched pairs, dummies, guard rings; the cell's layout constraints are always honoured: matched groups as modgens, symmetry, per-device overrides; floorplan row | 2d-rows | symmetric, pinEdges; a cell of blocks in rows with maxWidthUm or blockRows, useSavedBlocks to place their saved layouts; a cell whose layout is a chip or a harnessed core gets the new core back in the same pad ring or harness, layout.placedIn) → DRC → LVS → parasitic extraction (per-net R/C, from the PDK package's numbers). LVS verdict \"incomplete\" means the laid-out devices match but parts inside the cell (ideal R, C, L, op-amps) have no layout: lvs.noLayout lists them with the fix (use a PDK device, or set the part off-chip with patch_schematic if it is testbench). signoff=true also runs the foundry decks in Magic/KLayout/Netgen. With simulate=true also runs the specs pre- and post-layout (backAnnotate PEX netlist in place of devices and blocks) and reports the deltas. pexMode=lumped for one R and C per net (default: an RC network along the wires), includeLde for layout-dependent effects, checkEmIr for IR drop and electromigration hot spots.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -910,7 +910,17 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
     const at = path ? `${path}.${k}` : k;
     if (props[k]) out.push(...unknownArgKeys(props[k], v, at));
     else if (schema.additionalProperties === false) {
-      const near = Object.keys(props).map((n) => ({ n, d: editDistance(k, n) })).filter((x) => x.d <= Math.max(2, Math.floor(k.length / 3)) || x.n.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(x.n.toLowerCase())).sort((a, b) => a.d - b.d).slice(0, 2);
+      // A near spelling, or one name inside the other (`tolerance` holds `to`: only names of three letters or more).
+      const inside = (a: string, b: string) => a.length >= 3 && b.toLowerCase().includes(a.toLowerCase());
+      const spelt = Object.keys(props).map((n) => ({ n, d: editDistance(k, n) })).filter((x) => x.d <= Math.max(2, Math.floor(k.length / 3)) || inside(k, x.n) || inside(x.n, k));
+      // Else a property of the value's own type whose description names the key as a word (`tolerance: 1`
+      // for `at`: "settling tolerance %"; not `specs: [...]` for a string whose description mentions specs).
+      const bare = k.replace(/[^A-Za-z0-9]/g, "");
+      const word = bare.length >= 4 ? new RegExp(`\\b${bare}\\b`, "i") : undefined;
+      const kind = Array.isArray(v) ? "array" : v === null ? "null" : typeof v === "number" ? "number" : typeof v;
+      const sameType = (t: unknown) => t === kind || (t === "integer" && kind === "number");
+      const described = spelt.length || !word ? [] : Object.entries(props).filter(([, p]) => sameType(p.type) && typeof p.description === "string" && word.test(p.description)).map(([n]) => ({ n, d: Infinity }));
+      const near = (spelt.length ? spelt : described).sort((a, b) => a.d - b.d).slice(0, 2);
       // A value given as a key: `add: [...]` where the schema takes `action: "add"`. Not when that
       // key is given too, a one-letter key, or a key one edit from a property's name (`x` for
       // `dx`, not `axis: "x"`); the value as the schema spells it.

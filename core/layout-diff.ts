@@ -17,6 +17,7 @@ import { SpatialIndex, UnionFind, area, bboxOf, flattenLayout, grow, overlaps, s
 import { runDrc, type DrcViolation } from "./layout-drc.ts";
 import { runLvs, type LvsReport } from "./layout-lvs.ts";
 import { checkLayoutConstraints } from "./layout-constraints.ts";
+import { layoutCoreOrSelf } from "./layout-core.ts";
 import { extractParasiticSubckt, type PexResult } from "./pex.ts";
 import { irDrop } from "./ir-drop.ts";
 import { emFromIrDrop } from "./em-check.ts";
@@ -618,7 +619,7 @@ const VERDICT_RANK: Record<LvsReport["verdict"], number> = { clean: 0, incomplet
 
 function constraintCounts(layout: LayoutCell, list: LayoutConstraint[] | undefined) {
   const total = list?.length ?? 0;
-  const failing = new Set(checkLayoutConstraints(layout, list ?? []).filter((f) => f.severity === "error").map((f) => f.constraint)).size;
+  const failing = new Set(checkLayoutConstraints(layoutCoreOrSelf(layout), list ?? []).filter((f) => f.severity === "error").map((f) => f.constraint)).size;
   return { total, failing, passing: total - failing };
 }
 

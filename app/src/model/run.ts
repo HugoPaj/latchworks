@@ -123,6 +123,8 @@ export function planRuns(drawnCell: Cell, drawnEnv: Env, opts: RunOptions): Plan
   const problems = simProblems(subject, env.pdk, env.project.params);
   if (problems.length) throw new Error(problems[0].message);
   const drawn = toCircuit(subject, env).circuit;
+  // An empty netlist gives the simulator nothing to write, so its results would be unreadable.
+  if (!drawn.instances.length) throw new Error(`${cell.name} has nothing to simulate: place devices, sources or blocks in it (or simulate its test bench), then run again.`);
   const circuit = opts.transform ? opts.transform(drawn) : drawn;
   const base: NetlistOptions = { corner: opts.corner, temperature: opts.temperature ?? sim.temperature, pinCurrents: !!sim.pinCurrents };
   const hasMain = circuit.analyses.some((a) => a.type !== "stb");

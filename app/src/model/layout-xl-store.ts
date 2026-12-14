@@ -23,6 +23,7 @@ import {
   type LayoutConstraint,
 } from "../../../core/layout.ts";
 import { editShapeProps, type ShapeProps } from "../../../core/layout-edit.ts";
+import { layoutCoreOrSelf } from "../../../core/layout-core.ts";
 import { layoutCircuit } from "../../../core/model/circuit.ts";
 import type { Cell } from "../../../core/model/types.ts";
 import { actions, currentCell, derived, useApp } from "../store.ts";
@@ -78,7 +79,7 @@ export function constraintFindings(layout: LayoutCell | null = currentLayout(), 
   } catch {
     // A schematic that does not netlist: the layout check still runs.
   }
-  if (layout) out.push(...checkLayoutConstraints(layout, list));
+  if (layout) out.push(...checkLayoutConstraints(layoutCoreOrSelf(layout), list));
   return out;
 }
 

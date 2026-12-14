@@ -53,7 +53,7 @@ import { composeBlockRows } from "./layout-compose.ts";
 import { macroBlockNets, rawSubcktPorts } from "./layout-macro.ts";
 import { optimizePlacement } from "./layout-place.ts";
 import { cutsAcross } from "./layout-via-stack.ts";
-import { netWidthRules } from "./layout-constraints.ts";
+import { netWidthRules, oneUnitFix } from "./layout-constraints.ts";
 
 /** A slot-contact resistor at least this long (nm) is drawn upright (body along y). */
 const SLOT_UPRIGHT_NM = 20000;
@@ -523,6 +523,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       }
       notes.push(`${grp.id}: ${why}; it is matched in one row (1D common centroid) instead.${kind === "npn" || kind === "pnp" ? " For the 3 × 3 array of a bandgap, move the units into place after generating and route them from the ratsnest." : ""}`);
     }
+    if (grp.pattern === "interdigitated" && lists.every((l) => l.length < 2)) notes.push(`${grp.id}: ${oneUnitFix([...kinds][0])} Its devices are drawn one by one.`);
     const order = modgenOrder(lists.map((l) => l.length), grp.pattern === "interdigitated" ? "interdigitated" : "common-centroid", false);
     const next = lists.map(() => 0);
     const seq = order.map((i) => lists[i][next[i]++]);
@@ -1960,7 +1961,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     }
   };
   redraw();
-  if (!route) return drawn.cell;
+  if (!route) return longResistorNote(drawn.cell);
   // The band under the channel lengthens every other riser a little, which can tip one more
   // over the limit: bridge those too (the band does not grow again, so this settles at once).
   for (let pass = 0; pass < 3; pass++) {
@@ -1969,7 +1970,28 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     for (const k of more) bridge.add(k);
     redraw();
   }
-  return drawn.cell;
+  return longResistorNote(drawn.cell);
+}
+
+/** A straight resistor at least this long (nm) is worth folding when it makes the cell a long strip. */
+const FOLD_HINT_NM = 20000;
+
+/**
+ * Long resistors drawn straight in a row make a cell a long, thin strip (a resistor DAC: 800 × 5 µm),
+ * which no die or pad ring fits well: say which, and the folds that would make it squarer.
+ */
+function longResistorNote(cell: LayoutCell): LayoutCell {
+  const w = cell.bbox.x2 - cell.bbox.x1, h = cell.bbox.y2 - cell.bbox.y1;
+  if (w < 6 * h) return cell;
+  // Each unit long and lying along the row (its box, of all its units, much lower than one unit is long).
+  const long = cell.devices.filter((d) => d.kind === "resistor" && (d.folds ?? 1) <= 1 && d.l * 1000 >= FOLD_HINT_NM && d.bbox.y2 - d.bbox.y1 < (d.l * 1000) / 2);
+  if (!long.length) return cell;
+  const l = Math.max(...long.map((d) => d.l));
+  const legs = Math.max(2, Math.ceil((l * 1000) / FOLD_HINT_NM));
+  const ids = long.length > 4 ? `${long.slice(0, 3).map((d) => d.id).join(", ")} and ${long.length - 3} more` : long.map((d) => d.id).join(", ");
+  const um = (v: number) => +(v / 1000).toFixed(1);
+  cell.notes.push(`${ids}: drawn straight (up to ${+l.toFixed(1)} µm long), so the cell is a ${um(w)} × ${um(h)} µm strip. Fold them for a squarer block: a device layout constraint with folds ${legs} on each (legs of about ${+(l / legs).toFixed(1)} µm), then generate again.`);
+  return cell;
 }
 
 /** Device terminals that land on a diffusion (they discharge the net while the chip is built). */

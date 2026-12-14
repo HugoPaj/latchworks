@@ -17,7 +17,7 @@
 
 import type { Pdk, PdkPadKind, PdkPadRing } from "./pdk.ts";
 import { foundryCellLayout } from "./foundry-cells.ts";
-import { bboxOf, composePlacement, refBoxOf } from "./layout-spatial.ts";
+import { bboxOf, composePlacement, flattenLayout, refBoxOf } from "./layout-spatial.ts";
 import { LAYER, deriveRules, isLayer, newShapeId, spacingBetween, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, cellSize, cellWidth, chipFinishing, depthOf, drawnPlace, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
 import { bondpadCell, sealRingCell, sealRingDepth } from "./pad-ring-drawn.ts";
@@ -647,7 +647,18 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     }
   }
   const coreRail = (role: "core-supply" | "core-ground") => (role === "core-supply" ? supply : ground);
+  // A core with no supply at all (a passive one: a resistor ladder) leaves the ring's supply pad
+  // powering the ring's own rail; one whose supply net has no pin is refused, so it is not left out.
+  // Any transistor, foundry cell or macro needs one, whatever its supply net is called; so does a device on a net named like a supply.
+  const flat = supply ? undefined : flattenLayout(core);
+  const usesSupply = !!flat && ((flat.opaque?.length ?? 0) > 0 || flat.devices.some((d) => d.kind === "nmos" || d.kind === "pmos" || d.kind === "npn" || d.kind === "pnp" || Object.values(d.nets).some((n) => SUPPLY_LIKE.test(n) || /^v(dd|cc)/i.test(n))));
+  let untied = false;
   for (const [i, k] of kinds.entries()) {
+    if (k.role === "core-supply" && !supply && !usesSupply) {
+      if (!untied) notes.push(`The core uses no supply, so the ${k.label} pad on the ${PAD_SIDE_NAMES[opts.pads[i].side]} side powers the ring's ${Object.entries(pr.rails).find(([, r]) => r.role === "core-supply")?.[0] ?? "core supply"} rail only and is not tied to the core.`);
+      untied = true;
+      continue;
+    }
     if (k.role === "core-supply" && !supply) throw new Error(`Pad ${i + 1} (${k.label}) ties the core's supply, but the core has no supply port. Give the core a pin on its supply net (in the app: Pad Ring, Generate the core with supply pins; or add a pin to the schematic and generate the layout again), or name the supply net, then generate again.`);
     if (k.role === "core-ground" && !ground) throw new Error(`Pad ${i + 1} (${k.label}) ties the core's ground, but the core has no ground port. Give the core a pin on its ground net (in the app: Pad Ring, Generate the core with supply pins; or add a pin to the schematic and generate the layout again), or name the ground net, then generate again.`);
   }
@@ -779,12 +790,13 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
         hookups.push({ net, side, pin: pinBox(ref, dp), layer: dp.layer as LayerName, what: `${id} ${pin}`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
       }
       if (k.tie && (k.role === "core-supply" || k.role === "core-ground")) {
-        const net = coreRail(k.role)!;
+        const net = coreRail(k.role);
         const dp = innerPin(decl, k.tie, ref, side, die);
         if (!dp || !isLayer(dp.layer)) throw new Error(`The ${pr.library} cell ${decl.structure} declares no tie pin "${k.tie}". Fix its pins in the package.`);
-        const cp = core.pins.find((q) => q.net === net);
-        if (!cp) notes.push(`The core has no pin for ${net}, so ${id} is not tied to it. Give ${net} a pin in the core and generate again.`);
-        else hookups.push({ net, side, pin: pinBox(ref, dp), layer: dp.layer as LayerName, what: `${id} ${k.tie} (tie)`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
+        // No net (a core that uses no supply): the pad powers the ring's rail alone, as noted above.
+        const cp = net ? core.pins.find((q) => q.net === net) : undefined;
+        if (net && !cp) notes.push(`The core has no pin for ${net}, so ${id} is not tied to it. Give ${net} a pin in the core and generate again.`);
+        else if (net && cp) hookups.push({ net, side, pin: pinBox(ref, dp), layer: dp.layer as LayerName, what: `${id} ${k.tie} (tie)`, core: { ...cp, ...refBoxOf(coreRef, cp) }, band: side });
       }
       // The bond pad, on the pad's bond edge, carrying the chip's terminal.
       if (bond && pr.bondpad) {
@@ -887,7 +899,12 @@ export function chipCore(layout: LayoutCell): LayoutCell {
 export function chipPadRequests(layout: LayoutCell, pdk: Pdk): PadRequest[] {
   const kinds = pdk.layout?.padRing?.kinds ?? {};
   // A signal pad's net is the one on its first core pin (its terminal may carry another name).
-  return (layout.chip?.pads ?? []).map((p) => ({ kind: p.kind, side: p.side, ...(kinds[p.kind]?.role === "signal" ? { net: p.nets[kinds[p.kind].core?.[0] ?? ""] ?? p.bond } : {}) }));
+  return (layout.chip?.pads ?? []).map((p) => {
+    const core = kinds[p.kind]?.role === "signal" ? kinds[p.kind].core ?? [] : [];
+    // A pad's further core pins (an output pad's enable) keep their nets too.
+    const more = Object.fromEntries(core.slice(1).flatMap((pin) => (p.nets[pin] ? [[pin, p.nets[pin]]] : [])));
+    return { kind: p.kind, side: p.side, ...(kinds[p.kind]?.role === "signal" ? { net: p.nets[core[0] ?? ""] ?? p.bond } : {}), ...(Object.keys(more).length ? { nets: more } : {}) };
+  });
 }
 
 /** Removes the pad ring and seal ring: the core layout the chip was made around. */

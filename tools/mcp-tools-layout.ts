@@ -2,6 +2,7 @@
 // post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
 // the pad ring, and reading a GDS or OASIS file in.
 
+import { layoutCore, rewrapCore } from "../core/chip-rewrap.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
@@ -149,16 +150,22 @@ export const layoutTools: ToolDef[] = [
     // A block whose cell is a hardened macro of the project is placed as the macro.
     const macros = macroCellsOf(server, t.pdk);
     if (Object.keys(macros).length) gen.blockLayouts = { ...macros, ...(gen.blockLayouts ?? {}) };
-    const layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
+    const core = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
     const rt = runtimeOf(server, t.key(cell.name));
+    // A chip or a harnessed core is regenerated in place: the new core goes back in its ring or harness.
+    // A session core that a last generation could not put back keeps the ring or harness it came from.
+    const previous = rt.unwrapped && rt.layout === rt.unwrapped.core ? rt.unwrapped.previous : rt.layout ?? cell.layout;
+    const rewrap = rewrapCore(previous, core, t.pdk);
+    const layout = rewrap?.layout ?? core;
     rt.layout = layout;
+    rt.unwrapped = rewrap && !rewrap.wrapped && previous ? { core: layout, previous } : undefined;
     if (a.save) t.save(replaceCell(t.project, { ...cell, layout }));
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
     const out: Record<string, unknown> = {
       cell: cell.name,
       saved: !!a.save,
-      layout: { devices: layout.devices.length, shapes: layout.shapes.length, widthUm: (layout.bbox.x2 - layout.bbox.x1) / 1000, heightUm: (layout.bbox.y2 - layout.bbox.y1) / 1000, ports: layout.ports, notes: layout.notes, floorplan: gen.maxWidth !== undefined || gen.blockRows ? "block rows" : floorplanOf(gen), ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
+      layout: { devices: core.devices.length, shapes: core.shapes.length, widthUm: (core.bbox.x2 - core.bbox.x1) / 1000, heightUm: (core.bbox.y2 - core.bbox.y1) / 1000, ports: core.ports, notes: core.notes, ...(rewrap ? { [rewrap.wrapped ? "placedIn" : "notPlacedIn"]: rewrap.note } : {}), floorplan: gen.maxWidth !== undefined || gen.blockRows ? "block rows" : floorplanOf(gen), ...(gen.pinEdges ? { pinEdges: gen.pinEdges } : {}) },
       drc: { clean: drc.length === 0, violations: drc.length, first: drc.slice(0, 6).map((v) => `${v.rule} ${v.layer}: ${v.message}`) },
       lvs: {
         clean: lvs.clean,
@@ -174,9 +181,10 @@ export const layoutTools: ToolDef[] = [
       },
     };
     if (a.pex ?? true) {
-      const pexPorts = pexPortsOf(circuit, layout);
+      // The core's parasitics (a ring's or harness's wiring is not the cell's).
+      const pexPorts = pexPortsOf(circuit, core);
       if (a.pexMode !== undefined && a.pexMode !== "lumped" && a.pexMode !== "distributed") throw new ToolError('pexMode must be "lumped" or "distributed".');
-      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, mode: a.pexMode ?? "distributed", ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
+      const pex = extractParasiticSubckt(circuit, core, { pdk: t.pdk }, { ports: pexPorts, mode: a.pexMode ?? "distributed", ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
       // Nets that should load alike (diff pairs, symmetric devices, a placed block's mirrored pins), from this extraction.
       const cc: Record<string, number> = {};
       const coupling: Record<string, number> = {};
@@ -185,7 +193,7 @@ export const layoutTools: ToolDef[] = [
         cc[k.b] = (cc[k.b] ?? 0) + k.c;
         coupling[couplingKey(k.a, k.b)] = (coupling[couplingKey(k.a, k.b)] ?? 0) + k.c;
       }
-      const balance = checkParasiticMismatch(layout.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout, exclude: supplyNets(circuit) }).alerts;
+      const balance = checkParasiticMismatch(core.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout: core, exclude: supplyNets(circuit) }).alerts;
       out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}), ...(balance.length ? { unbalanced: balance.map((m) => ({ nets: [m.a, m.b], c_F: [sig(m.cA, 3), sig(m.cB, 3)], r_ohm: [sig(m.rA, 3), sig(m.rB, 3)], message: m.message, fix: m.fix })) } : {}) };
       if (a.simulate) {
         try {
@@ -254,7 +262,7 @@ export const layoutTools: ToolDef[] = [
     // Layout constraints of the cell, checked on the generated layout.
     const cons = cell.layoutConstraints ?? [];
     if (cons.length) {
-      const f = checkLayoutConstraints(layout, cons);
+      const f = checkLayoutConstraints(core, cons);
       const bad = new Set(f.filter((x) => x.severity === "error").map((x) => x.constraint));
       out.constraints = { total: cons.length, passing: cons.filter((c) => !bad.has(c.id)).length, findings: f.slice(0, 12).map((x) => ({ constraint: x.constraint, severity: x.severity, message: x.message, fix: x.fix })) };
     }
@@ -263,7 +271,7 @@ export const layoutTools: ToolDef[] = [
       if (!Object.keys(currents).length) out.emIr = { skipped: "No device currents: run run_sim with op=true first (or pass deviceCurrents in A by device)." };
       else {
         try {
-          const em = emCheck(circuit, layout, { pdk: t.pdk }, { deviceCurrents: currents });
+          const em = emCheck(circuit, core, { pdk: t.pdk }, { deviceCurrents: currents });
           out.emIr = {
             ir: { ok: em.ir.ok, summary: em.ir.summary, nets: em.ir.nets.slice(0, 6).map((n) => ({ net: n.net, worstDrop_V: sig(n.worstDrop, 3), limit_V: sig(n.limit, 3), ok: n.ok, ...(n.fix ? { fix: n.fix } : {}) })) },
             em: { ok: em.ok, summary: em.summary, ...(em.fix ? { fix: em.fix } : {}), worst: [...em.violations, ...em.warnings].slice(0, 6).map((x) => ({ kind: x.kind, net: x.net, layer: x.layer, utilization: sig(x.utilization, 3), atUm: [x.x / 1000, x.y / 1000] })) },
@@ -282,8 +290,10 @@ export const layoutTools: ToolDef[] = [
     if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs to rank parasitic impact against; add them with set_specs.`);
     const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
-    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, generateOptionsFromArgs(circuit, cell, a));
-    rt.layout = layout;
+    const saved = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, generateOptionsFromArgs(circuit, cell, a));
+    rt.layout = saved;
+    // A chip's or harness's parasitics are its core's.
+    const layout = layoutCore(saved);
     const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPortsOf(circuit, layout) });
     const engine = cell.sim.engine ?? "ngspice";
     const res = await rankParasiticNets({

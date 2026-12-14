@@ -77,6 +77,11 @@ export interface Runtime {
   layout?: LayoutCell;
   specs?: SpecSummaryRow[];
   /** The foundry decks' results on `layout` (generate_and_verify_layout signoff=true), for the tapeout precheck. */
+  /**
+   * A regenerated core that could not go back in the cell's ring or harness (`core`, the session's
+   * layout then) and what it came from, so the next generation tries that ring or harness again.
+   */
+  unwrapped?: { core: LayoutCell; previous: LayoutCell };
   signoff?: { layout: LayoutCell; runs: { check: SignoffCheck; status: SignoffReport["status"]; clean: boolean; summary: string }[] };
 }
 

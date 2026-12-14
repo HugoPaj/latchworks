@@ -14,6 +14,7 @@ import { runDrc, type DrcViolation } from "./layout-drc.ts";
 import { computeRatsnest, extractLayout, type Extraction } from "./layout-extract.ts";
 import { runLvs, type LvsReport } from "./layout-lvs.ts";
 import { checkLayoutConstraints } from "./layout-constraints.ts";
+import { layoutCoreOrSelf } from "./layout-core.ts";
 import { refBounds } from "./layout-spatial.ts";
 import { extractParasiticSubckt, type PexResult } from "./pex.ts";
 import { emCheck } from "./em-check.ts";
@@ -191,8 +192,8 @@ export function describeLayoutDigest(circuit: Circuit, layout: LayoutCell, env: 
   const byNet: Record<string, number> = {};
   for (const r of rats) byNet[r.net] = (byNet[r.net] ?? 0) + 1;
   const named = ex.nets.filter((n) => n.labels.length || !/^net\d+$/.test(n.name));
-  const findings = checkLayoutConstraints(layout, opts.constraints ?? layout.layoutConstraints);
-  const constraints = opts.constraints ?? layout.layoutConstraints ?? [];
+  const findings = checkLayoutConstraints(layoutCoreOrSelf(layout), opts.constraints ?? layout.layoutConstraints ?? layoutCoreOrSelf(layout).layoutConstraints);
+  const constraints = opts.constraints ?? layout.layoutConstraints ?? layoutCoreOrSelf(layout).layoutConstraints ?? [];
   const failing = new Set(findings.filter((f) => f.severity === "error").map((f) => f.constraint));
   const w = layout.bbox.x2 - layout.bbox.x1, h = layout.bbox.y2 - layout.bbox.y1;
   const out: LayoutDigest = {

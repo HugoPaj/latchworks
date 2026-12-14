@@ -219,6 +219,12 @@ function mergedWidth(layout: LayoutCell, s: LayoutRect): number {
   return hi - lo;
 }
 
+/** Why passives of one unit each cannot interleave, and what to do: shared by the generator's note and the check. */
+export function oneUnitFix(kind: string): string {
+  const how = kind === "resistor" ? "in series or parallel (m, or a 2R as two units in series)" : "in parallel (m)";
+  return `one unit each cannot interleave: make each ${kind} of two or more equal units ${how}, or use the 1D common-centroid pattern.`;
+}
+
 /**
  * Checks a layout against its constraints (the given ones, else the layout's own): matched
  * groups share one centroid (common centroid) or interleave (interdigitated) and carry the
@@ -288,7 +294,7 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
       } else {
         const spans = c.devices.map((id) => bboxOf(coreShapes(layout, id).length ? coreShapes(layout, id) : [dev(id)!.bbox]));
         const apart = spans.some((a, i) => spans.some((b, j) => i < j && (a.x2 <= b.x1 || b.x2 <= a.x1)));
-        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : genFix ? genFix : ds.every((d) => (d.kind === "nmos" || d.kind === "pmos") && d.fingers < 2) ? "One finger each cannot interleave, and these are too narrow to split: give each device two or more fingers (nf), or use the 1D common-centroid pattern." : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
+        if (apart) out.push({ constraint: c.id, severity: "error", message: `${c.id}: the devices are side by side, not interdigitated.`, fix: sizeFix ? sizeFix.trim() : genFix ? genFix : ds.every((d) => (d.kind === "nmos" || d.kind === "pmos") && d.fingers < 2) ? "One finger each cannot interleave, and these are too narrow to split: give each device two or more fingers (nf), or use the 1D common-centroid pattern." : ds.every((d) => (d.kind === "resistor" || d.kind === "capacitor") && Math.round(d.m ?? 1) < 2) ? oneUnitFix(ds[0].kind).replace(/^o/, "O") : "Regenerate the layout so the group's fingers or units interleave.", devices: c.devices });
       }
       const span = bboxOf(c.devices.map((id) => dev(id)!.bbox));
       const near = { x1: span.x1 - 20 * lam, y1: span.y1 - 20 * lam, x2: span.x2 + 20 * lam, y2: span.y2 + 20 * lam };

@@ -38,6 +38,7 @@ import {
   setDeviceOverride,
   symmetryAxisOf,
   updateLayoutFromSource,
+  diffLayoutAgainstSource,
   upsertConstraint,
   validateConstraints,
   type AutofixRule,
@@ -59,6 +60,8 @@ import { rankLayoutVariants, type LayoutVariantMetrics } from "../core/agent-exp
 import { extractParasiticSubckt } from "../core/pex.ts";
 import { emCheck } from "../core/em-check.ts";
 import type { Circuit } from "../core/netlist.ts";
+import type { Pdk } from "../core/pdk.ts";
+import { layoutCore, layoutCoreOrSelf } from "../core/layout-core.ts";
 import { layoutCircuit } from "../core/model/circuit.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import type { Env } from "../core/model/symbols.ts";
@@ -132,7 +135,7 @@ function verifySummary(circuit: Circuit, L: LayoutCell, env: { pdk: Env["pdk"] }
   const lvs = runLvs(circuit, L, env);
   const ex = lvs.extraction ?? extractLayout(L);
   const rats = computeRatsnest(L, ex);
-  const f = checkLayoutConstraints(L, constraints);
+  const f = checkLayoutConstraints(layoutCoreOrSelf(L), constraints);
   return { drc, lvs, rats, constraintErrors: f.filter((x) => x.severity === "error").length, findings: f };
 }
 
@@ -178,7 +181,7 @@ export function parseConstraint(o: Record<string, any>, list: LayoutConstraint[]
   throw new ToolError(`${where}.kind must be matched-group, symmetry, net or device.`);
 }
 
-function constraintsReport(circuit: Circuit, list: LayoutConstraint[], layout: LayoutCell | undefined) {
+function constraintsReport(circuit: Circuit, list: LayoutConstraint[], layout: LayoutCell | undefined, pdk: Pdk) {
   const problems = validateConstraints(list, circuit);
   const out: Record<string, unknown> = {
     constraints: list,
@@ -186,9 +189,20 @@ function constraintsReport(circuit: Circuit, list: LayoutConstraint[], layout: L
     problems: problems.map((p) => ({ constraint: p.constraint, severity: p.severity, message: p.message, fix: p.fix })),
   };
   if (layout) {
-    const f = checkLayoutConstraints(layout, list);
+    // A chip, a harnessed core or an RF frame: the constraints are the core's.
+    let core: LayoutCell;
+    try {
+      core = layoutCore(layout);
+    } catch (e) {
+      out.layout = { checked: false, note: (e as Error).message };
+      return out;
+    }
+    const f = checkLayoutConstraints(core, list);
     const bad = new Set(f.filter((x) => x.severity === "error").map((x) => x.constraint));
-    out.layout = { checked: true, passing: list.filter((c) => !bad.has(c.id)).length, total: list.length, findings: f.map((x) => ({ constraint: x.constraint, severity: x.severity, message: x.message, fix: x.fix })) };
+    // Findings of a layout older than the schematic read off sizes it no longer has: say so.
+    const diff = diffLayoutAgainstSource(circuit, core, { pdk });
+    const stale = diff && !diff.inSync ? `The layout differs from the schematic (${diff.summary}), so these findings are of the layout as drawn. Regenerate it (generate_and_verify_layout) or update it in place (patch_layout update_from_schematic), then check again.` : undefined;
+    out.layout = { checked: true, ...(stale ? { stale } : {}), passing: list.filter((c) => !bad.has(c.id)).length, total: list.length, findings: f.map((x) => ({ constraint: x.constraint, severity: x.severity, message: x.message, fix: x.fix })) };
   } else out.layout = { checked: false, note: "No layout yet: generate_and_verify_layout draws the constraints (matched groups as modgens, symmetry with the symmetric floorplan, its default when the cell has one)." };
   return out;
 }
@@ -595,7 +609,7 @@ export const copilotTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
-    return { json: { cell: cell.name, ...constraintsReport(circuit, cell.layoutConstraints ?? [], rt.layout ?? cell.layout) } };
+    return { json: { cell: cell.name, ...constraintsReport(circuit, cell.layoutConstraints ?? [], rt.layout ?? cell.layout, t.pdk) } };
   }),
   defTool("set_layout_constraints", (server, a) => {
     const t = target(server, a);
@@ -643,7 +657,7 @@ export const copilotTools: ToolDef[] = [
     const layout = rt.layout ?? cell.layout;
     if (rt.layout) rt.layout = { ...rt.layout, layoutConstraints: list };
     presence(server, cell, [], "constraints");
-    return { json: { cell: cell.name, action, saved: true, ...constraintsReport(circuit, list, layout), hint: "Saved on the cell. generate_and_verify_layout draws matched groups as modgens (the symmetric floorplan, the default with a vertical symmetry constraint, mirrors its pairs); patch_layout update_from_schematic or regenerate_device apply them to an existing layout in place." } };
+    return { json: { cell: cell.name, action, saved: true, ...constraintsReport(circuit, list, layout, t.pdk), hint: "Saved on the cell. generate_and_verify_layout draws matched groups as modgens (the symmetric floorplan, the default with a vertical symmetry constraint, mirrors its pairs); patch_layout update_from_schematic or regenerate_device apply them to an existing layout in place." } };
   }),
   defTool("patch_layout", (server, a) => {
     const t = target(server, a);

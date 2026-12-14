@@ -11,6 +11,7 @@ import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
 import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
+import { chipCore, padRingSizing } from "./pad-ring.ts";
 import { harnessSubmissionProblems } from "./harness-submission.ts";
 import { macroGroundDomainProblem, type MacroPrecheck } from "./digital-macro.ts";
 import { placedMacros } from "./layout-macro.ts";
@@ -1093,7 +1094,23 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     const fits = (w <= template.dieWidth && h <= template.dieHeight) || (h <= template.dieWidth && w <= template.dieHeight);
     // The budget is the die's sides, not its area: a long, thin die of less area still does not fit.
     const size = `${w.toFixed(1)} × ${h.toFixed(1)} µm`;
-    items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: fits ? `${size} (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` : `${size} does not fit in ${template.name}'s ${template.dieWidth} × ${template.dieHeight} µm. Make the layout smaller (a chip: spread its pads over all four sides and generate the pad ring again), or choose another shuttle.` });
+    const budget = `${template.name}'s ${template.dieWidth} × ${template.dieHeight} µm`;
+    let fix = "Make the layout smaller (a chip: spread its pads over all four sides and generate the pad ring again), or choose another shuttle.";
+    // A chip whose core with the ring round it, before any pad, is already too long: no pad plan fits, so the core must change.
+    if (!fits && L.chip && opts.pdk) {
+      let least: { width: number; height: number } | undefined;
+      let core: LayoutCell | undefined;
+      try {
+        core = chipCore(L);
+        least = padRingSizing(core, opts.pdk, [], { ...(L.chip.supply ? { supply: L.chip.supply } : {}), ...(L.chip.ground ? { ground: L.chip.ground } : {}) }).minDie;
+      } catch {}
+      if (least && core) {
+        const bw = least.width / 1000, bh = least.height / 1000;
+        const cb = core.bbox;
+        if (!((bw <= template.dieWidth && bh <= template.dieHeight) || (bh <= template.dieWidth && bw <= template.dieHeight))) fix = `Its core is ${((cb.x2 - cb.x1) / 1000).toFixed(1)} × ${((cb.y2 - cb.y1) / 1000).toFixed(1)} µm: with the ring round it the die is at least ${bw.toFixed(0)} × ${bh.toFixed(0)} µm before any pad, so no pad plan fits. Make the core smaller or squarer (fold long resistors: a device layout constraint's folds; a cell of blocks in more rows), then generate the pad ring again; or choose another shuttle.`;
+      }
+    }
+    items.push({ id: "area", label: "Die area within the shuttle budget", status: fits ? "pass" : "fail", detail: fits ? `${size} (${((100 * w * h) / (template.dieWidth * template.dieHeight)).toFixed(1)} % of ${template.dieWidth} × ${template.dieHeight} µm)` : `${size} does not fit in ${budget}. ${fix}` });
   }
   // Geometry that stands in for the foundry's (abstract standard cells) is never ready.
   if (L.abstract) items.push({ id: "abstract", label: "Foundry geometry, not abstract cells", status: "fail", detail: `${L.abstract} Harden the block with the foundry's standard-cell library (or import a hardened foundry macro in its place) and check the result again.` });

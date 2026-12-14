@@ -492,10 +492,23 @@ and re-exports `core/pad-ring-package.ts` (`chipFinishing`, pad sides), `core/pa
 `core/pad-ring-lvs.ts` (`padRingCircuit`)) puts a package's I/O library around a core
 from `layout.padRing` (pads, corners and fillers placed as foundry cells that close the ring by
 abutment, each signal pad wired to its core pin on the `route` layers from outside the core,
-the supply pads tied to the core's rails, bond pads drawn from `bondpad`) and draws the seal
+the supply pads tied to the core's rails (a core that uses no supply at all, a resistor ladder, leaves
+the supply pad powering the ring's rail alone, with a note; one with a transistor, a foundry cell or a
+macro, or a device on a supply-named net, and no supply pin is refused), bond pads drawn from `bondpad`) and draws the seal
 ring from `layout.sealRing` (a drawn foundry cell, `LayoutFoundry.drawn`). The result is the
 cell's layout, with `LayoutCell.chip` (die, core placement, pads, rails); `removePadRing` gives
-the core back. The smallest die (`padRingSizing`) is the larger of each side's pads and the core
+the core back. `layoutCore` (`core/layout-core.ts`, no imports; `layoutCoreOrSelf` when the
+core placement is lost) is the core of a chip, harnessed layout or RF frame, on which layout
+constraints (MCP, the app's Inspector, the digest, layout diffs) and MCP `rank_parasitic_nets` are
+checked; `rewrapCore` (`core/chip-rewrap.ts`) puts a regenerated core back in the
+cell's previous ring (same pads, smallest die) or harness (same wiring), else returns it alone with
+why, so MCP `generate_and_verify_layout` on a chip keeps its ring (`layout.placedIn`; a core it could
+not put back stays the session's with its ring remembered, `Runtime.unwrapped`, so the next generation
+tries it again). The tapeout
+precheck's die-area item names the core when even the ring round it with no pads
+(`padRingSizing` with none) exceeds the shuttle, instead of saying to spread the pads; the
+generator says to fold long straight resistors that make a cell a strip (`longResistorNote`:
+folds for legs of about 20 µm; `test/dogfood-r2r-dac.test.ts`). The smallest die (`padRingSizing`) is the larger of each side's pads and the core
 with its four routing channels; each channel holds what that side carries (`tracks`: one track per
 connection from that side's pads, one more beside the edge a corner-turning connection reaches its
 core pin across), at the track pitch with wide-wire spacing, the vias' metal and the pads' landings
