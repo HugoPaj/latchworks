@@ -26,6 +26,9 @@ import { traceColor } from "../ui/colors.ts";
 import { panelActions } from "../ui/panels.ts";
 import { drawPresence } from "../collab/presence.ts";
 import { commentPins, drawCommentPins } from "./comment-pins.ts";
+import { badgesOf, drawConstraintBadges, drawnBadges } from "./constraint-badges.ts";
+import { badgeAt } from "../model/schematic-constraints.ts";
+import { constraintActions } from "../model/schematic-constraints-actions.ts";
 import { reportPointer, useCollab } from "../collab/session.ts";
 import type { Region } from "../../../core/oppoint.ts";
 import { boxFromCorners, schematicViewForBox } from "./zoom-box.ts";
@@ -489,6 +492,8 @@ export function SchematicCanvas() {
     (window as unknown as { latchworksView?: () => View }).latchworksView = () => ({ ...view() });
     // For automated UI tests: whether a wire is being drawn (Enter ends it, Esc throws it away).
     (window as unknown as { latchworksWiring?: () => boolean }).latchworksWiring = () => mode.type === "wire" || (mode.type === "pan" && !!mode.resume);
+    // For automated UI tests: the layout-intent badges last drawn (sheet coordinates).
+    (window as unknown as { latchworksBadges?: () => unknown }).latchworksBadges = () => drawnBadges().rects.map((r) => ({ key: r.badge.key, label: r.badge.label, x: (r.x1 + r.x2) / 2, y: (r.y1 + r.y2) / 2, dot: r.dot }));
     const toWorld = (sx: number, sy: number) => {
       const v = view();
       return { x: sx / v.zoom + v.x, y: sy / v.zoom + v.y };
@@ -1145,6 +1150,8 @@ export function SchematicCanvas() {
       drawPresence(ctx, cell, env, s.cellId, v.zoom);
       // Open review comments on parts and nets.
       if (s.project?.comments?.length && d) drawCommentPins(ctx, commentPins(s.project, cell, env, d.conn), v.zoom, colors.warn || "#e8590c");
+      // Layout intent: matched groups, symmetric pairs and net rules (canvas/constraint-badges.ts).
+      if (d) drawConstraintBadges(ctx, badgesOf(cell, env, d.conn), v.zoom, s.selection);
 
       // Tool feedback.
       const sx = snap(world.x);
@@ -1504,6 +1511,12 @@ export function SchematicCanvas() {
       }
 
       if (s.tool.type !== "select") return redraw();
+      // A layout-intent badge selects its whole group, pair or net.
+      const badge = !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey ? badgeAt(drawnBadges().rects, w, v.zoom) : null;
+      if (badge) {
+        constraintActions.selectBadge(badge.badge);
+        return redraw();
+      }
 
       const wirePin = pin && selectStartsWire(pin.part.kind) ? pin : hitPin(d.cell, d.env, w.x, w.y, pinTol, wireStartPart);
       const part = hitPart(d.cell, d.env, w.x, w.y);

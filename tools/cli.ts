@@ -23,6 +23,7 @@
 //   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
 //                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 //   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+//   node tools/cli.ts pdk check <pdkId | packageDir> [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -37,6 +38,7 @@ import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
 import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
+import { checkPdkPackage, pdkJsonOf } from "../core/pdk-check-node.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
@@ -370,6 +372,9 @@ const USAGE = `Latchworks CLI
           lists a cell's views, or adds one (replacing the one of that id): a .subckt, a post-layout netlist or a Verilog
           module from a file, or with --macro the hardened macro's XSPICE model (view "xspice"); a cell with no schematic
           netlists its view, so a block of it simulates through it. The cell is created when it does not exist.
+  pdk check <pdkId | packageDir> [--json]
+          checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
+          and, when installed, the files it names; exit 1 on any error
 `;
 
 interface Io {
@@ -1016,6 +1021,22 @@ function cmdMigrate(a: Args, io: Io): number {
     for (const w of res.warnings) io.out.push(`  warning: ${w}`);
   }
   return 0;
+}
+
+/** `pdk check`: a PDK package's findings, each with where in pdk.json and what to do; exit 1 on any error. */
+function cmdPdk(a: Args, io: Io): number {
+  if (a.dir !== "check") throw new UsageError(`Use "pdk check <pdkId | packageDir>".`);
+  const target = a.rest[0];
+  if (!target) throw new UsageError(`Name the package: pdk check ${listPdkIds().join("|")}, or a folder holding pdk.json.`);
+  const file = pdkJsonOf(target);
+  if (!file) throw new UsageError(`No PDK package "${target}". Give an installed id (${listPdkIds().join(", ")}) or a folder holding pdk.json.`);
+  const r = checkPdkPackage(file);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: r.ok, id: r.id ?? null, file: r.file, installed: r.installed, ...(r.dataDir ? { dataDir: r.dataDir } : {}), errors: r.errors, warnings: r.warnings, findings: r.findings }, null, 2));
+  else {
+    for (const x of r.findings) io.out.push(`${x.severity === "error" ? "error  " : "warning"} ${x.path || "(file)"}: ${x.message}\n        ${x.fix}`);
+    io.out.push(`${r.id ?? file}: ${r.errors} error${r.errors === 1 ? "" : "s"}, ${r.warnings} warning${r.warnings === 1 ? "" : "s"}${r.installed ? "" : " (data not installed)"}`);
+  }
+  return r.ok ? 0 : 1;
 }
 
 /** Reads a GDS / OASIS file as the layout editor would: the layers it cannot map, with what to do, and the built-in DRC. */
@@ -2098,6 +2119,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       code = a.cmd ? 0 : 2;
     } else {
       if (a.cmd === "addons") code = await cmdAddons(a, io);
+      else if (a.cmd === "pdk") code = cmdPdk(a, io);
       else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
       else if (a.cmd === "new") code = cmdNew(a, io);
       else if (a.cmd === "check") code = cmdCheck(a, io);

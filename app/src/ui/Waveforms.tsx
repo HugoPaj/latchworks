@@ -41,6 +41,7 @@ import { ContextMenu, type MenuEntry, type MenuItem } from "./ContextMenu.tsx";
 import { QUICK_MEASURES, quickMeasure } from "./wave-measure.ts";
 import { TRACE_COLORS } from "./colors.ts";
 import { copyText } from "./show-in.ts";
+import { useWaveDigital } from "./WaveDigital.tsx";
 import "./analyses.css";
 
 /** Measurements shown before any are added. Analyses not listed here show all of theirs. */
@@ -93,6 +94,7 @@ export function Waveforms() {
   const [allRows, setAllRows] = useState(false);
   const [cursors, setCursors] = useWaveField(slot, "cursors");
   const [traceOpts, setTraceOpts] = useWaveField(slot, "traceOpts");
+  const [digital] = useWaveField(slot, "digital");
   const [menu, setMenu] = useState<{ x: number; y: number; kind: "plot"; at: number | null } | { x: number; y: number; kind: "trace"; curve: Curve; name: string } | null>(null);
   const hoverRef = useRef<Hover | null>(null);
   const bandRef = useRef<[number, number] | null>(null);
@@ -126,7 +128,9 @@ export function Waveforms() {
     };
   }, [theme]);
 
-  const { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts, rf });
+  const { sets, set, rawSet, mode, shown, effectiveXyVar, parsedEyePeriod, lanes, curves, xLog, xUnit, xAxisName, full, x0, x1, real, xText, families, colour, alpha, both, m0, m1, table, wanted } = useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts, rf, digital });
+  // Logic and bus lanes: row selection, their menus, rows and settings (WaveDigital.tsx).
+  const dg = useWaveDigital({ slot, set, shown, traces, lanes, cursors, colour });
   const smith = useMemo<SmithOptions>(() => {
     const n = rawSet?.kind === "sp" ? rawSet.families[0]?.x.length ?? 0 : 0;
     // The overlays need a frequency: the middle of the sweep until one is chosen.
@@ -379,6 +383,7 @@ export function Waveforms() {
         disabledReason: "Every signal already has its own lane; turn on Overlay first",
         onClick: () => setOpt({ lane: opts.lane === "own" ? undefined : "own" }),
       },
+      ...dg.traceItems(name),
       { type: "divider" },
       { label: "Copy values at cursors", id: "copy-values", disabled: cursors.a === null, disabledReason: "Click the plot to place cursor 1 first", onClick: () => {
         const a = valueOf(c, cursors.a);
@@ -605,7 +610,7 @@ export function Waveforms() {
             )}
           </div>
         )}
-        {mode !== "smith" && rows.length > 0 && (
+        {mode !== "smith" && (rows.length > 0 || dg.count > 0) && (
           <div className="trace-scroll">
             <table className="trace-table">
               <thead>
@@ -640,14 +645,16 @@ export function Waveforms() {
                     onMouseLeave: () => {
                       if (!pinnedTraceRef.current) clearHighlight();
                     },
-                    onClick: () => probeRow(true),
+                    onClick: (e: ReactMouseEvent) => {
+                      if (!dg.clickRow(traceVar, e)) probeRow(true);
+                    },
                   };
                   const remove = removable && first && traces[c.signal] && <button className="x" title="Remove from plot" onClick={(e) => { e.stopPropagation(); actions.toggleTrace(traces[c.signal]); }}>×</button>;
                   // A swept signal is named once, with one line per run beneath it.
                   return (
                     <Fragment key={c.key}>
                       {grouped && first && <tr className="sig-row" {...probe}><td colSpan={nameSpan}>{c.label}</td><td>{remove}</td></tr>}
-                      <tr className={grouped ? "run-row" : ""} {...probe}>
+                      <tr className={`${grouped ? "run-row" : ""}${dg.isSelected(traceVar) ? " sel" : ""}`} {...probe}>
                         <td><span className="chip" style={{ background: colour(c) }} />{grouped ? c.familyLabel : c.label}</td>
                         {showA && <td>{fmtValue(a, c.unit, 5)}</td>}
                         {hasB && <td>{fmtValue(b, c.unit, 5)}</td>}
@@ -657,6 +664,7 @@ export function Waveforms() {
                     </Fragment>
                   );
                 })}
+                {dg.tableRows(showA, hasB)}
                 {showA && (
                   <tr className="time-row">
                     <td>{xAxisName}</td>
@@ -678,7 +686,7 @@ export function Waveforms() {
         )}
         {mode === "default" && set.kind === "tran" && dx !== null && dx !== 0 && <div className="cursor-read"><span>1/Δt</span>{fmtValue(1 / Math.abs(dx), "Hz", 6)}</div>}
         {mode !== "smith" && xLog && cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b && <div className="cursor-read"><span>2 ÷ 1</span>{`${Number((10 ** (cursors.b - cursors.a)).toPrecision(5))} × (${Number((cursors.b - cursors.a).toFixed(3))} decades)`}</div>}
-        {mode !== "smith" && curves.length === 0 && <p className="wave-none">Nothing plotted yet. Double-click a wire in the drawing{addable.length > 0 ? ", or add a signal above" : ""}.</p>}
+        {mode !== "smith" && curves.length === 0 && dg.count === 0 && <p className="wave-none">Nothing plotted yet. Double-click a wire in the drawing{addable.length > 0 ? ", or add a signal above" : ""}.</p>}
         {hints && mode !== "smith" && curves.length > 0 && !hasB && <p className="wave-tip">{showA ? "Shift + click the plot for a second cursor and the difference." : "Click the plot to read values at a cursor."}</p>}
         {families > 1 && curves.length > 0 && (!grouped || families > MAX_LEGEND || curves.length > rows.length) && (
           <div className="wave-legend">
@@ -889,6 +897,9 @@ export function Waveforms() {
             onContextMenu={(e) => {
               e.preventDefault();
               if (mode === "smith") return;
+              const lane = laneAt(e.clientY);
+              const digitalLane = lane ? lanes[laneKeys.indexOf(lane.key)]?.digital : undefined;
+              if (digitalLane) return dg.openLaneMenu(digitalLane, e.clientX, e.clientY, e.currentTarget.ownerDocument);
               const f = fracAt(e.clientX);
               setMenu({ x: e.clientX, y: e.clientY, kind: "plot", at: f >= 0 && f <= 1 && !onAxis(e.clientX) ? xAt(e.clientX) : null });
             }}
@@ -921,6 +932,7 @@ export function Waveforms() {
           onClose={() => setMenu(null)}
         />
       )}
+      {dg.dialogs}
     </div>
   );
 }

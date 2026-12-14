@@ -1,0 +1,56 @@
+/* The Tune panel (ui/TunePanel.tsx): rows of sliders straight on the dock's card (no inner
+   box), Revert and Apply in a pinned footer. */
+.tune { width: var(--inspector-w, 292px); flex: none; display: flex; flex-direction: column; min-height: 0; }
+.tune-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.tune-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.tune-none { margin: 0; padding: 12px 12px 4px; color: var(--ink-dim); font-size: 13px; }
+.tune-add { padding: 6px 8px 8px; }
+.tune-row ~ .tune-add { border-top: 1px solid var(--line); }
+.tune-add-btn { display: inline-flex; align-items: center; gap: 5px; }
+
+.tune-row { padding: 8px 10px 10px 6px; display: flex; flex-direction: column; gap: 6px; }
+.tune-row + .tune-row { border-top: 1px solid var(--line); }
+.tune-head { display: flex; align-items: center; gap: 4px; min-height: 26px; }
+.tune-disc { flex: none; }
+.tune-remove { flex: none; opacity: 0; transition: opacity 0.12s; }
+.tune-row:hover .tune-remove, .tune-row:focus-within .tune-remove { opacity: 1; }
+.tune-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; white-space: nowrap; }
+.tune-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tune-name .tag { flex: none; }
+.tune-value {
+  flex: none; display: flex; align-items: center; width: 96px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--field); box-shadow: var(--shadow-xs); transition: border-color 0.12s, box-shadow 0.12s;
+}
+.tune-value:hover { border-color: var(--line-strong); }
+.tune-value:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.tune-value .tune-input { flex: 1; min-width: 0; width: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 4px 4px 4px 8px; font-size: 13px; }
+.tune-value .tune-input:focus { border: 0; box-shadow: none; outline: none; }
+.tune-value i { flex: none; font-style: normal; color: var(--ink-faint); padding-right: 7px; font-size: 11.5px; user-select: none; }
+.tune-row.changed .tune-value .tune-input { font-weight: 600; }
+.tune-input { font-variant-numeric: tabular-nums; color: var(--ink); }
+.tune-input.bad, .tune-value:has(.tune-input.bad) { border-color: var(--error); box-shadow: 0 0 0 2px var(--error-soft); }
+
+.tune-slide { display: flex; align-items: center; gap: 6px; padding-left: 24px; }
+.tune-slide input[type="range"] { flex: 1; min-width: 40px; margin: 0; accent-color: var(--ink); }
+.tune-lim {
+  flex: none; width: 48px; padding: 2px 4px; font-size: 11.5px; text-align: center; border-radius: 6px;
+  border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--ink-dim);
+}
+.tune-lim:hover { border-color: var(--line); }
+.tune-lim:focus { border-color: var(--accent); background: var(--field); color: var(--ink); }
+.tune-lim.fixed { color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+
+.tune-more { display: flex; flex-direction: column; gap: 4px; padding-left: 24px; }
+.tune-set { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: 12px; }
+.tune-set > span:first-child { flex: 1; color: var(--ink-dim); }
+.tune-set > b { font-weight: 550; font-variant-numeric: tabular-nums; text-align: right; }
+.tune-more .switch-row { font-size: 12px; }
+
+.tune-foot { flex: none; display: flex; align-items: center; gap: 6px; padding: 9px 10px; border-top: 1px solid var(--line); }
+.tune-foot .spacer { flex: 1; }
+.tune-status { font-size: 12px; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.tune-menu-val { margin-left: auto; padding-left: 12px; color: var(--ink-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* Docked: the group is the card, and its tab names the panel. */
+.dock-host > .tune { width: auto; }

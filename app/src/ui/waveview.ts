@@ -7,6 +7,7 @@ import { returnLossDb, twoPortMetrics } from "../../../core/rf.ts";
 import { computeFft, evalWaveExpr, sliceEye, waveExprDeps, type FftResult, type WindowKind } from "../../../core/wavemath.ts";
 import { isRfDerived, isUserVariable, traceVariable, variableLabel, variableUnit, type ResultSet } from "../model/results.ts";
 import { hbLevel, hbTwoTone, spSummary } from "./wave-rf.ts";
+import type { DigitalLane } from "./wave-digital-lanes.ts";
 
 /** RF options of the viewer: the reference impedance and the unit of harmonic-balance spectra. */
 export interface RfViewOptions {
@@ -59,6 +60,8 @@ export interface Lane {
   unit: string;
   log: boolean;
   curves: Curve[];
+  /** A logic or bus lane (wave-digital-lanes.ts): drawn from this, with no curves of its own. */
+  digital?: DigitalLane;
 }
 
 const log10 = (v: number) => Math.log10(Math.max(v, 1e-300));

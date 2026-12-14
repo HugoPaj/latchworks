@@ -13,6 +13,7 @@ import type { Project } from "../../../core/model/types.ts";
 import { actions, adoptShared, onProjectTabSwitch, readPref, saveProjectNow, setOutsideChangeHandler, setSharedHooks, useApp, writePref } from "../store.ts";
 import { AgentHub, describeEdit, mergeProjects, samePath } from "./agent-link.ts";
 import { ReviewGate } from "./review.ts";
+import { acceptProposal, agentWrites, APPROVED, DECISIONS, HOLDERS, pendingProposals, previewProposal, proposalById, PROPOSALS, rejectProposal, reviewHolders, sessionReviewOn, setReviewHold } from "./review-session.ts";
 import { Connection, type LinkStatus } from "./connection.ts";
 import { SharedProject, writeProject } from "./shared.ts";
 
@@ -65,13 +66,37 @@ interface CollabState {
   review: boolean;
   /** Changes waiting for review: who made them and what they do. */
   proposal: Proposal | null;
+  /** Review in the live session: on while anyone in it holds it on (review-session.ts); who does. */
+  sessionReview: { on: boolean; holders: string[] };
+  /** Proposals of agents that joined the live session through the relay, oldest first. */
+  remote: RemoteProposal[];
+  /** Changes an agent made in the session without review (an MCP server that ignores it). */
+  direct: DirectEdit[];
 }
 
 export interface Proposal {
-  /** "live": agents connected to the app; "folder": the project folder changed outside the app. */
-  source: "live" | "folder";
+  /** "live": agents connected to the app; "folder": the project folder changed outside the app; "remote": an agent in the live session. */
+  source: "live" | "folder" | "remote";
   agents: string[];
   summary: string;
+}
+
+export interface RemoteProposal extends Proposal {
+  source: "remote";
+  id: string;
+  /** The version shown; accepting a newer one is refused (review-session.ts acceptProposal). */
+  updated: number;
+  /** Fields someone else changed since the agent did. */
+  overlaps: string[];
+  /** Why it cannot be accepted now, with what to do. */
+  problem: string | null;
+}
+
+export interface DirectEdit {
+  key: number;
+  agent: string;
+  summary: string;
+  at: number;
 }
 
 /** Distinct in both themes, and distinct from the selection and wire colours. */
@@ -102,6 +127,9 @@ export const useCollab = create<CollabState>(() => ({
   agentLink: false,
   review: readPref("agentReview") === "1",
   proposal: null,
+  sessionReview: { on: false, holders: [] },
+  remote: [],
+  direct: [],
 }));
 
 /** The relay offered in the Share dialog: the last one used, else the configured one, else a local one while developing. */
@@ -196,7 +224,7 @@ function begin(relay: string | null, room: string, key: string, name: string, in
   const awareness = new Awareness(doc);
   const color = COLORS[doc.clientID % COLORS.length];
   const app = useApp.getState();
-  awareness.setLocalState({ name: name || "Guest", color, cell: app.cellId, pointer: null, selection: app.selection, tool: app.tool.type, ...(useCollab.getState().review ? { review: true } : {}) });
+  awareness.setLocalState({ name: name || "Guest", color, cell: app.cellId, pointer: null, selection: app.selection, tool: app.tool.type, person: personKey(), ...(useCollab.getState().review ? { review: true } : {}) });
   const undo = new Y.UndoManager([doc.getMap("project"), doc.getMap("cells"), doc.getMap("comments")], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
   const connection = relay ? new Connection(relay, room, key, doc, awareness, (status) => useCollab.setState({ status })) : null;
   const stop: (() => void)[] = [];
@@ -209,6 +237,9 @@ function begin(relay: string | null, room: string, key: string, name: string, in
     const next = shared.read();
     const prevShown = shown ?? useApp.getState().project;
     if (l.hub?.isAgent(tr.origin) && prevShown && next !== prevShown) noteAgentChange(l, tr.origin.name, prevShown, next);
+    if (l.connection && tr.origin === l.connection && prevShown && next !== prevShown) noteDirectEdit(l, tr, prevShown, next);
+    // What a waiting proposal would do depends on the design it lands on.
+    if (next !== prevShown && useCollab.getState().remote.length) onReview();
     shown = next;
     adoptShared(next, can());
   };
@@ -217,6 +248,21 @@ function begin(relay: string | null, room: string, key: string, name: string, in
   undo.on("stack-item-added", onStack);
   undo.on("stack-item-popped", onStack);
   awareness.on("change", readPeers);
+  // The session's review setting and proposals (review-session.ts), read once the transaction's
+  // observers have all run.
+  let refreshing = false;
+  const onReview = () => {
+    if (refreshing) return;
+    refreshing = true;
+    queueMicrotask(() => {
+      refreshing = false;
+      if (live === l && l.shown) refreshReview(l);
+    });
+  };
+  for (const root of [HOLDERS, PROPOSALS, DECISIONS, APPROVED]) {
+    doc.getMap(root).observe(onReview);
+    stop.push(() => doc.getMap(root).unobserve(onReview));
+  }
 
   // Tell the others what we are looking at.
   stop.push(
@@ -237,6 +283,8 @@ function begin(relay: string | null, room: string, key: string, name: string, in
 function hook(l: Live) {
   live = l;
   l.shown = true;
+  if (useCollab.getState().review) setReviewHold(l.doc, personKey(), useCollab.getState().me.name, true);
+  queueMicrotask(() => live === l && refreshReview(l));
   setSharedHooks({
     apply(prev, next, coalesce, trackUndo = true) {
       // A zero capture time gives one undo step per edit; a long one folds this edit into the last.
@@ -272,6 +320,8 @@ export const collab = {
       const room = token(16);
       const key = token(32);
       l.connection = new Connection(relay, room, key, l.doc, l.awareness, (status) => useCollab.setState({ status }));
+      if (useCollab.getState().review) setReviewHold(l.doc, personKey(), myName(), true);
+      refreshReview(l);
       store("latchworks.collab.relay", relay);
       if (name.trim()) collab.setName(name.trim());
       useCollab.setState({ status: l.connection.status, link: `${relay}#${room}.${key}` });
@@ -334,13 +384,21 @@ function leave() {
   if (!l) return;
   clearPendingPointer();
   if (l.hub && l.hub.list().length > 0) {
+    releaseReviewHold(l);
     l.connection?.destroy();
     l.connection = null;
-    useCollab.setState({ status: "local", link: "", following: null, joining: false });
+    directEdits.clear();
+    useCollab.setState({ status: "local", link: "", following: null, joining: false, remote: [], direct: [], sessionReview: { on: false, holders: [] } });
     readPeers();
+    refreshReview(l);
     return;
   }
   teardown();
+}
+
+/** Lets go of this person's review hold before leaving, so the session does not stay held by someone gone. */
+function releaseReviewHold(l: Live) {
+  if (l.connection && useCollab.getState().review) setReviewHold(l.doc, personKey(), myName(), false);
 }
 
 /** Stop sharing completely, including local AI agent connections. The project stays open as it is. */
@@ -349,11 +407,14 @@ function teardown() {
   if (!l) return;
   live = null;
   clearPendingPointer();
+  releaseReviewHold(l);
   for (const f of l.stop) f();
   setSharedHooks(null);
   l.hub?.destroy();
   l.gate?.destroy();
   if (useCollab.getState().proposal?.source === "live") useCollab.setState({ proposal: null });
+  useCollab.setState({ sessionReview: { on: false, holders: [] }, remote: [], direct: [] });
+  directEdits.clear();
   l.connection?.destroy();
   l.undo.destroy();
   l.shared.destroy();
@@ -428,14 +489,15 @@ function onAgentEvent(e: AgentLinkEvent) {
     // A live session gives the agent a shared document; start one just for this computer.
     if (!live) hook(begin(null, "", "", useCollab.getState().me.name === "Guest" ? "" : useCollab.getState().me.name, project));
     const l = live!;
-    if (useCollab.getState().review) openGate(l);
+    const reviewed = useCollab.getState().review || sessionReviewOn(l.doc);
+    if (reviewed) openGate(l);
     l.hub ??= new AgentHub(l.gate?.staging ?? l.doc, l.awareness, { send: (c, d) => link.send(c, d), close: (c, r) => link.close(c, r) }, () => {
       useCollab.setState({ agents: l.hub!.list().map((p) => ({ conn: p.conn, name: p.name })) });
     });
     const peer = l.hub.add(e.conn, { name: e.name ?? undefined, project: e.project });
     // Agents on this computer work for the person at it: Ctrl+Z takes their edits back too.
     l.undo.trackedOrigins.add(peer);
-    actions.toast(useCollab.getState().review ? `${peer.name} connected. Its edits wait for your review (Review → Agent proposals).` : `${peer.name} connected. Its edits appear here as it makes them; Ctrl+Z undoes them.`);
+    actions.toast(reviewed ? `${peer.name} connected. Its edits wait for your review (Review → Agent proposals).` : `${peer.name} connected. Its edits appear here as it makes them; Ctrl+Z undoes them.`);
   } else if (e.kind === "bin") live?.hub?.receive(e.conn, e.data);
   else if (e.kind === "close") {
     const peer = live?.hub?.list().find((p) => p.conn === e.conn);
@@ -500,22 +562,106 @@ setOutsideChangeHandler((change) => {
   return true;
 });
 
+/** This person's key in the session's review setting: the same across sessions and windows of this browser. */
+let person = "";
+function personKey(): string {
+  if (person) return person;
+  person = stored("latchworks.collab.person", "");
+  if (!/^[A-Za-z0-9]{16,40}$/.test(person)) store("latchworks.collab.person", (person = token(20)));
+  return person;
+}
+
+/** The person keys of everyone in the session now. */
+function presentPeople(l: Live): Set<string> {
+  const out = new Set<string>([personKey()]);
+  l.awareness.getStates().forEach((st) => typeof st?.person === "string" && out.add(st.person));
+  return out;
+}
+
+const myName = () => useCollab.getState().me.name || "Someone";
+
+/** Reads the session's review setting and the relay agents' proposals into the collab state. */
+function refreshReview(l: Live) {
+  // Out of a relay session (only agents on this computer), the session's holds and the relay
+  // agents' proposals left in the document are not this window's to act on.
+  const inSession = !!l.connection;
+  const holders = inSession ? reviewHolders(l.doc) : [];
+  const mine = personKey();
+  const on = holders.length > 0;
+  const base = inSession ? useApp.getState().project : null;
+  const had = new Set(useCollab.getState().remote.map((r) => r.id));
+  const remote: RemoteProposal[] = base
+    ? pendingProposals(l.doc).map((rec) => {
+        const pre = previewProposal(l.doc, rec, base);
+        return { source: "remote", id: rec.id, updated: rec.updated, agents: [rec.agent], summary: pre.summary, overlaps: pre.overlaps, problem: pre.problem };
+      })
+    : [];
+  useCollab.setState({ sessionReview: { on, holders: holders.map((h) => (h.key === mine ? "you" : h.name)) }, remote });
+  for (const r of remote) if (!had.has(r.id)) actions.toast(`${r.agents[0]} proposes: ${r.summary}. Review it, then accept or reject.`);
+  // Agents on this computer are held too while the session reviews.
+  if (on && l.hub) openGate(l);
+  else if (!on && !useCollab.getState().review && l.gate && !l.gate.pending()) closeGate(l);
+}
+
+/** Changes agents in the session made without review: what to put back to undo each. */
+const directEdits = new Map<number, { before: Project; after: Project }>();
+let directKey = 0;
+
+function noteDirectEdit(l: Live, tr: Y.Transaction, before: Project, after: Project) {
+  if (!sessionReviewOn(l.doc)) return;
+  const agents = new Map<number, string>();
+  l.awareness.getStates().forEach((st, id) => id !== l.doc.clientID && st?.agent === true && agents.set(id, typeof st.name === "string" && st.name ? st.name : "AI agent"));
+  if (!agents.size) return;
+  const who = agentWrites(tr, new Set(agents.keys()));
+  if (!who.length) return;
+  const agent = [...new Set(who.map((c) => agents.get(c)!))].join(", ");
+  const key = ++directKey;
+  const summary = describeEdit(before, after);
+  directEdits.set(key, { before, after });
+  useCollab.setState((s) => ({ direct: [{ key, agent, summary, at: Date.now() }, ...s.direct].slice(0, 20) }));
+  for (const k of [...directEdits.keys()]) if (!useCollab.getState().direct.some((d) => d.key === k)) directEdits.delete(k);
+  actions.toast(`${agent} edited without review: ${summary}. Undo it under Agent proposals.`);
+}
+
 export const review = {
   /** Turns review mode on or off (a preference kept for next time). Off is refused while a proposal waits. */
   set(on: boolean) {
     const s = useCollab.getState();
     if (on === s.review) return;
-    if (!on && s.proposal) return actions.toast("Accept or reject the waiting proposal first, then turn review off.");
-    if (live && !on && !closeGate(live)) return actions.toast("Accept or reject the waiting proposal first, then turn review off.");
-    if (live && on && live.hub) openGate(live);
+    const waiting = "Accept or reject the waiting proposals first, then turn review off.";
+    if (!on && (s.proposal || s.remote.length)) return actions.toast(waiting);
+    if (live && !on) {
+      // Others in the session who hold review on keep it on; people who left let go with us.
+      setReviewHold(live.doc, personKey(), myName(), false, presentPeople(live));
+      if (!sessionReviewOn(live.doc) && !closeGate(live)) return actions.toast(waiting);
+    }
+    if (live && on) {
+      setReviewHold(live.doc, personKey(), myName(), true);
+      if (live.hub) openGate(live);
+    }
     writePref("agentReview", on ? "1" : "");
     useCollab.setState({ review: on });
     live?.awareness.setLocalStateField("review", on || undefined);
-    actions.toast(on ? "Review on: AI agents' edits now wait for you to accept or reject them." : "Review off: AI agents' edits apply directly again (Ctrl+Z undoes them).");
+    const shared = !!live?.connection;
+    const others = live && !on && sessionReviewOn(live.doc);
+    actions.toast(
+      on
+        ? `Review on: AI agents' edits${shared ? " in this session" : ""} now wait for you to accept or reject them.`
+        : others
+          ? "Review off for you; others in the session still have it on."
+          : "Review off: AI agents' edits apply directly again (Ctrl+Z undoes them).",
+    );
   },
 
-  /** The design now and with the proposal, for the Compare view. */
-  projects(): { base: Project; proposed: Project } | null {
+  /** The design now and with the proposal (the agent's on this computer or the folder's, or the relay agent's `id`), for the Compare view. */
+  projects(id?: string): { base: Project; proposed: Project } | null {
+    if (id) {
+      const rec = live && proposalById(live.doc, id);
+      const now = useApp.getState().project;
+      if (!rec || !now) return null;
+      const pre = previewProposal(live!.doc, rec, now);
+      return { base: pre.base, proposed: pre.proposed };
+    }
     const p = useCollab.getState().proposal;
     if (!p) return null;
     if (p.source === "live" && live?.gate) return { base: live.gate.base(), proposed: live.gate.proposed() };
@@ -524,11 +670,20 @@ export const review = {
     return null;
   },
 
-  /** Applies the proposal: one undo step. */
-  accept() {
+  /** Applies the proposal: one undo step. False when it was refused (gone, or changed since shown). */
+  accept(id?: string): boolean {
+    if (id) {
+      const shown = useCollab.getState().remote.find((r) => r.id === id);
+      if (!live || !shown) return (actions.toast("That proposal is gone. The agent may have withdrawn it."), false);
+      const res = acceptProposal(live.doc, id, myName(), LOCAL, { expected: shown.updated, base: useApp.getState().project ?? undefined });
+      if (!res.ok) return (actions.toast(res.problem), false);
+      const overlap = res.overlaps.length ? ` ${res.overlaps.slice(0, 3).join(", ")}${res.overlaps.length > 3 ? " and more" : ""} also changed meanwhile; check ${res.overlaps.length === 1 ? "it" : "them"}.` : "";
+      actions.toast(`Accepted: ${res.summary}.${overlap} Ctrl+Z takes it back.`);
+      return true;
+    }
     const p = useCollab.getState().proposal;
-    if (!p) return;
-    if (p.source === "live" && live?.gate) live.gate.accept("local");
+    if (!p) return false;
+    if (p.source === "live" && live?.gate) live.gate.accept(LOCAL);
     else if (p.source === "folder" && folderProposal) {
       const held = folderProposal;
       folderProposal = null;
@@ -536,10 +691,16 @@ export const review = {
     }
     useCollab.setState({ proposal: null });
     actions.toast(`Accepted: ${p.summary}. Ctrl+Z takes it back.`);
+    return true;
   },
 
-  /** Drops the proposal; agents on the app see their changes taken back, and the folder is written back as it was. */
-  reject() {
+  /** Drops the proposal; agents see their changes taken back, and the folder is written back as it was. */
+  reject(id?: string) {
+    if (id) {
+      const shown = useCollab.getState().remote.find((r) => r.id === id);
+      if (!live || !shown || !rejectProposal(live.doc, id, myName())) return actions.toast("That proposal is gone. The agent may have withdrawn it.");
+      return actions.toast(`Rejected: ${shown.summary}. ${shown.agents[0]} sees its changes taken back.`);
+    }
     const p = useCollab.getState().proposal;
     if (!p) return;
     if (p.source === "live" && live?.gate) live.gate.reject();
@@ -549,6 +710,22 @@ export const review = {
     }
     useCollab.setState({ proposal: null });
     actions.toast(`Rejected: ${p.summary}.${p.source === "folder" ? " The project folder was written back as it is here." : " The agent sees its changes taken back."}`);
+  },
+
+  /** Takes back an agent's change made without review, keeping what others did since: one undo step. */
+  undoDirect(key: number) {
+    const held = directEdits.get(key);
+    directEdits.delete(key);
+    useCollab.setState((s) => ({ direct: s.direct.filter((d) => d.key !== key) }));
+    if (!held) return;
+    actions.editProject((now) => mergeProjects(held.after, now, held.before));
+    actions.toast("Undone. Ctrl+Z brings it back.");
+  },
+
+  /** Keeps an agent's change made without review. */
+  keepDirect(key: number) {
+    directEdits.delete(key);
+    useCollab.setState((s) => ({ direct: s.direct.filter((d) => d.key !== key) }));
   },
 };
 

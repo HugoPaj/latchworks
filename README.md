@@ -170,8 +170,12 @@ It follows the pattern of current CAD tools:
   and PMOS. It passes Tiny Tapeout's own precheck and a separate Magic, Netgen and KLayout check
   with the stock PDK files, and its README lists the predicted measurements at each corner. It has
   not been fabricated.
-- **Digital flow workspace:** RTL → GDS for small Verilog blocks (synthesis, placement and routing on
-  an abstract cell library; floorplan-accurate, not foundry sign-off).
+- **Digital flow workspace:** RTL → GDS on each package's foundry standard cells
+  (`sky130_fd_sc_hd`, `sg13g2_stdcell`, `gf180mcu_fd_sc_mcu7t5v0`): Yosys synthesis (bundled as
+  WebAssembly), placement, clock tree, routing, static timing at SS/TT/FF, an equivalence proof,
+  and the hardened macro signed off with the package's DRC and LVS decks. A macro places into an
+  analog layout as an opaque cell, simulates as an XSPICE model, and can have its ground in a
+  deep N-well (SKY130).
 - **GDS import:** Layout → Export → Import GDS (Ctrl+Shift+G) reads a GDSII or OASIS cell
   into the editor: shapes on the PDK's layers become editable rectangles (polygons and paths
   split as the editor draws them), placements stay placements, each layer with no layout
@@ -282,7 +286,8 @@ every item of Tiny Tapeout's own precheck (tt-support-tools 53ac72e), and submis
 stripes, with the wrong top cell or (GF180MCU) with Metal5 fail it
 (`test/tt-precheck-engine.test.ts`). Nothing has been submitted to a shuttle.
 says. SKY130 has no density deck installed, so its density is not
-checked, and the digital flow uses an abstract cell library, not a foundry one. There is no hosted relay
+checked. The digital flow is for small blocks (a counter, a SAR's logic), not a full-chip
+digital implementation. There is no hosted relay
 or accounts for live sessions yet: you run the relay yourself. Some PDK devices are left
 out (for example extended-drain and RF devices, and ESD devices on GF180MCU, whose pinned
 models have none); the PDK package files list what is in. An array of placed cells is
@@ -291,9 +296,9 @@ The IR-drop check is static (DC currents from the operating point, no transient 
 via-array current crowding) and uses the same sheet and cut resistances as the PEX; it has
 not been compared with a foundry IR tool. Ranking nets by spec impact runs one simulation
 per net. OASIS files are written without compression or name tables (any OASIS file is read,
-compressed ones included), and a path of odd width is written as the polygon it covers. Harmonic balance, Xyce, and VACASK in the desktop app
-are checked against their documented output formats and stand-in programs, not yet
-against real Xyce/VACASK runs. Oscillator phase noise comes from an ngspice transient with
+compressed ones included), and a path of odd width is written as the polygon it covers. Harmonic balance runs on a real
+Xyce 7.9 build in CI (`xyce-verify.yml`); VACASK is checked only against its documented output
+format and a stand-in program. Oscillator phase noise comes from an ngspice transient with
 the devices' own noise injected (resistors, MOSFET white and 1/f noise, bipolar shot and 1/f
 noise, from each package's measured tables) and the carrier band-passed out; neither ngspice
 nor Xyce has HB or PSS noise (`.hbnoise`, `.pnoise`), so there is no small-signal phase noise
@@ -303,10 +308,10 @@ AVt measured from each package's mismatch models; where the models carry none (S
 GF180MCU native and ESD transistors) or do not scale as Pelgrom says (SKY130
 `nfet_03v3_nvt`), they fall back to an oxide estimate and say so. They are a linear
 estimate; Monte Carlo remains the check. Agents that join a live session through a relay
-are not held by review mode (only agents on this computer and the project folder are). GDS import reads into the open schematic
+are held by review mode while anyone in the session has it on; an older agent that ignores it
+is flagged with Undo, and a client holding the room key can still bypass it. GDS import reads into the open schematic
 cell's layout (layouts are saved per cell in the project folder; MCP `edit_layout`
-edits stay in memory), stores slanted edges as staircases,
-and has no MCP tool. The CACE templates have not been run
+edits stay in memory), and stores slanted edges as staircases. The CACE templates have not been run
 with CACE itself.
 
 ## How it is checked

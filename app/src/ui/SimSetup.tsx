@@ -44,6 +44,7 @@ import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCa
 import "./analyses.css";
 import { Select } from "./Select.tsx";
 import { AddonInstallPrompt, useAddonsRevision } from "./Addons.tsx";
+import { tuneActions } from "../tuning-store.ts";
 
 type Tab = AnalysisId | "sweep" | "mc" | "vars" | "options";
 
@@ -592,6 +593,15 @@ export function SimSetupBody() {
                       <span className={`small ${evalErrs[k] ? "form-error" : "muted"}`} style={{ minWidth: 68, textAlign: "right" }}>
                         {evalErrs[k] ? "error" : k in evalVals ? Number(evalVals[k].toPrecision(4)) : ""}
                       </span>
+                      <button
+                        className="icon small"
+                        title={k in evalVals ? "Tune this variable with a slider" : "Fix the expression first, then tune it"}
+                        aria-label={`Tune ${k}`}
+                        disabled={!(k in evalVals)}
+                        onClick={() => (useApp.setState({ modal: null }), tuneActions.addVar(k))}
+                      >
+                        <Icon name="tune" size={14} />
+                      </button>
                       <button
                         className="x"
                         title="Remove"

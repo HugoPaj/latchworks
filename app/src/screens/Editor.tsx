@@ -16,6 +16,8 @@ import { Icon } from "../ui/Icon.tsx";
 import { Modals } from "../ui/Modals.tsx";
 import { OpLegend, OpTable } from "../ui/OperatingPoint.tsx";
 import { Properties } from "../ui/Properties.tsx";
+import { TuneCloseButton, TunePanel } from "../ui/TunePanel.tsx";
+import { useTuning } from "../tuning-store.ts";
 import { Ribbon } from "../ui/Ribbon.tsx";
 import { TitleBar } from "../ui/TitleBar.tsx";
 import { Tutorial } from "../ui/Tutorial.tsx";
@@ -141,6 +143,7 @@ export function Editor() {
   const cellName = project?.cells.find((c) => c.id === cellId)?.name ?? "";
   const schematicTitle = cellName ? `Schematic · ${cellName}` : "Schematic";
   const propsOpen = usePanels((s) => s.props);
+  const tuneOpen = useTuning((s) => s.open);
   const max = usePanels((s) => s.max);
   useEffect(() => installShortcuts(), []);
   useEffect(() => {
@@ -181,9 +184,10 @@ export function Editor() {
     const h = new Set<string>();
     if (!browserOpen) h.add("browser");
     if (!propsOpen) h.add("properties");
+    if (!tuneOpen) h.add("tune");
     if (!bottomOpen) for (const r of RESULT_PANELS) h.add(r);
     return h;
-  }, [browserOpen, propsOpen, bottomOpen]);
+  }, [browserOpen, propsOpen, tuneOpen, bottomOpen]);
   // Sync programmatic bottomTab changes (e.g. Simulate, probe, shortcuts) into the dock's active tab,
   // while still letting non-result panels (like Browser or Properties) share that tab group and be active.
   useEffect(() => {
@@ -198,6 +202,7 @@ export function Editor() {
     op: { render: () => <ResultBody id="op" />, tabClass: "btab", popout: { width: 820, height: 560 } },
     specs: { render: () => <ResultBody id="specs" />, tabClass: "btab", badge: <SpecsBadge />, tabData: { specs: "tab" }, popout: { width: 960, height: 600 } },
     properties: { render: () => <Properties />, className: "inspector", popout: { width: 380, height: 680 } },
+    tune: { render: () => <TunePanel />, className: "tune", popout: { width: 380, height: 620 } },
   };
 
   return (
@@ -229,8 +234,10 @@ export function Editor() {
                 panelActions.toggleMax("results");
               } else if (tabs.includes("browser")) panelActions.toggleMax("browser");
             }}
-            headerExtra={({ tabs, collapsed }) =>
-              tabs.some(isResultPanel) ? (
+            headerExtra={({ tabs, active, collapsed }) =>
+              active === "tune" && !collapsed ? (
+                <TuneCloseButton />
+              ) : tabs.some(isResultPanel) ? (
                 <>
                   {max !== "results" && (
                     <button className="icon small" title={bottomOpen ? "Hide results (Ctrl+J)" : "Show results (Ctrl+J)"} aria-label={bottomOpen ? "Hide results" : "Show results"} onClick={() => useApp.setState({ bottomOpen: !bottomOpen })}>

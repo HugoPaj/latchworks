@@ -651,6 +651,20 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       ["op"],
     ),
   },
+  import_gds: {
+    title: "Import GDS",
+    description: "Reads a GDSII or OASIS file onto the PDK's layout layers, as the layout editor's Import GDS does: mapped layers become editable shapes, placements stay placements, labels become pins, and the built-in DRC runs. Returns the layer report (unmapped layers, whose shapes are kept as drawn and whose labels are lost, each with what to do; derived layers the export makes again), the counts and the DRC findings. Without into it only reports (pdk picks the package, default the project's). With into=<cell> the imported layout becomes that cell's session layout (render_view_svg, edit_layout, export_design use it) and LVS runs against its schematic; save=true also stores it as the cell's layout in the project. Give the file as a path (relative paths start at the project folder) or as gdsBase64.",
+    inputSchema: S.obj({
+      file: S.str("Path of the .gds or .oas file (relative paths start at the project folder)."),
+      gdsBase64: S.str("The file's bytes in base64, instead of file (an agent on another computer)."),
+      pdk: S.str("PDK id to read the file for, without into (default: the project's)."),
+      into: S.str("Project cell the imported layout is of: it becomes that cell's session layout."),
+      cell: S.str("GDS structure to import (default: the top cell, one nothing else places)."),
+      map: S.map("string", "GDS layer/datatype -> layout layer to read it as, e.g. {\"81/4\": \"MET2\"}."),
+      experiment: EXPERIMENT,
+      save: S.bool("With into: store the imported layout as the cell's layout in the project (default false)."),
+    }),
+  },
   run_digital_flow: {
     title: "Digital flow",
     description: "Verilog RTL → synthesis to standard cells → placement and routing → GDSII with area, timing (critical path, fmax) and power, plus the shuttle precheck (area, DRC, connectivity, pins, power, GDS). Uses the shuttle's example design when no verilog is given (or a cell's verilog part).",

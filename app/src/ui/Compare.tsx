@@ -259,9 +259,10 @@ function CompareView() {
   const openProject = useApp((s) => s.project);
   const openCell = useApp((s) => currentCell(s));
   // Reviewing an AI agent's proposal: the design now is "before", the design with the proposal "after".
-  const proposing = useProposalView((s) => s.on) && !!useCollab((s) => s.proposal);
-  const proposalKey = useCollab((s) => s.proposal);
-  const pair = useMemo(() => (proposing ? review.projects() : null), [proposing, proposalKey, openProject]);
+  const proposalId = useProposalView((s) => s.id) ?? undefined;
+  const proposalKey = useCollab((s) => (proposalId ? s.remote.find((r) => r.id === proposalId) ?? null : s.proposal));
+  const proposing = useProposalView((s) => s.on) && !!proposalKey;
+  const pair = useMemo(() => (proposing ? review.projects(proposalId) : null), [proposing, proposalKey, proposalId, openProject]);
   const project = pair?.proposed ?? openProject;
   const cell = pair ? pair.proposed.cells.find((c) => c.id === openCell?.id) ?? pair.proposed.cells[0] ?? null : openCell;
   const pdks = useApp((s) => s.pdks);
@@ -494,8 +495,8 @@ function CompareView() {
           theme={theme}
           {...(proposing
             ? {
-                onAccept: () => (review.accept(), close()),
-                onReject: () => (review.reject(), close()),
+                onAccept: () => review.accept(proposalId) && close(),
+                onReject: () => (review.reject(proposalId), close()),
                 onCommentAt: (at: { x: number; y: number; layer?: string }, text: string) => postComment({ kind: "layout", cell: cell.id, x: at.x, y: at.y, ...(at.layer ? { layer: at.layer } : {}) }, text),
               }
             : {})}
@@ -552,8 +553,8 @@ function CompareView() {
             {proposing ? (
               <>
                 <span className="small">{proposalKey?.summary}</span>
-                <button className="ghost" data-review="cmp-reject" onClick={() => (review.reject(), close())}>Reject</button>
-                <button className="primary" data-review="cmp-accept" onClick={() => (review.accept(), close())}>Accept</button>
+                <button className="ghost" data-review="cmp-reject" onClick={() => (review.reject(proposalId), close())}>Reject</button>
+                <button className="primary" data-review="cmp-accept" onClick={() => review.accept(proposalId) && close()}>Accept</button>
               </>
             ) : confirm ? (
               <>

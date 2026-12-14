@@ -24,6 +24,7 @@ function Note(props: { tone: "warn" | "bad"; children: ReactNode }) {
 }
 import { eng, parseEng } from "../../../core/format.ts";
 import { OpSection } from "./OperatingPoint.tsx";
+import { NetIntent, PartIntent, SelectionIntent } from "./ConstraintProps.tsx";
 import { formatParasitic, netParasitics } from "../../../core/pex.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
 import { MIXED, patchParts, selectionTitle, sharedChoices, sharedLimits, sharedParamKeys, sharedValue, supportsOffChip, withParam } from "../model/palette-search.ts";
@@ -803,6 +804,7 @@ export function Properties() {
       <>
         <h3 title="Drag to move them together. Wires stay attached.">{selectionTitle(parts, selection.wires.length, (id) => pdk.devices.find((x) => x.id === id)?.label)}</h3>
         {parts.length > 1 && <BatchProps parts={parts} pdk={pdk} />}
+        {parts.length > 1 && <SelectionIntent parts={parts} />}
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")}>Rotate</button>
           <button className="ghost" onClick={() => actions.transform("flip")}>Mirror</button>
@@ -816,6 +818,7 @@ export function Properties() {
       <>
         <PartProps part={part} pdk={pdk} />
         <OffChipField part={part} />
+        <PartIntent part={part} />
         <OpSection part={part} />
         <div className="row">
           <button className="ghost" onClick={() => actions.transform("rotate")} title="R">Rotate</button>
@@ -836,6 +839,7 @@ export function Properties() {
             {traces.includes(net.name) ? "Remove from plot" : "Plot this net"}
           </button>
         )}
+        <NetIntent net={net} />
         <NetParasitics net={net.isGround ? "0" : net.name} cellName={d.cell.name} />
         {!net.named && <div className="kv" title="Add a label (L) or a pin to name it."><span>Name</span><b>Automatic</b></div>}
       </>

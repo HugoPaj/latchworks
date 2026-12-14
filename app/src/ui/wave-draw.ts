@@ -7,9 +7,10 @@ import { valueAt } from "../../../core/measure.ts";
 import { traceColor } from "./colors.ts";
 import { walk } from "./envelope.ts";
 import { fmtValue, type Curve, type Lane } from "./waveview.ts";
-import { axisFormat, BOTTOM, decadeLabel, FONT, indexAt, LANE_GAP, LEFT, logTicks, MAX_LABELS, MAX_LEGEND, RIGHT, ticks, TOP, type Hover, type PlotMode, type Ticks } from "./wave-axes.ts";
+import { axisFormat, BOTTOM, decadeLabel, FONT, indexAt, LEFT, logTicks, MAX_LABELS, MAX_LEGEND, RIGHT, ticks, TOP, type Hover, type PlotMode, type Ticks } from "./wave-axes.ts";
 import { visibleYRange, type YRange } from "./wave-yrange.ts";
 import { drawSmithChart, drawSmithHover, type SmithOptions, type SmithPoint } from "./wave-smith.ts";
+import { digitalColour, drawDigitalLane, drawDigitalReadout, laneLayout } from "./wave-digital-draw.ts";
 
 /** The theme colours the plot is drawn in. */
 export interface WavePalette {
@@ -55,7 +56,8 @@ export function drawPlot(
     palette: WavePalette;
     families: number;
     colour: (c: Curve) => string;
-    alpha: number;
+    /** Opacity of every curve, or per curve (a ghosted earlier run is drawn dimmed). */
+    alpha: number | ((c: Curve) => number);
   },
 ): PlotMeta | null {
   const dpr = canvas.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1;
@@ -97,8 +99,10 @@ export function drawPlot(
   };
 
   const count = Math.max(1, lanes.length);
-  const laneH = (ph - LANE_GAP * (count - 1)) / count;
-  const laneTop = (i: number) => TOP + i * (laneH + LANE_GAP);
+  // Logic and bus lanes are short rows; the analog lanes share the rest (`laneH` each).
+  const layout = laneLayout(lanes, ph);
+  const laneH = layout.analogH;
+  const laneTop = (i: number) => TOP + layout.top[i];
   const wantX = Math.max(2, Math.floor(pw / 96));
   const xl = xLog ? logTicks(x0, x1, wantX) : null;
   const xt: Ticks = xl ?? ticks(x0, x1, wantX);
@@ -111,6 +115,12 @@ export function drawPlot(
   for (let li = 0; li < count; li++) {
     const lane: Lane | undefined = lanes[li];
     const y0 = laneTop(li);
+    if (lane?.digital) {
+      const height = layout.height[li];
+      drawDigitalLane(c, lane.digital, { top: y0, height, pw, x0, x1, xOf, gridX: xt }, palette, digitalColour(lane.digital, colour));
+      laneScale.push({ top: y0, height, lo: 0, hi: 1, yOf: (v) => y0 + height - v * height });
+      continue;
+    }
     const manual = yViews?.[li] ?? null;
     // The range of what is inside the x window on screen (the whole curve for XY plots).
     const seen = manual ? { min: manual[0], max: manual[1] } : visibleYRange(lane?.curves ?? [], x0, x1, mode === "xy");
@@ -185,7 +195,7 @@ export function drawPlot(
       const sparse = points || visible < pw / 7;
       const stroke = colour(s);
       c.strokeStyle = stroke;
-      c.globalAlpha = alpha;
+      c.globalAlpha = typeof alpha === "number" ? alpha : alpha(s);
       c.lineWidth = 1.4;
       c.lineJoin = "bevel";
       c.lineCap = "butt";
@@ -375,6 +385,7 @@ export function drawOverlay(
     let drawn = 0;
     lanes.forEach((lane, li) => {
       if (!laneScale[li]) return;
+      if (lane.digital) return drawDigitalReadout(c, lane.digital, at, x, laneScale[li], flip, palette, digitalColour(lane.digital, colour), { x0, x1, xOf });
       for (const s of lane.curves) {
         if (drawn >= MAX_LABELS || s.x.length === 0 || at < s.x[0] || at > s.x[s.x.length - 1]) continue;
         drawn++;

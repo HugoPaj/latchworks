@@ -12,14 +12,19 @@ import { deriveSpSet, type SpView } from "./wave-rf.ts";
 import { isOnScreen } from "./RunHistory.tsx";
 import { overlaySets } from "../model/run-history.ts";
 import { loadOverlaySignals, useRuns } from "../run-history-store.ts";
+import { useGhostRun } from "../tuning-store.ts";
 import { stats } from "../../../core/measure.ts";
 import type { WindowKind } from "../../../core/wavemath.ts";
 import { parseEng } from "../../../core/format.ts";
 import type { TraceOptions } from "../model/wave-view-store.ts";
 import { familyColor, MAX_LEGEND, type PlotMode } from "./wave-axes.ts";
+import { digitalKinds, hasDigital, NO_DIGITAL, SUPPLY_VARIABLE, supplyOf, withDigitalLanes, type WaveDigital } from "./wave-digital-lanes.ts";
+
+/** How strongly a ghosted earlier run is drawn. */
+const GHOST_ALPHA = 0.32;
 
 /** Everything the viewer plots and measures, derived from the result and the viewer's settings. */
-export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts = {}, rf = { z0: 50, hbUnit: "dBV", spView: "s" } }: {
+export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePeriod, eyeUi, fftWin, xyVar, range, cursors, traceOpts = {}, rf = { z0: 50, hbUnit: "dBV", spView: "s" }, digital = NO_DIGITAL }: {
   sim: SimState;
   mine: boolean;
   traces: string[];
@@ -36,18 +41,22 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   traceOpts?: Record<string, TraceOptions>;
   /** RF settings: reference impedance, HB spectrum unit, and how S-parameters are viewed. */
   rf?: RfViewOptions & { spView: SpView };
+  /** Signals read as logic and buses (wave-digital-lanes.ts). */
+  digital?: WaveDigital;
 }) {
   // Which drawn sources are current sources, so that a sweep of one reads in amperes.
   const currentSources = useApp((s) => (s.project?.cells.find((c) => c.id === s.cellId)?.parts ?? []).filter((p) => p.kind === "isource").map((p) => p.name).join("\n"));
-  // An earlier run drawn under this one (Run history), when it is not the one on screen.
-  const overlayRun = useRuns((r) => r.waves.find((w) => w.id === r.overlay[sim.cellId ?? ""]) ?? null);
+  // An earlier run drawn under this one (Run history), when it is not the one on screen; while
+  // tuning, the previous tuning run, ghosted.
+  const ghostRun = useGhostRun(sim.cellId);
+  const overlayRun = useRuns((r) => r.waves.find((w) => w.id === (ghostRun ?? r.overlay[sim.cellId ?? ""])) ?? null);
   const earlier = overlayRun && mine && !isOnScreen(overlayRun, sim) ? overlayRun : null;
   const sets = useMemo(() => {
     const amps = new Set(currentSources.split("\n"));
     const unit = (source: string) => (source === "temp" ? "°C" : amps.has(source) ? "A" : "V");
     const now = mine ? resultSets(sim.plots, sim.sweep ?? null, sim.ran ?? null, unit) : [];
-    return earlier ? overlaySets(now, resultSets(earlier.plots, earlier.sweep, earlier.ran, unit), earlier.name) : now;
-  }, [mine, sim.plots, sim.sweep, sim.ran, currentSources, earlier]);
+    return earlier ? overlaySets(now, resultSets(earlier.plots, earlier.sweep, earlier.ran, unit), earlier.name, earlier.id === ghostRun) : now;
+  }, [mine, sim.plots, sim.sweep, sim.ran, currentSources, earlier, ghostRun]);
   const rawSet = sets.find((s) => s.kind === view) ?? sets[0] ?? null;
 
   // Clamp plotMode to modes valid for the current analysis kind.
@@ -104,7 +113,13 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
     return buildEyeLanes(baseLanes, parsedEyePeriod, eyeUi, from, to);
   }, [set, mode, baseLanes, parsedEyePeriod, eyeUi]);
 
-  const lanes = mode === "fft" ? fftData?.lanes ?? [] : mode === "eye" ? eyeLanes ?? [] : mode === "xy" ? xyData?.lanes ?? [] : baseLanes;
+  // Logic and bus lanes in place of the analog lanes of their signals.
+  const supply = useMemo(() => (hasDigital(digital) ? supplyOf(set) : null), [set, digital]);
+  const timeLanes = useMemo(() => {
+    if (!set || !digitalKinds(set.kind) || !hasDigital(digital)) return baseLanes;
+    return withDigitalLanes(baseLanes, digital, (c) => shown[c.signal], supply === "pending" ? null : supply);
+  }, [set, baseLanes, digital, shown, supply]);
+  const lanes = mode === "fft" ? fftData?.lanes ?? [] : mode === "eye" ? eyeLanes ?? [] : mode === "xy" ? xyData?.lanes ?? [] : timeLanes;
   const curves = useMemo(() => lanes.flatMap((l) => l.curves), [lanes]);
   const xLog = mode === "fft" ? true : mode === "eye" || mode === "xy" ? false : !!set?.x.log;
   const xUnit = mode === "fft" ? "Hz" : mode === "eye" ? "s" : mode === "xy" ? xyData?.xUnit ?? "" : set?.x.unit ?? "";
@@ -144,8 +159,12 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
   const xText = (x: number, digits = 6) => fmtValue(real(x), xUnit, digits);
 
   const families = mode === "eye" ? 1 : set?.families.length ?? 1;
-  const colour = (c: Curve) => traceOpts[shown[c.signal]]?.color ?? (families > 1 && families <= MAX_LEGEND ? familyColor(c.family, families) : traceColor(c.signal));
-  const alpha = mode === "eye" ? 0.45 : families > MAX_LEGEND ? 0.4 : 1;
+  // A ghosted earlier run takes the colours of the current one's families, dimmed.
+  const live = mode === "eye" ? 1 : set?.families.filter((f) => !f.ghost).length || families;
+  const ghosted = (c: Curve) => !!set?.families[c.family]?.ghost;
+  const colour = (c: Curve) => traceOpts[shown[c.signal]]?.color ?? (live > 1 && live <= MAX_LEGEND ? familyColor(ghosted(c) ? (c.family - live) % live : c.family, live) : traceColor(c.signal));
+  const solid = mode === "eye" ? 0.45 : live > MAX_LEGEND ? 0.4 : 1;
+  const alpha = live < families ? (c: Curve) => (ghosted(c) ? solid * GHOST_ALPHA : solid) : solid;
 
   // Measurements cover the span between the cursors when both are set, otherwise what is visible.
   const both = cursors.a !== null && cursors.b !== null && cursors.a !== cursors.b;
@@ -165,9 +184,11 @@ export function useWaveView({ sim, mine, traces, view, plotMode, stacked, eyePer
     const req = requiredVariables(set, traces);
     if (mode === "xy" && effectiveXyVar && !req.includes(effectiveXyVar)) req.push(effectiveXyVar);
     // Derived RF views and the Smith overlays read the raw S-parameters (and noise parameters).
+    // The default logic threshold is the supply's midpoint.
+    if (supply === "pending" && !req.includes(SUPPLY_VARIABLE)) req.push(SUPPLY_VARIABLE);
     if (rawSet?.kind === "sp") for (const v of rawSet.variables) if (/^s_\d+_\d+$/.test(v) || ["nf", "nfmin", "sopt", "rn"].includes(v)) if (!req.includes(v)) req.push(v);
     return req.filter((v) => set.families.some((f) => f.pending?.includes(v)));
-  }, [set, rawSet, traces, mode, effectiveXyVar]);
+  }, [set, rawSet, traces, mode, effectiveXyVar, supply]);
   useEffect(() => {
     if (wanted.length) void actions.loadSignals(wanted);
   }, [wanted]);

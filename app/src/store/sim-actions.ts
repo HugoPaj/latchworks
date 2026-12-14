@@ -11,6 +11,7 @@ import { finishJob, patchJob, startJob } from "../jobs-store.ts";
 import { emptySim, get, openWaveKey, set } from "./state.ts";
 import { saveTraces, storedTraces, waveViewKey } from "../model/wave-view-store.ts";
 import { derived } from "./derived.ts";
+import { simOverride } from "../model/sim-override.ts";
 import { runtime } from "./persistence.ts";
 import { actions } from "../store.ts";
 
@@ -41,9 +42,13 @@ export const simActions = {
       set({ modal: "sim-setup" });
       return;
     }
+    // While tuning, the run simulates the tuned values (model/sim-override.ts); the design stays as drawn.
+    const tuned = simOverride(s.project, d.cell.id);
+    const runCell = tuned?.cells.find((c) => c.id === d.cell.id) ?? d.cell;
+    const runEnv = tuned ? { ...d.env, project: tuned } : d.env;
     let plan: Plan;
     try {
-      plan = planRuns(d.cell, d.env, { corner: s.project.corner, engine: simEngine(d.cell.sim) }); // ngspice unless the settings choose another engine the backend has
+      plan = planRuns(runCell, runEnv, { corner: s.project.corner, engine: simEngine(d.cell.sim) }); // ngspice unless the settings choose another engine the backend has
     } catch (e) {
       const message = (e as Error).message;
       set({ sim: { ...emptySim, status: "error", cellId: d.cell.id, error: { title: message, hint: "Fix this in the drawing or in the simulation settings, then simulate again.", log: "" } }, bottomTab: "waves", bottomOpen: true });

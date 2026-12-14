@@ -328,11 +328,17 @@ async function joinPeer(
   beat.unref?.();
   log(at.kind === "app" ? `app: editing the project open in ${at.where} live, as "${name}"` : `session: joined room ${at.room} as "${name}" (client ${doc.clientID})`);
 
-  const store: Store = {
-    kind: at.kind,
-    read: () => shared.read(),
-    write: (next) => doc.transact(() => writeProject(doc, shared.read(), next), "agent"),
-  };
+  // In a relay session the agent's edits wait for review while anyone there holds it on: every
+  // peer receives every update and the relay cannot filter them, so the gate is ours, here. (On
+  // the app, the window gives a reviewed agent a staging copy itself: app/src/collab/review.ts.)
+  const review = at.kind === "session" ? new (await import("../app/src/collab/review-session.ts")).AgentReview(doc, { name: () => name, onNotice: (t) => log(`review: ${t}`) }) : null;
+  const store: Store = review
+    ? { kind: at.kind, read: () => review.read(), write: (next) => review.write(next, "agent") }
+    : {
+        kind: at.kind,
+        read: () => shared.read(),
+        write: (next) => doc.transact(() => writeProject(doc, shared.read(), next), "agent"),
+      };
   live = {
     doc,
     awareness,
@@ -345,8 +351,10 @@ async function joinPeer(
       if (parts.length) pointer = { x: Math.round(parts.reduce((s, p) => s + p.x, 0) / parts.length) + 30, y: Math.round(parts.reduce((s, p) => s + p.y, 0) / parts.length) + 30 };
       awareness.setLocalState({ ...(awareness.getLocalState() ?? {}), name, color, cell: cellId, pointer, selection: { parts: partIds.slice(0, 50), wires: [] }, tool });
     },
+    ...(review ? { review, reviewNote: () => review.note(), reviewNotices: () => review.takeNotices() } : {}),
     close() {
       clearInterval(beat);
+      review?.destroy();
       try {
         awarenessProtocol.removeAwarenessStates(awareness, [doc.clientID], "leave");
       } catch {}

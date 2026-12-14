@@ -7,7 +7,7 @@ import { create } from "zustand";
 import { addComment, anchorText, deleteComment, editComment, orphaned, replyTo, setResolved, threads } from "../model/comments.ts";
 import type { Comment, CommentAnchor } from "../../../core/model/types.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
-import { review, useCollab } from "../collab/session.ts";
+import { review, useCollab, type Proposal, type RemoteProposal } from "../collab/session.ts";
 import { actions, derived, pdkOf, useApp } from "../store.ts";
 import { proposalLayoutDiffs } from "../model/layout-review.ts";
 import { useCompareKind } from "./LayoutCompare.tsx";
@@ -219,41 +219,46 @@ function CommentsPane() {
   );
 }
 
-/** Opens the Compare view on the waiting proposal: the design now against the design with it. */
-export function reviewProposal() {
-  if (!useCollab.getState().proposal) return actions.toast("No AI proposal is waiting.");
-  useProposalView.setState({ on: true });
+/**
+ * Opens the Compare view on a waiting proposal: the design now against the design with it. `id`
+ * names a proposal of an agent in the live session; without it, the one from this computer, else
+ * the first in the session.
+ */
+export function reviewProposal(id?: string) {
+  const { proposal, remote } = useCollab.getState();
+  const pick = id ?? (proposal ? undefined : remote[0]?.id);
+  if (pick ? !remote.some((r) => r.id === pick) : !proposal) return actions.toast("No AI proposal is waiting.");
+  useProposalView.setState({ on: true, id: pick ?? null });
   useApp.setState({ modal: "compare" });
 }
 
-/** Opens Compare on a cell's layout diff in the waiting proposal. */
-export function inspectLayoutDiff(cellId: string) {
+/** Opens Compare on a cell's layout diff in a waiting proposal. */
+export function inspectLayoutDiff(cellId: string, id?: string) {
   if (useApp.getState().cellId !== cellId) actions.openCell(cellId);
   useCompareKind.setState({ kind: "layout" });
-  reviewProposal();
+  reviewProposal(id);
 }
 
-/** The layout diff of each cell the waiting proposal changes the layout of, with a button to inspect it. */
-function ProposalLayoutDiffs() {
-  const proposal = useCollab((s) => s.proposal);
+/** The layout diff of each cell a waiting proposal changes the layout of, with a button to inspect it. */
+function ProposalLayoutDiffs({ proposal, id }: { proposal: Proposal; id?: string }) {
   const project = useApp((s) => s.project);
   const pdks = useApp((s) => s.pdks);
   const diffs = useMemo(() => {
-    const pair = proposal ? review.projects() : null;
+    const pair = review.projects(id);
     if (!pair) return [];
     try {
       return proposalLayoutDiffs(pair.base, pair.proposed, pdkOf(pair.proposed, pdks));
     } catch {
       return [];
     }
-  }, [proposal, project, pdks]);
+  }, [proposal, id, project, pdks]);
   return (
     <>
       {diffs.map((d) => (
         <div key={d.cellId} className="rv-layout-diff" data-review="layout-diff">
           <span>Layout of <b>{d.cellName}</b>: {d.diff.summary}</span>
           <div className="rv-row">
-            <button className="ghost small" data-review="inspect-layout" onClick={() => inspectLayoutDiff(d.cellId)}>Inspect layout diff</button>
+            <button className="ghost small" data-review="inspect-layout" onClick={() => inspectLayoutDiff(d.cellId, id)}>Inspect layout diff</button>
           </div>
         </div>
       ))}
@@ -261,28 +266,62 @@ function ProposalLayoutDiffs() {
   );
 }
 
+/** One waiting proposal: who, what, and Compare / Reject / Accept. `remote` for an agent in the live session. */
+function ProposalCard({ proposal, remote }: { proposal: Proposal; remote?: RemoteProposal }) {
+  const id = remote?.id;
+  return (
+    <div className="rv-thread" data-review="proposal" data-proposal={id ?? proposal.source}>
+      <div className="rv-meta"><b>{proposal.agents.join(", ")}</b> <span className="muted">proposes</span></div>
+      <p>{proposal.summary}</p>
+      {remote?.overlaps.length ? <p className="small" data-review="overlaps" title="Someone changed these since the agent did. Accepting merges both; the last writer's value stays.">Also changed meanwhile: {remote.overlaps.slice(0, 4).join(", ")}{remote.overlaps.length > 4 ? ` and ${remote.overlaps.length - 4} more` : ""}</p> : null}
+      {remote?.problem ? <p className="small form-error" data-review="problem">{remote.problem}</p> : null}
+      <ProposalLayoutDiffs proposal={proposal} id={id} />
+      <div className="rv-row">
+        <button className="ghost small" data-review="compare" onClick={() => reviewProposal(id)}>Review in Compare</button>
+        <span className="spacer" />
+        <button className="ghost small danger" data-review="reject" onClick={() => review.reject(id)}>Reject</button>
+        <button className="primary small" data-review="accept" disabled={!!remote?.problem} title={remote?.problem ?? undefined} onClick={() => review.accept(id)}>Accept</button>
+      </div>
+    </div>
+  );
+}
+
 function ProposalsPane() {
   const on = useCollab((s) => s.review);
   const proposal = useCollab((s) => s.proposal);
+  const remote = useCollab((s) => s.remote);
+  const direct = useCollab((s) => s.direct);
+  const session = useCollab((s) => s.sessionReview);
+  const shared = useCollab((s) => !!s.link);
   const agents = useCollab((s) => s.agents);
   const changes = useCollab((s) => s.agentChanges);
   return (
     <div className="rv-pane" data-review="proposals">
       <Switch label="Review AI edits before they apply" title={on ? "Agent edits wait here for approval." : "Agent edits apply at once (Ctrl+Z undoes them)."} data-review="mode" checked={on} onChange={(v) => review.set(v)} />
-      {proposal ? (
-        <div className="rv-thread" data-review="proposal">
-          <div className="rv-meta"><b>{proposal.agents.join(", ")}</b> <span className="muted">proposes</span></div>
-          <p>{proposal.summary}</p>
-          <ProposalLayoutDiffs />
-          <div className="rv-row">
-            <button className="ghost small" data-review="compare" onClick={reviewProposal}>Review in Compare</button>
-            <span className="spacer" />
-            <button className="ghost small danger" data-review="reject" onClick={() => review.reject()}>Reject</button>
-            <button className="primary small" data-review="accept" onClick={() => review.accept()}>Accept</button>
-          </div>
+      {shared && (
+        <div className="kv" data-review="session" title="In a live session, every agent's edits wait for review while anyone in it has review on. Only people can accept.">
+          <span>Live session</span>
+          <b>{session.on ? `Review on (${session.holders.join(", ")})` : "Review off"}</b>
         </div>
-      ) : (
-        <p className="muted small">{on ? "No pending proposals." : "Review is off."}</p>
+      )}
+      {proposal && <ProposalCard proposal={proposal} />}
+      {remote.map((r) => <ProposalCard key={r.id} proposal={r} remote={r} />)}
+      {!proposal && !remote.length && <p className="muted small">{on || session.on ? "No pending proposals." : "Review is off."}</p>}
+      {direct.length > 0 && (
+        <>
+          <h4>Edited without review</h4>
+          {direct.map((d) => (
+            <div key={d.key} className="rv-thread" data-review="direct">
+              <div className="rv-meta"><b>{d.agent}</b> <span className="muted">changed</span></div>
+              <p>{d.summary}</p>
+              <div className="rv-row">
+                <span className="spacer" />
+                <button className="ghost small" data-review="keep-direct" onClick={() => review.keepDirect(d.key)}>Keep</button>
+                <button className="primary small" data-review="undo-direct" title="Take this change back, keeping what others did since" onClick={() => review.undoDirect(d.key)}>Undo</button>
+              </div>
+            </div>
+          ))}
+        </>
       )}
       {agents.length ? <div className="kv"><span>Connected</span><b>{agents.map((a) => a.name).join(", ")}</b></div> : <p className="muted small">No agent connected. Connect one with File → Connect an AI agent.</p>}
       {changes.length > 0 && (
@@ -297,15 +336,19 @@ function ProposalsPane() {
 
 /** A line over every workspace while a proposal waits. */
 export function ProposalBanner() {
-  const proposal = useCollab((s) => s.proposal);
+  const local = useCollab((s) => s.proposal);
+  const first = useCollab((s) => s.remote[0]);
+  const more = useCollab((s) => s.remote.length + (s.proposal ? 1 : 0) - 1);
   const tab = useDock((s) => s.tab);
+  const proposal = local ?? first;
   if (!proposal || tab === "proposals") return null;
+  const id = local ? undefined : first?.id;
   return (
     <div className="rv-banner" role="status" data-review="banner">
-      <span><b>{proposal.agents.join(", ")}</b> proposes: {proposal.summary}</span>
-      <button className="ghost small" onClick={reviewProposal}>Review</button>
-      <button className="ghost small" onClick={() => review.reject()}>Reject</button>
-      <button className="primary small" onClick={() => review.accept()}>Accept</button>
+      <span><b>{proposal.agents.join(", ")}</b> proposes: {proposal.summary}{more > 0 ? ` (${more} more waiting)` : ""}</span>
+      <button className="ghost small" onClick={() => reviewProposal(id)}>Review</button>
+      <button className="ghost small" onClick={() => review.reject(id)}>Reject</button>
+      <button className="primary small" disabled={!local && !!first?.problem} title={!local ? first?.problem ?? undefined : undefined} onClick={() => review.accept(id)}>Accept</button>
     </div>
   );
 }
@@ -573,5 +616,5 @@ export function ReviewDock() {
 
 // Leaving the Compare view ends proposal review there.
 useApp.subscribe((s, prev) => {
-  if (prev.modal === "compare" && s.modal !== "compare" && useProposalView.getState().on) useProposalView.setState({ on: false });
+  if (prev.modal === "compare" && s.modal !== "compare" && useProposalView.getState().on) useProposalView.setState({ on: false, id: null });
 });

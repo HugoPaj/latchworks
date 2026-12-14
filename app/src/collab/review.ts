@@ -13,6 +13,7 @@
 
 import * as Y from "yjs";
 import type { Project } from "../../../core/model/types.ts";
+import { approveUpdate } from "./review-session.ts";
 import { SharedProject, writeProject } from "./shared.ts";
 
 /** Origin of updates passed on from the real document to the staging copy. */
@@ -75,6 +76,9 @@ export class ReviewGate {
   accept(origin: unknown) {
     const missing = Y.encodeStateAsUpdate(this.staging, Y.encodeStateVector(this.main));
     this.waiting = [];
+    // Marked as accepted first, so the other windows of a live session do not take the agents'
+    // changes for edits made without review (review-session.ts, agentWrites).
+    this.main.transact(() => approveUpdate(this.main, missing));
     Y.applyUpdate(this.main, missing, origin);
     this.emit();
   }

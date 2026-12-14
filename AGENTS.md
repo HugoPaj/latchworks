@@ -73,6 +73,7 @@ node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--in
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
 node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
+node tools/cli.ts pdk check <pdkId | packageDir> [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
 node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
@@ -238,6 +239,16 @@ inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-m
 the folder's `rtl/` as the project's; every other command on a folder without `project.json` says to run it.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
+
+`pdk check` checks a PDK package before use: the loader's own validation (`validateCustomPdk`),
+then the references between its parts in `core/pdk-check.ts` (pure: device templates against their
+pins and parameters, every drawn layer with its rules, `layout.devices`, foundry cells, decks,
+`lvsBlackBox`, pad ring, harnesses, `stdCells`; a device neither `signoff: true` nor with a
+`signoffNote` is a warning), and in `core/pdk-check-node.ts` the files it names when its data is
+installed (`pdkFileReferences`; missing data is a warning to run `npm run setup`), the standard
+cells in their LEF and each harness frame against its template (`harnessFrameProblems`). Each
+finding has a severity, a JSON path, a message and a fix; exit 1 on any error. Tests:
+`test/pdk-check.test.ts`.
 
 ## Tcl scripting (Magic's layout commands)
 
@@ -850,6 +861,22 @@ inspector (Q), and the toolbar and ribbon show "Update from schematic" with a ba
 two differ. Tests: `test/layout-modgen-constraints.test.ts` and `test/layout-eco.test.ts`
 (DRC- and LVS-clean on every PDK), `app/test/layout-xl.e2e.ts` in the UI.
 
+Layout intent from the schematic: `app/src/model/schematic-constraints.ts` (pure) turns the
+selection into `Cell.layoutConstraints` edits, the same list the Layout Inspector edits:
+`matchSelection` (one kind and, for MOS, one device; `patternsFor`: 2D for transistors and
+capacitors only; the same devices keep their group's id, a device leaves its old group),
+`symmetrizeSelection` (pairs read from the drawing, each part with the same-type part at its mirror
+position about the selection's middle, a part on the middle self-symmetric; merged into the cell's
+first vertical symmetry, which the generator mirrors), `setNetRule` (`minWidthNm`, `shielded` with
+`shieldNet`, `diff-pair` with `partnerNet`; one role per net, an empty rule goes), each refused with
+a short fix and against `validateConstraints`. `constraintBadges` / `layoutBadges` / `badgeAt` place
+the canvas tags (`canvas/constraint-badges.ts`: a matched group's id with its A/B swatch, a mirror
+glyph and the partner, a net's rule; dots below zoom 0.8, none below 0.45; a click selects the group,
+pair or net). Entry points: Edit → Layout intent (`con-match`, `con-symmetric`, `con-net-rule`), the
+right-click menu (`canvas/schematic-constraint-menu.ts`) and Properties (`ui/ConstraintProps.tsx`);
+each change is one undo step (`model/schematic-constraints-actions.ts`). Tests:
+`app/test/schematic-constraints.test.ts`, `app/test/schematic-constraints.e2e.ts`.
+
 Net width rules (RF-aware routing): a net constraint's `minWidthNm` (`netWidthRules` in
 `core/layout-constraints.ts`) is drawn by the generator: the net's channel track at that width
 over as many track rows as it needs (packed first, lowest, at the wide-wire spacing), its
@@ -1179,6 +1206,23 @@ AES-256-GCM `encKey` from the URL fragment key, so `relay/relay.js` stores and r
 encrypted sync/awareness frames without reading Yjs state (`relay/test/relay.test.js`,
 `app/test/collab-e2ee-session.test.ts`); plaintext mode (`e2ee: false`) remains supported
 for legacy/MCP peers.
+Review mode holds relay agents too (`app/src/collab/review-session.ts`, pure, plain Yjs): the shared
+document carries `reviewHolders` (person key → name; on while any person holds it, `setReviewHold`;
+letting go drops absent holders), `reviewProposals` (written only by the agent: `ProposalRecord` with
+the Yjs update against the shared document and its `fieldChanges`), `reviewDecisions` (written only
+by windows) and `reviewApproved` (client → clock a person accepted, `approveUpdate`). `AgentReview`
+(MCP `--session`, `Live.review`) edits a fork while review is on or a proposal of its waits,
+republishes after each write, and reports decisions in tool replies (`reviewNote`, `reviewNotices`
+in `mcp-rpc.ts`). Windows list them as `useCollab.remote` (`previewProposal`: own summary,
+`overlaps`, `problem`) beside the local proposal; `acceptProposal` (approval, then the update under
+the window's origin, one undo step, then the decision, in three transactions so Yjs keeps the
+window's client id; refused when changed since shown, missing dependencies or touching the review
+roots) and `rejectProposal`. `agentWrites` flags new design content from a client whose presence
+says `agent: true` and that no approval covers (`useCollab.direct`, `review.undoDirect` /
+`keepDirect`); deletions alone are not attributable, and a peer with the room key can pose as a
+person. `ReviewGate.accept` approves too, and agents on this computer are held while the session
+reviews. Tests: `app/test/review-relay.test.ts` (in-memory, a relay end-to-end encrypted and
+plaintext, `session.ts`, the MCP server).
 Browser tests: `app/test/runs.e2e.ts`, `app/test/review.e2e.ts` (comments, jobs, review mode
 with the real MCP server), the testbench step of `app/test/multiplayer.e2e.ts`.
 
@@ -1262,6 +1306,38 @@ centre-tapped `inductor3`, both from IHP's 2 µm wire):
 Tests: `test/inductor-device.test.ts`, `test/inductor-engine.test.ts` (every IHP deck on one to
 four turns, at 2 µm, centre-tapped and beside a transistor; other turns or diameter, or a centre
 tap on the wrong net, failing KLayout LVS).
+
+## Interactive tuning
+
+`app/src/model/tuning.ts` (pure: the open cell's tunables (variables, device parameters, passive
+values), slider ↔ value (linear, log, the package's lists and steps through `paramChoices` /
+`pairedChoices` / `snapToParamStep`), `applyOverrides`, the debounce / latest-wins `tuneStep`),
+`app/src/tuning-store.ts` (300 ms after the last change it runs `actions.simulate` and, when shown,
+the spec table, cancelling a tuning run in flight; Apply is one `editProject`, Revert discards),
+`app/src/model/sim-override.ts` (Simulate and `runAll` plan from the tuned project; a tuned spec
+table is marked `tuned:` and not saved) and `app/src/ui/TunePanel.tsx` (dock panel `tune`;
+Simulate → Tune, a device's Tune menu item, the variables table). The previous tuning run is drawn
+ghosted (`Family.ghost`, `overlaySets(…, ghost)`). Tests: `app/test/tuning.test.ts`,
+`app/test/tune.e2e.ts`.
+
+## Logic and bus lanes in the result viewer
+
+`core/wave-digital.ts` (pure) reads a trace as logic (`toLogic`: 1 above `threshold` ± `hysteresis`/2,
+0 below, X inside the band, edges interpolated so an edge through the band is X while inside it),
+decodes bits MSB first as a bus (`decodeBus`, `formatBusValue`: hex, unsigned, signed, binary on
+BigInt, X where any bit is X) and infers bit order from names (`parseBusBit`, `orderBusBits`,
+`busSiblings`, `busName`: `d[3]`, `d<3>`, `d_3`, `v(x1.d_3)`); the default threshold is half the
+run's `v(vdd)` maximum, else the traces' own midpoint (`defaultLogicLevels`), the band a tenth of
+that swing. `WaveViewState.digital` keeps per slot the signals shown as logic and the buses
+(`app/src/ui/wave-digital-lanes.ts`: `withDigitalLanes` puts each in a lane of its own,
+`Lane.digital`, where its signal or first bit was; `groupAsBus`, `setLogic`, `updateBus`,
+`ungroupBus`), `wave-digital-draw.ts` draws them (`laneLayout`: 24 px rows, analog lanes share the
+rest; hexagon bus segments, X on `--error`, the value at cursors and pointer), and `WaveDigital.tsx`
+adds Ctrl/Shift+click row selection, the trace menu's Show as logic and Group as bus (the selection,
+else the row's bus by name), the lane menu (radix, reverse bit order, bits and threshold, rename,
+ungroup) and the table rows with the values at the cursors. A sweep or Monte Carlo result's digital
+lane reads its first run. Tests: `test/wave-digital.test.ts`, `app/test/wave-digital-lanes.test.ts`,
+`app/test/wave-digital.e2e.ts`.
 
 ## Load-pull and oscillator phase noise on any engine
 
@@ -1458,7 +1534,7 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 37 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 38 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`); a call whose argument
 has another shape than its schema's (a list for one string) is refused before the tool runs
@@ -1474,6 +1550,11 @@ branches (`experiment`, `layout_experiment`; `ExperimentManager` in `core/agent-
 are kept in `<project>/.latchworks/experiments/<name>.json` (`folderExperiments` in
 `tools/experiment-store.ts`: the folder named, else the one the attached app has open; in memory
 without a folder), so the next server process can compare and promote them.
+`import_gds` reads a GDSII or OASIS file (`file`, relative to the project folder, or `gdsBase64`)
+as the layout editor does (`importGds`): without `into` it only reports (layer report, unmapped
+layers kept and their lost labels, derived layers, DRC); with `into=<cell>` the layout becomes that
+cell's session layout, LVS runs against its schematic, and `save: true` stores it in the cell's
+file. Tests: `test/gds-import-mcp.test.ts`.
 
 - **Project folder**: `node tools/mcp-server.ts --project <dir>`. When the desktop app on this
   computer has that project open, the server attaches to it and edits it live (no relay, no

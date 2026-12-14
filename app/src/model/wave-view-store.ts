@@ -15,6 +15,7 @@ import type { PlotMode } from "../ui/wave-axes.ts";
 import type { YRange } from "../ui/wave-yrange.ts";
 import type { SpView } from "../ui/wave-rf.ts";
 import type { SmithOptions } from "../ui/wave-smith.ts";
+import type { WaveDigital } from "../ui/wave-digital-lanes.ts";
 
 export interface TraceOptions {
   color?: string;
@@ -43,6 +44,8 @@ export interface WaveViewState {
   z0Set: number | null;
   /** Per plotted signal (its variable name): a colour of its own, and a lane of its own in the overlay view. */
   traceOpts: Record<string, TraceOptions>;
+  /** Signals read as logic and nets grouped as buses (ui/wave-digital-lanes.ts). */
+  digital: WaveDigital;
   /** What the zoom and cursors were set on (cell of the run, analysis, mode, x axis); a change resets them. */
   viewKey: string | null;
 }
@@ -67,6 +70,7 @@ export function defaultWaveView(): WaveViewState {
     smithOpts: { yGrid: false, stability: false, noise: false, marker: null },
     z0Set: null,
     traceOpts: {},
+    digital: { logic: {}, buses: [] },
     viewKey: null,
   };
 }

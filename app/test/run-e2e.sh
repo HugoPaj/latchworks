@@ -54,3 +54,6 @@ done
 PDK_CARD="SKY130" node test/cell-drag.e2e.ts "$out/SKY130"
 node test/resilience.e2e.ts "$out"
 node test/review.e2e.ts "$out"
+node test/wave-digital.e2e.ts "$out"
+node test/schematic-constraints.e2e.ts "$out"
+node test/tune.e2e.ts "$out"

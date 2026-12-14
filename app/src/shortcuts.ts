@@ -19,7 +19,9 @@ import { layoutActions, layoutPointer, useLayout } from "./model/layout-store.ts
 import { runScriptFromFile } from "./ui/tcl-console-run.ts";
 import { togglePanel } from "./ui/PanelToggles.tsx";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
+import { constraintActions } from "./model/schematic-constraints-actions.ts";
 import { pexTools } from "./model/pex-tools.ts";
+import { tuneActions } from "./tuning-store.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
 import { panelActions, usePanels } from "./ui/panels.ts";
@@ -388,6 +390,9 @@ export const commands: Command[] = [
   { id: "paste", group: "Edit", label: "Paste", short: "Paste", icon: "paste", hint: "Paste copied parts and wires at the pointer", keys: "Ctrl+V", match: ctrl("v"), run: () => actions.startPaste() },
   { id: "duplicate", group: "Edit", label: "Duplicate", short: "Duplicate", icon: "duplicate", hint: "Clone the selected parts and wires in place", keys: "Ctrl+D", match: ctrl("d"), run: actions.duplicate },
   { id: "all", group: "Edit", label: "Select all", short: "Select all", icon: "selectAll", hint: "Select every part and wire on this sheet", keys: "Ctrl+A", match: ctrl("a"), run: actions.selectAll },
+  { id: "con-match", group: "Edit", label: "Match selected devices", short: "Match", icon: "matchGroup", hint: "Lay the selected devices out as one matched group; set the pattern in Properties", run: () => constraintActions.match() },
+  { id: "con-symmetric", group: "Edit", label: "Make selected devices symmetric", short: "Symmetric", icon: "symmetry", hint: "Mirror the selected devices about one axis in the layout, paired as drawn", run: () => constraintActions.symmetric() },
+  { id: "con-net-rule", group: "Edit", label: "Net rule of the selected wire", short: "Net rule", icon: "netRule", hint: "Minimum width, shield and differential partner of the selected wire's net, in Properties", run: () => constraintActions.netRule() },
   { id: "comment-add", group: "Edit", label: "Add review comment", short: "Comment", icon: "plus", hint: "Pin a review comment to the selected part, net, or layout shape", keys: "Ctrl+Alt+M", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m", run: startComment },
   { id: "comments", group: "Edit", label: "Show review comments", short: "Comments", icon: "people", hint: "View comments pinned to devices, nets, and layout shapes", keys: "Ctrl+Alt+C", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "c", run: () => toggleDock("comments") },
   { id: "compare", group: "Edit", label: "Compare versions", short: "Compare", icon: "compare", hint: "Diff against a kept version, git history, or another file", run: () => useApp.setState({ modal: "compare" }) },
@@ -434,6 +439,7 @@ export const commands: Command[] = [
   { id: "sim-sweep", group: "Simulate", label: "Parameter sweep", short: "Sweep", icon: "simSweep", hint: "Repeat analyses while stepping a parameter, source, or temperature", run: () => openSetup("sweep") },
   { id: "sim-mc", group: "Simulate", label: "Monte Carlo analysis", short: "Monte Carlo", icon: "simMc", hint: "Repeat analyses with random process variation", run: () => openSetup("mc") },
   { id: "sim-vars", group: "Simulate", label: "Design variables (.param)", short: "Variables", icon: "variables", hint: "Define project and sheet variables for device sizes and expressions", run: () => openSetup("vars") },
+  { id: "sim-tune", group: "Simulate", label: "Tune values", short: "Tune", icon: "tune", hint: "Drag design variables, device sizes and passive values and watch the results follow; Apply writes them into the design", run: () => tuneActions.open() },
   { id: "sim-options", group: "Simulate", label: "Simulator options", short: "Options", icon: "simOptions", hint: "Tolerances, integration method, and time step limit", run: () => openSetup("options") },
   { id: "probe", group: "Simulate", label: "Probe net", short: "Probe", icon: "probe", hint: "Click wires to plot them", keys: "T", match: plain("t"), run: () => actions.setTool({ type: "probe" }) },
   { id: "checks", group: "Simulate", label: "Show design checks", short: "Checks", icon: "checks", hint: "List design check warnings and fixes", run: () => useApp.setState({ bottomTab: "checks", bottomOpen: true }) },
@@ -486,7 +492,7 @@ export const commands: Command[] = [
   { id: "export-png", group: "File", label: "Export waveforms as PNG image", short: "Plot PNG", icon: "image", hint: "Save the current waveform plot as a PNG image", run: () => exportWaves("png") },
   { id: "export-csv", group: "File", label: "Export waveforms as CSV data", short: "Plot CSV", icon: "table", hint: "Export plotted waveform samples as comma-separated values", run: () => exportWaves("csv") },
   { id: "review-mode", group: "File", label: "Review AI edits before they apply (on/off)", short: "Review AI", icon: "eye", hint: "On: an AI agent's edits wait as a proposal you accept or reject. Off: they apply at once and Ctrl+Z undoes them", keys: "Ctrl+Alt+R", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "r", run: () => review.set(!useCollab.getState().review) },
-  { id: "proposals", group: "File", label: "AI proposals waiting for review", short: "Proposals", icon: "compare", hint: "What AI agents propose to change, to accept, reject or open in Compare", keys: "Ctrl+Alt+P", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "p", run: () => (useCollab.getState().proposal && useDock.getState().tab === "proposals" ? reviewProposal() : toggleDock("proposals")) },
+  { id: "proposals", group: "File", label: "AI proposals waiting for review", short: "Proposals", icon: "compare", hint: "What AI agents propose to change, to accept, reject or open in Compare", keys: "Ctrl+Alt+P", match: (e) => (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "p", run: () => ((useCollab.getState().proposal || useCollab.getState().remote.length) && useDock.getState().tab === "proposals" ? reviewProposal() : toggleDock("proposals")) },
   { id: "agent", group: "File", label: "Connect an AI agent", short: "AI agent", icon: "people", hint: "Let an AI agent work on this design through MCP, live in your session or on the project folder, or copy a context brief for it", run: () => useApp.setState({ modal: "agent" }) },
   { id: "share", group: "File", label: "Share: edit together live", short: "Share", icon: "share", hint: "Invite others to edit this project with you, live", run: () => useApp.setState({ modal: "share" }) },
   { id: "home", group: "File", label: "Home: start page", short: "Home", icon: "home", hint: "Recent projects, new project, starter circuits", run: () => actions.showBackstage("start") },

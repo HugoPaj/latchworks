@@ -30,6 +30,7 @@ export const DOCK_PANELS: Record<DockWorkspace, DockPanelInfo[]> = {
     p("op", "Operating point", "opPoint", 200, 96),
     p("specs", "Specs", "check", 200, 96),
     p("properties", "Properties", "setup", 220, 140),
+    p("tune", "Tune", "tune", 220, 140),
   ],
   layout: [
     p("layout-layers", "Layers", "layers", 160, 140),
@@ -61,7 +62,7 @@ export function defaultDock(ws: DockWorkspace): DockTree {
   switch (ws) {
     case "schematic":
       return makeTree(
-        split("root", "horizontal", [leaf("left", ["browser"]), split("center", "vertical", [leaf("sheet", ["schematic"]), leaf("results", ["checks", "waves", "op", "specs"])], [0.66, 0.34]), leaf("right", ["properties"])], [0.16, 0.64, 0.2]),
+        split("root", "horizontal", [leaf("left", ["browser"]), split("center", "vertical", [leaf("sheet", ["schematic"]), leaf("results", ["checks", "waves", "op", "specs"])], [0.66, 0.34]), leaf("right", ["properties", "tune"])], [0.16, 0.64, 0.2]),
       );
     case "layout":
       return makeTree(split("root", "horizontal", [leaf("left", ["layout-layers"]), split("center", "vertical", [leaf("stage", ["layout-canvas"]), leaf("console", ["layout-console"])], [0.78, 0.22]), leaf("right", ["layout-side"])], [0.15, 0.6, 0.25]));

@@ -89,6 +89,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       { label: "Tool", items: ["select"] },
       { label: "Clipboard", items: ["cut", "copy", "paste", "duplicate"] },
       { label: "Arrange", items: ["rotate", "flip"] },
+      { label: "Layout intent", items: ["con-match", "con-symmetric", "con-net-rule"] },
       { label: "Selection", items: ["all", "delete"] },
       { label: "Versions", items: ["compare", "keep-version"] },
       { label: "Review", items: ["comment-add", "comments"] },
@@ -98,7 +99,7 @@ const TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
     id: "simulate",
     label: "Simulate",
     groups: [
-      { label: "Run", items: ["simulate", "autorun", "jobs"] },
+      { label: "Run", items: ["simulate", "autorun", "sim-tune", "jobs"] },
       { label: "Setup", items: ["sim-setup", "sim-vars", { special: "corner" }], footer: "more-analyses" },
       { label: "Results", items: ["probe", "waves", "checks", "run-history"] },
       { label: "Specs", items: ["specs-run", "specs"] },
@@ -229,6 +230,9 @@ function appButtonMask(s: AppState, id: string): number {
     case "delete": disabled = s.selection.parts.length + s.selection.wires.length === 0; break;
     case "rotate":
     case "flip": disabled = s.selection.parts.length + s.selection.wires.length === 0 && !placing; break;
+    case "con-match":
+    case "con-symmetric": disabled = s.selection.parts.length < 2; break;
+    case "con-net-rule": disabled = s.selection.wires.length === 0; break;
   }
   const stop = id === "simulate" && s.sim.status === "running";
   return (active ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
@@ -246,6 +250,9 @@ function appDisabledReason(s: AppState, id: string): string | undefined {
     case "delete": return s.selection.parts.length + s.selection.wires.length === 0 ? "Select a part or wire first" : undefined;
     case "rotate":
     case "flip": return s.selection.parts.length + s.selection.wires.length === 0 && !placing ? "Select or start placing a part first" : undefined;
+    case "con-match":
+    case "con-symmetric": return s.selection.parts.length < 2 ? "Select two or more devices first" : undefined;
+    case "con-net-rule": return s.selection.wires.length === 0 ? "Select a wire first" : undefined;
   }
   return undefined;
 }

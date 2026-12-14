@@ -276,7 +276,7 @@ test("default layouts: every workspace's panels once, tidy, and its fixed panel 
     const fixed = DOCK_PANELS[ws].filter((p) => p.fixed);
     assert.equal(fixed.length, 1, `${ws} has one fixed main panel`);
   }
-  assert.equal(shape(defaultDock("schematic").root), "H([browser*] V([schematic*] [checks*,waves,op,specs]) [properties*])");
+  assert.equal(shape(defaultDock("schematic").root), "H([browser*] V([schematic*] [checks*,waves,op,specs]) [properties*,tune])");
   assert.ok(isResultPanel("waves") && !isResultPanel("browser"));
 });
 

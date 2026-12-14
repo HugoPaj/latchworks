@@ -10,6 +10,9 @@ import type { MenuEntry, MenuItem } from "../ui/context-menu-logic.ts";
 import { panelActions } from "../ui/panels.ts";
 import type { IconName } from "../ui/Icon.tsx";
 import { showInLayout } from "../ui/show-in.ts";
+import { partTunables } from "../model/tuning.ts";
+import { tuneActions } from "../tuning-store.ts";
+import { netIntentMenu, partIntentMenu, removeNetRuleItem, selectionIntentMenu } from "./schematic-constraint-menu.ts";
 
 export type SchematicMenuTarget =
   | { kind: "part"; part: Part }
@@ -91,6 +94,15 @@ export function schematicMenuItems(target: SchematicMenuTarget, hooks: Schematic
         disabledReason: part.kind === "device" || part.kind === "res" || part.kind === "cap" || part.kind === "ind" ? "No other part connects at the same points" : "Only devices and passives can be replaced",
         submenu: candidates.map((c) => ({ label: c.label, id: `replace-${c.device ?? c.kind}`, onClick: () => actions.replacePart(part.id, c) })),
       },
+      {
+        label: "Tune",
+        id: "tune",
+        commandId: "sim-tune",
+        onClick: () => tuneActions.addPart(part.id),
+        disabled: !d || !partTunables(part, d.env.pdk).length,
+        disabledReason: "Only devices and passives have values to tune",
+      },
+      partIntentMenu(part),
       D,
       ...clipboardItems(),
     ];
@@ -124,6 +136,9 @@ export function schematicMenuItems(target: SchematicMenuTarget, hooks: Schematic
       },
       { label: "Show in layout", id: "show-in-layout", onClick: () => net && showInLayout({ net: net.name }), disabled: !net },
       D,
+      netIntentMenu(net, target.wire.id),
+      removeNetRuleItem(net),
+      D,
       { label: "Delete", id: "delete", commandId: "delete", danger: true, onClick: () => actions.deleteSelection() },
     ];
   }
@@ -155,6 +170,7 @@ export function schematicMenuItems(target: SchematicMenuTarget, hooks: Schematic
           });
         },
       },
+      selectionIntentMenu(),
       D,
       ...clipboardItems(),
     ];

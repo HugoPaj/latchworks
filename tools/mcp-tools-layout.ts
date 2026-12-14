@@ -1,6 +1,6 @@
 // MCP tools for layout and sign-off: generating and verifying a layout (DRC, LVS, foundry decks,
 // post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
-// the pad ring.
+// the pad ring, and reading a GDS or OASIS file in.
 
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessSubmissionProblems } from "../core/harness-submission.ts";
@@ -23,7 +23,9 @@ import { joinProbeNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
+import { importGds, type GdsImport } from "../core/gds-import.ts";
+import { existsSync, readFileSync, statSync } from "node:fs";
 
 export function layoutPorts(circuit: Circuit, cell: Cell): string[] {
   // A loop probe is a wire on the chip: its two nets are one, under the name the layout keeps.
@@ -535,5 +537,79 @@ export const layoutTools: ToolDef[] = [
     // What the shuttle's own precheck would reject, said now rather than at export.
     const shuttle = harnessSubmissionProblems(placed.layout, t.pdk).map((p) => p.message);
     return { json: { cell: cell.name, layout: placed.layout.name, harness: id, label: hp.label, dieUm: [(hp.die.x2 - hp.die.x1) / 1000, (hp.die.y2 - hp.die.y1) / 1000], pins: hp.connections, power: hp.power, notes: placed.notes, drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, summary: lvs.summary }, shuttlePrecheck: shuttle.length ? { pass: false, problems: shuttle } : { pass: true }, ...(deck ? { deck } : decks.length ? { decks } : {}), saved: !!a.save, note: a.save ? "Stored as the cell's layout." : "The result is this server's session layout; pass save=true to store it in the project." } };
+  }),
+  defTool("import_gds", (server, a) => {
+    const t = target(server, a);
+    const hasFile = typeof a.file === "string" && a.file !== "";
+    const hasBytes = typeof a.gdsBase64 === "string" && a.gdsBase64 !== "";
+    if (hasFile === hasBytes) throw new ToolError("Give the GDS or OASIS file: file (a path) or gdsBase64, not both.");
+    if (a.save && !a.into) throw new ToolError("save stores the layout as a cell's: give into too.");
+    const into = typeof a.into === "string" && a.into ? cellArg(t.project, a.into) : null;
+    if (into && a.pdk && a.pdk !== t.project.pdk.id) throw new ToolError(`The project is on ${t.project.pdk.id}: leave pdk out to read the file into ${into.name}.`);
+    const pdk = typeof a.pdk === "string" && a.pdk ? pdkOf(a.pdk) : t.pdk;
+    let bytes: Uint8Array;
+    let source: string;
+    if (hasFile) {
+      const path = resolveInputFile(server, a.file);
+      if (!/\.(gds|gds2|gdsii|oas|oasis)$/i.test(path)) throw new ToolError(`${a.file} is not a .gds or .oas file. Give a GDSII or OASIS file.`);
+      if (!existsSync(path) || !statSync(path).isFile()) throw new ToolError(`There is no file ${path}. Check the path (relative paths start at the project folder).`);
+      bytes = new Uint8Array(readFileSync(path));
+      source = path;
+    } else {
+      bytes = new Uint8Array(Buffer.from(a.gdsBase64, "base64"));
+      if (!bytes.length) throw new ToolError("gdsBase64 holds no bytes. Encode the whole file in base64.");
+      source = `${bytes.length} bytes (base64)`;
+    }
+    const map: Record<string, LayerName> = {};
+    for (const [k, v] of Object.entries((a.map ?? {}) as Record<string, unknown>)) map[k.trim()] = String(v).trim().toUpperCase() as LayerName;
+    let r: GdsImport;
+    try {
+      r = importGds(bytes, pdk, { ...(typeof a.cell === "string" && a.cell ? { cell: a.cell } : {}), map });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    const lostTexts = r.unmapped.reduce((n, u) => n + u.texts, 0);
+    const keptShapes = r.unmapped.reduce((n, u) => n + u.shapes, 0);
+    let lvs: Record<string, unknown> | undefined;
+    if (into) {
+      runtimeOf(server, t.key(into.name)).layout = r.layout;
+      if (a.save) t.save(replaceCell(t.project, { ...into, layout: r.layout }));
+      if (into.parts.length) {
+        try {
+          const l = runLvs(layoutCircuit(into, t.env).circuit, r.layout, { pdk: t.pdk });
+          lvs = { clean: l.clean, verdict: l.verdict, summary: l.summary };
+        } catch (e) {
+          lvs = { clean: false, summary: `LVS did not run: ${(e as Error).message}` };
+        }
+      }
+    }
+    const layer = (u: { layer: number; datatype: number; name?: string }) => `${u.layer}/${u.datatype}${u.name ? ` (${u.name})` : ""}`;
+    return {
+      json: {
+        ok: !lostTexts && !r.drc.length,
+        source,
+        pdk: pdk.id,
+        gdsCell: r.top,
+        cells: r.cells,
+        shapes: r.layout.shapes.length,
+        placements: r.layout.refs?.length ?? 0,
+        pins: r.layout.pins.map((p) => p.name),
+        unmapped: r.unmapped.map((u) => ({ layer: layer(u), shapesKept: u.shapes, textsLost: u.texts, cells: u.cells, fix: u.fix })),
+        keptAsDrawn: keptShapes,
+        lostTexts,
+        regenerated: r.regenerated.map((u) => ({ layer: layer(u), shapes: u.shapes, fix: u.fix })),
+        slanted: r.slanted,
+        roundPaths: r.roundPaths,
+        drc: { violations: r.drc.length, first: r.drc.slice(0, 20).map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox_um: [v.bbox.x1, v.bbox.y1, v.bbox.x2, v.bbox.y2].map((x) => x / 1000) })) },
+        ...(lvs ? { lvs } : {}),
+        summary: r.summary,
+        ...(into ? { into: into.name, saved: !!a.save } : {}),
+        note: !into
+          ? "Report only: give into=<cell> to read it into the project."
+          : a.save
+            ? "Stored as the cell's layout."
+            : "The imported layout is this server's session layout of the cell; pass save=true to store it in the project.",
+      },
+    };
   }),
 ];

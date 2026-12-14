@@ -168,12 +168,12 @@ export const NOW_LABEL = "Now";
  * lists them in its legend. A kind the earlier run does not have, or with another x axis,
  * is left as it is.
  */
-export function overlaySets(current: ResultSet[], earlier: ResultSet[], label: string): ResultSet[] {
+export function overlaySets(current: ResultSet[], earlier: ResultSet[], label: string, ghost = false): ResultSet[] {
   return current.map((set) => {
     const old = earlier.find((e) => e.kind === set.kind);
     if (!old || old.x.unit !== set.x.unit || old.x.name !== set.x.name || set.kind === "op") return set;
     const tag = (base: string, l: string) => (l ? `${base}: ${l}` : base);
-    const families = [...set.families.map((f) => ({ ...f, label: tag(NOW_LABEL, f.label) })), ...old.families.map((f) => ({ ...f, label: tag(label, f.label) }))];
+    const families = [...set.families.map((f) => ({ ...f, label: tag(NOW_LABEL, f.label) })), ...old.families.map((f) => ({ ...f, label: tag(label, f.label), ...(ghost ? { ghost: true } : {}) }))];
     return { ...set, families, familyName: set.familyName ?? "Run" };
   });
 }

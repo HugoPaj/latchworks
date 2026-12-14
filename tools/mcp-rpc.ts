@@ -206,8 +206,13 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
         if (bad.length) throw new ToolError(`${tool.name}: ${bad.join("; ")}. Nothing was changed: call it again with one of the values listed.`);
         const out = await tool.run(server, (params.arguments ?? {}) as Record<string, any>, signal);
         const result = toolResult(out);
-        // The app reviews agents' edits: say that this change waits for the user.
-        if (wrote && server.live && reviewing(server.live)) result.content.push({ type: "text", text: REVIEW_NOTE });
+        // People review agents' edits: say that this change waits for them, and what they decided.
+        const live = server.live;
+        if (live?.review) {
+          for (const text of live.reviewNotices?.() ?? []) result.content.push({ type: "text", text });
+          const note = wrote ? live.reviewNote?.() : null;
+          if (note) result.content.push({ type: "text", text: note });
+        } else if (wrote && live && reviewing(live)) result.content.push({ type: "text", text: REVIEW_NOTE });
         return result;
       } catch (e) {
         server.opts.log?.(`tool ${tool.name} failed: ${(e as Error).stack ?? e}`);

@@ -157,6 +157,12 @@ const TOOL = {
   clear: "M5 6h10M5 11h7M5 16h5M15 13l5 5M20 13l-5 5",
   heatmap: "M4 18c2-5 4-11 6-11s3 7 5 7 3-4 5-8M4 20h16M7 14h.01M13 10h.01M17 14h.01",
   tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.5-.5-.5-2.5z",
+  // Tune: three slider tracks, each with its knob.
+  tune: "M4 6h5M13 6h7M4 12h10M18 12h2M4 18h2M10 18h10M11 4v4M16 10v4M8 16v4",
+  // Layout intent: a matched group (A B B A fingers), a symmetric pair about an axis, a net's width rule.
+  matchGroup: "M4 5h3v14H4zM10 5h1.5v14H10zM13.5 5H15v14h-1.5zM18 5h3v14h-3zM3 21h18",
+  symmetry: "M12 3v2.5M12 8.5v2.5M12 13.5v2.5M12 19v2M3 8h6v8H3zM15 8h6v8h-6z",
+  netRule: "M3 9h18M3 15h18M12 3v4M12 17v4M10.5 5.5 12 7l1.5-1.5M10.5 18.5 12 17l1.5 1.5",
 } as const;
 
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;

@@ -27,6 +27,7 @@ import {
 } from "./model/specs.ts";
 import type { Cell, Measurement, SpecMatrix, SpecSettings } from "../../core/model/types.ts";
 import { actions, derived, useApp } from "./store.ts";
+import { simOverride } from "./model/sim-override.ts";
 
 interface SpecsState {
   /** The cell the runs belong to. */
@@ -177,9 +178,14 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
     }
     return;
   }
+  // While tuning, the table measures the tuned values (model/sim-override.ts): it is marked as
+  // such, so it is not kept with the project and the design's own table runs again after.
+  const tunedProject = planned ? null : simOverride(app.project, d.cell.id);
+  const tunedCell = tunedProject?.cells.find((c) => c.id === d.cell.id) ?? null;
+  const tuned = tunedProject && tunedCell ? { cell: tunedCell, env: { ...d.env, project: tunedProject } } : null;
   let runs: MatrixRun[];
   try {
-    runs = planned ?? planMatrix(d.cell, d.env);
+    runs = planned ?? planMatrix(tuned?.cell ?? d.cell, tuned?.env ?? d.env);
   } catch (e) {
     if (quiet) return;
     set({ error: (e as Error).message, cellId: d.cell.id });
@@ -188,7 +194,7 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   }
   const mine = ++generation;
   const pdkId = app.project.pdk.id;
-  const print = fingerprint(d.cell, d.env);
+  const print = tuned ? `${TUNED_PRINT}${fingerprint(tuned.cell, tuned.env)}` : fingerprint(d.cell, d.env);
   const cellId = d.cell.id;
   matrix = new Map(runs.map((r) => [r.key, r]));
   marks = new Map();
@@ -259,8 +265,11 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   for (const id of jobIds) if (useJobs.getState().jobs.some((j) => j.id === id && (j.status === "queued" || j.status === "running"))) finishJob(id, "cancelled", { message: "Dropped: another schematic was opened or the specs were run again before it ran." });
   if (mine !== generation) return;
   set({ status: "idle" });
-  void persist(cellId);
+  if (!tuned) void persist(cellId);
 }
+
+/** The start of the fingerprint of a table measured with tuned values. */
+export const TUNED_PRINT = "tuned:";
 
 /** Stops the runs in flight and launches no more. */
 export function stop() {

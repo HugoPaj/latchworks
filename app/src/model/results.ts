@@ -116,6 +116,8 @@ export interface Family {
   pending?: string[];
   /** Noise only: the simulator's own totals over the whole frequency range. */
   totals?: Record<string, number>;
+  /** An earlier run drawn dimmed under the current one, in its colours (the previous tuning run). */
+  ghost?: boolean;
 }
 
 export interface ResultSet {

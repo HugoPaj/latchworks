@@ -89,6 +89,12 @@ export interface Live {
   onClosed?: () => void;
   presence(cellId: string, partIds: string[], tool?: string): void;
   close(): void;
+  /** In a relay session: the review gate the agent's edits go through (app/src/collab/review-session.ts). */
+  review?: import("../app/src/collab/review-session.ts").AgentReview;
+  /** What the last edit waits for, for the tool reply; null when it applied directly. */
+  reviewNote?(): string | null;
+  /** People's decisions on the agent's proposals since the last call, in words. */
+  reviewNotices?(): string[];
 }
 
 export interface McpServer {
@@ -447,6 +453,24 @@ function deepestRealPath(targetPath: string): string {
 function isInsideOrEqual(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/** An input file an agent names, kept inside the project folder or the server's output folder
+ * (symbolic links followed), like `resolveOutDir`. */
+export function resolveInputFile(server: McpServer, requested: unknown): string {
+  if (typeof requested !== "string" || requested === "" || requested.includes("\0")) throw new ToolError("file must be a valid path string.");
+  const roots: string[] = [];
+  if (server.opts.projectDir) roots.push(resolve(server.opts.projectDir));
+  if (server.opts.outDir) roots.push(resolve(server.opts.outDir));
+  const folder = projectFolderOf(server);
+  if (folder && !roots.includes(resolve(folder))) roots.push(resolve(folder));
+  if (!roots.length) throw new ToolError("This server has no project folder to read from. Pass the file as gdsBase64.");
+  const candidate = isAbsolute(requested) ? resolve(requested) : resolve(roots[0], requested);
+  const real = deepestRealPath(candidate);
+  if (!roots.some((r) => isInsideOrEqual(r, candidate) && isInsideOrEqual(deepestRealPath(r), real))) {
+    throw new ToolError(`${requested} is outside the project folder. Copy it into the project, or pass gdsBase64.`);
+  }
+  return real;
 }
 
 export function resolveOutDir(server: McpServer, requested?: unknown): string {
