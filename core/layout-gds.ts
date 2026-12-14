@@ -53,6 +53,8 @@ export interface GdsExportOptions {
   /** Per-layer GDS numbers; overrides the PDK's. */
   layerMap?: Partial<Record<LayerName, { layer: number; datatype: number; pinDatatype?: number; textType?: number }>>;
   libName?: string;
+  /** Library and structure date written into the file (default: now). */
+  modified?: Date;
   /** Leave out the cell boundary. */
   dropBoundary?: boolean;
   /**
@@ -301,7 +303,7 @@ export function layoutToGds(layout: LayoutCell, opts: GdsExportOptions = {}): Gd
     if (names.has(c.name)) throw new Error(`Two cells are both written to GDS as ${c.name}. Rename one of them, then export again.`);
     names.add(c.name);
   }
-  return { name: opts.libName ?? `${cells[cells.length - 1].name}_lib`, userUnit: 0.001, dbUnit: 1e-9, cells };
+  return { name: opts.libName ?? `${cells[cells.length - 1].name}_lib`, userUnit: 0.001, dbUnit: 1e-9, cells, ...(opts.modified ? { modified: opts.modified } : {}) };
 }
 
 /** A placement of a preserved cell, composed up to the top cell, with the map from its nets to the top's. */

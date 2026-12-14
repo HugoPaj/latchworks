@@ -102,7 +102,7 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
     title: "PEX with Magic",
     ...(cells.length ? { foundryCells: cells } : {}),
     files: [
-      { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true })) },
+      { name: `${cell}.gds`, base64: toBase64(exportGds(layout, { pdk, flatten: true, modified: new Date(2000, 0, 1) })) },
       { name: "pex-c.tcl", text: magicPexScript(cell, rename, { resistance: false, out: MAGIC_PEX_CAP_OUT }) },
       { name: "pex.tcl", text: magicPexScript(cell, rename) },
     ],

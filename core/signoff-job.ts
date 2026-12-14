@@ -744,12 +744,18 @@ export interface SignoffGdsShare {
   gds: Map<string, string>;
 }
 
+/**
+ * The date written into every sign-off GDS, so the same layout always gives the same bytes: the
+ * decks of one run share one export, and a rerun of unchanged inputs is reused (`signoff-cache.ts`).
+ */
+export const SIGNOFF_GDS_DATE = new Date(2000, 0, 1);
+
 /** An empty share for the decks of one run (see `SignoffInput.share`). */
 export const signoffGdsShare = (): SignoffGdsShare => ({ gds: new Map() });
 
 /** The layout's GDS, base64, exported with `opts` once per share (a share serves one layout only). */
 function sharedGds(share: SignoffGdsShare | undefined, layout: LayoutCell, opts: Parameters<typeof exportGds>[1]): string {
-  const write = () => toBase64(exportGds(layout, opts));
+  const write = () => toBase64(exportGds(layout, { ...opts, modified: SIGNOFF_GDS_DATE }));
   if (!share) return write();
   if (share.layout && share.layout !== layout) throw new Error("A sign-off GDS share serves one layout. Make a new share (signoffGdsShare) for each layout.");
   share.layout = layout;
@@ -1011,7 +1017,7 @@ function buildJob(check: SignoffCheck, input: SignoffInput): SignoffJob {
       ...chip,
       coreReport: KLAYOUT_CORE_REPORT,
       ...(t.mergedTies?.length ? { mergedTies: [...t.mergedTies] } : {}),
-      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true, ...keep })) }, { name: coreVars.schematic, text: mac(klayoutLvsSchematicNetlist(withDummies(schematic, dummies), pdk, coreCell, core.ports), coreCell, "klayout") }],
+      files: [...chip.files, { name: coreVars.gds, base64: toBase64(exportGds(core, { pdk, flatten: true, ...keep, modified: SIGNOFF_GDS_DATE })) }, { name: coreVars.schematic, text: mac(klayoutLvsSchematicNetlist(withDummies(schematic, dummies), pdk, coreCell, core.ports), coreCell, "klayout") }],
       steps: [{ tool: "klayout", args: ["-b", "-r", `{tech}/${t.file}`, ...coreRd], env: toolEnv(t) }, step],
       outputs: [...chip.outputs, KLAYOUT_CORE_REPORT],
     };
