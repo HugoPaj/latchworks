@@ -1002,7 +1002,7 @@ export interface PdkLayout {
     couplingHalo?: number;
     /** Fringe from an edge to a plate of another layer outside it, aF per um of edge, keyed "EDGE/PLATE" (Magic's `sideoverlap`). */
     sideOverlapCap?: Record<string, number>;
-    /** How far an edge's fringe spreads, um (Magic's `fringeshieldhalo`): plates take it by distance, and the layer's neighbours shield it. Without it only a plate at the edge takes it. */
+    /** How far an edge's fringe spreads, um (the Magic deck's `sidehalo`): plates take it by distance, and the layer's neighbours shield it. Without it only a plate at the edge takes it. */
     fringeHalo?: number;
     /** Junction capacitance of drawn diffusion, aF per um^2. */
     junctionCap?: number;

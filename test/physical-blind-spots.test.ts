@@ -57,6 +57,31 @@ for (const pdk of PDKS) {
     assert.equal(runLvs(c, l, { pdk }).verdict, "clean");
   });
 
+  test(`[${pdk.id}] a many-fingered source is strapped on metal 2 with a via at every finger; one finger leaves metal 2 free`, () => {
+    const rules = deriveRules(pdk);
+    const strap = (nf: number) => {
+      const m = mos(pdk, "M1", "nmos", { d: "out", g: "in", s: "0", b: "0" }, 2 * nf, undefined, nf);
+      const u = mosStrip(rules, [mosSpec(pdk, m, findDevice(pdk, m.device), rules)], Array(nf).fill(0), { dummies: false, guard: false });
+      const rail = u.shapes.filter((s) => s.layer === "MET2" && s.role === "rail" && s.net === "0");
+      // The source rail's row (the tie's own riser stands above the diffusion).
+      const riser = u.shapes.find((s) => s.layer === "VIA1" && s.net === "0" && s.x1 < 0)!;
+      const vias = u.shapes.filter((s) => s.layer === "VIA1" && s.net === "0" && s.y1 === riser.y1);
+      return { rail, vias };
+    };
+    // Eight fingers: five source regions, each with its via onto the strap, plus the riser's own.
+    const eight = strap(8);
+    assert.equal(eight.rail.length, 1);
+    assert.equal(eight.vias.length, 5 + 1);
+    for (const v of eight.vias) assert.ok(v.x1 >= eight.rail[0].x1 && v.x2 <= eight.rail[0].x2 && v.y1 >= eight.rail[0].y1 && v.y2 <= eight.rail[0].y2, "each via under the strap");
+    const one = strap(1);
+    assert.equal(one.rail.length, 0);
+    assert.equal(one.vias.length, 1, "the riser's via only");
+    const c = circuitOf(pdk, "wide", [mos(pdk, "M1", "nmos", { d: "out", g: "in", s: "0", b: "0" }, 16, undefined, 8)], ["out", "in", "0"]);
+    const l = generateLayoutFromCell(c, { pdk }, {});
+    assert.deepEqual(drcOf(l), []);
+    assert.equal(runLvs(c, l, { pdk }).verdict, "clean");
+  });
+
   test(`[${pdk.id}] dummy fingers are real transistors tied off on the bulk, and LVS leaves them out`, () => {
     const c = ota(pdk);
     const l = generateLayoutFromCell(c, { pdk }, { addDummies: true });

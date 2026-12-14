@@ -83,22 +83,6 @@ const KNOWN_DIFFERENCES: KnownDifference[] = [
     reference: "Magic PEX",
     why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the pass PMOS's gate n1 against its source vdd and its drain vout, and so n1's total is low by the same amount; vdd / vout and every net's capacitance to ground agree.",
   },
-  {
-    pdk: "ihp-sg13g2",
-    circuit: "rf_lna",
-    check: "PEX",
-    variant: "as generated",
-    reference: "Magic PEX",
-    why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the cascode's gate vdd against its source n4, and the input transistor's gate n5 against its source n8; every other pair and the nets to ground agree.",
-  },
-  {
-    pdk: "ihp-sg13g2",
-    circuit: "rf_pa",
-    check: "PEX",
-    variant: "as generated",
-    reference: "Magic PEX",
-    why: "Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the cascode's gate vdd against its drain n1 and its source n5, and the input transistor's gate n6 against its drain n5; every other pair and the nets to ground agree.",
-  },
 ];
 
 // ---------- tools ----------

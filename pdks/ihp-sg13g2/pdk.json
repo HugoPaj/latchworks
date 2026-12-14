@@ -2940,6 +2940,7 @@
         "TOPMETAL1/TOPMETAL2": 33.071
       },
       "couplingHalo": 8,
+      "fringeHalo": 8,
       "junctionCap": 976
     },
     "cells": {

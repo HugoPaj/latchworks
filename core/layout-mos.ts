@@ -400,12 +400,24 @@ export function mosStrip(rules: DrcRules, specs: MosSpec[], order: number[], opt
     g.r("MET2", lx, busY[k] - 2 * lam, Math.max(...straps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), busY[k] + 2 * lam, drains[k], "bus");
     g.column(drains[k], lx, busY[k] - 2 * lam, busPins(drains[k]));
   }
-  // source: metal-1 rail below, riser on the far left
+  // source: metal-1 rail below, riser on the far left. With several source fingers (dummies carry
+  // no current and do not count) a metal-2 strap runs over the rail with a via down at every one,
+  // so each finger reaches the riser on metal 2: metal 1 is a resistive local interconnect on some
+  // packages (over 10 Ω/sq), and a rail fed from its one end would put the far fingers hundreds of
+  // ohms from the supply. One finger's rail is short, and leaving metal 2 free there keeps a route
+  // under the strip.
   const srcStraps = regions.filter((r) => r.net === source);
   if (source && srcStraps.length) {
     lx -= 8 * lam;
-    g.r("MET1", lx, railY1, Math.max(...srcStraps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam)), railY2, source, "rail");
-    g.via1(lx + 2 * lam, (railY1 + railY2) / 2, source);
+    const railEnd = Math.max(...srcStraps.map((r) => (r.x1 + r.x2) / 2 + 2 * lam));
+    const ry = (railY1 + railY2) / 2;
+    g.r("MET1", lx, railY1, railEnd, railY2, source, "rail");
+    g.via1(lx + 2 * lam, ry, source);
+    const fed = srcStraps.filter((r) => !r.dummy);
+    if (fed.length > 1) {
+      g.r("MET2", lx, railY1, railEnd, railY2, source, "rail");
+      for (const r of fed) g.r("VIA1", (r.x1 + r.x2) / 2 - lam, ry - lam, (r.x1 + r.x2) / 2 + lam, ry + lam, source, "via", regionDevice(r));
+    }
     g.column(source, lx, railY1, pinsFor(source, "s"));
   }
 

@@ -81,6 +81,45 @@ export function subtractBoxes(box: Box, cutters: Iterable<Box>): Box[] {
   return left;
 }
 
+/**
+ * The routing-layer pieces cut where one overlaps another of its net and layer: each keeps what
+ * the earlier ones there do not cover (`subtractBoxes`), as boxes that name it in `of`. A via
+ * pad on its riser, a strap over a rail or two wires crossing then count their area, their
+ * edges, their neighbours beside them and the plates over or under them once, as an extractor
+ * that merges a net's geometry (Magic) does; the edges where the boxes meet are inside the
+ * metal, which the edge model drops (`edgeFringe`: metal of the layer right against an edge).
+ * A piece that overlaps nothing of its own comes back as it is, and pieces of other layers too.
+ */
+export function disjointPieces<P extends OverlapPiece>(pieces: readonly P[]): (P & { of: string })[] {
+  const routing = new Set<LayerName>(ROUTING);
+  const groups = new Map<string, P[]>();
+  for (const p of pieces) {
+    if (!routing.has(p.layer)) continue;
+    const k = `${p.layer}\u0000${p.net}`;
+    const g = groups.get(k);
+    if (g) g.push(p);
+    else groups.set(k, [p]);
+  }
+  /** Each cut piece's boxes; a piece left out is kept whole. */
+  const cut = new Map<P, Box[]>();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const idx = new SpatialIndex(g.map((p, i) => ({ ...p.box, i })));
+    g.forEach((p, i) => {
+      const earlier: Box[] = [];
+      for (const q of idx.query(p.box)) if (q.i < i && intersect(p.box, g[q.i].box)) earlier.push(g[q.i].box);
+      if (earlier.length) cut.set(p, subtractBoxes(p.box, earlier));
+    });
+  }
+  const out: (P & { of: string })[] = [];
+  for (const p of pieces) {
+    const boxes = cut.get(p);
+    if (!boxes) out.push({ ...p, of: p.id });
+    else boxes.forEach((box, k) => out.push({ ...p, id: `${p.id}~o${k}`, box, of: p.id }));
+  }
+  return out;
+}
+
 const areaUm2 = (boxes: Box[]) => boxes.reduce((a, b) => a + (b.x2 - b.x1) * (b.y2 - b.y1), 0) / 1e6;
 const boxArea = (b: Box) => (b.x2 - b.x1) * (b.y2 - b.y1);
 
@@ -256,7 +295,8 @@ export function unshieldedRun(a: Box, b: Box, others: Iterable<Box>): { gap: num
 //
 // - `sideOverlapCap["EDGE/PLATE"]` (aF/µm): an edge on EDGE couples to a plate on PLATE that
 //   lies outside it (above or below, on another net).
-// - `fringeHalo` (µm, Magic's `fringeshieldhalo`): the fringe field spreads out from the edge.
+// - `fringeHalo` (µm, the deck's `sidehalo`, which Magic shields the fringe within; its
+//   `fringeshieldhalo` is read and ignored): the fringe field spreads out from the edge.
 //   A plate from dnear to dfar out takes (2/π)(atan(m·dfar) − atan(m·dnear)) of it, with
 //   m = 0.02 · the two layers' overlap density per µm; the same fraction (with m from the edge
 //   layer's area capacitance) is taken off the edge's fringe to the substrate when the plate

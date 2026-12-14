@@ -12,7 +12,7 @@ import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenBlocks, rawBlockDevices, rawDeviceSubckts, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
 import { macroPortName, rawSubcktPorts } from "./layout-macro.ts";
-import { couplingReach, edgeFringe, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
+import { couplingReach, disjointPieces, edgeFringe, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
 import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
@@ -29,7 +29,7 @@ export interface ParasiticTech {
   couplingHalo?: number;
   /** Fringe from an edge to a plate of another layer outside it (aF/µm), keyed "EDGE/PLATE" (core/pex-overlap.ts `edgeFringe`). */
   sideOverlapCap?: Record<string, number>;
-  /** How far an edge's fringe spreads (µm, Magic's `fringeshieldhalo`); without it only a plate at the edge takes it. */
+  /** How far an edge's fringe spreads (µm, the Magic deck's `sidehalo`); without it only a plate at the edge takes it. */
   fringeHalo?: number;
   /**
    * Capacitance between two layers where they overlap (aF/µm²), keyed "UPPER/LOWER" ("MET2/MET1").
@@ -519,10 +519,16 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     rNet.set(net, effectiveNetResistance(wirePieces, netCuts, anchors, tech));
   }
 
+  // The capacitances are reckoned on the wiring with no area of a net counted twice (a via pad
+  // on its riser, a strap over a rail): each cut piece names the piece it came from (`of`), which
+  // the distributed network places its capacitance on.
+  const capWires = disjointPieces(pieces.filter((p) => WIRES.includes(p.layer)));
+  const ofPiece = new Map(capWires.map((p) => [p.id, p.of]));
+  const of = (id: string) => ofPiece.get(id) ?? id;
   // Overlap capacitance between layers, and the area of each wire it shields from the substrate.
   const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : WIRES.length;
-  const ov = overlapLevels > 0 ? overlapCapacitance(pieces.filter((p) => WIRES.includes(p.layer)), tech, { levels: overlapLevels }) : null;
-  const ef = overlapLevels > 0 ? edgeFringe(pieces.filter((p) => WIRES.includes(p.layer)), tech, { levels: overlapLevels }) : null;
+  const ov = overlapLevels > 0 ? overlapCapacitance(capWires, tech, { levels: overlapLevels }) : null;
+  const ef = overlapLevels > 0 ? edgeFringe(capWires, tech, { levels: overlapLevels }) : null;
 
   // Coupling between nets (aF), per net pair and per piece pair.
   const coup = new Map<string, number>();
@@ -538,8 +544,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
   // A tie under poly is a MOS varactor's (its gate over the well's own tie), whose model holds that area too.
   const active = layout.shapes.filter((s) => s.layer === "DIFF" && s.role !== "guard");
-  for (const p of pieces) {
-    if (!WIRES.includes(p.layer)) continue;
+  for (const p of capWires) {
     const t = layerTech(tech, p.layer);
     const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
     let area = wUm * hUm, edge = 2 * (wUm + hUm);
@@ -572,10 +577,10 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         const k = [p.net, w.net].sort().join("\u0000");
         coup.set(k, (coup.get(k) ?? 0) + aF);
         const o = { x1: Math.max(p.box.x1, w.box.x1), y1: Math.max(p.box.y1, w.box.y1), x2: Math.min(p.box.x2, w.box.x2), y2: Math.min(p.box.y2, w.box.y2) };
-        coupPieces.push({ a: p.id, b: w.well.id, aF, x: (o.x1 + o.x2) / 2, y: (o.y1 + o.y2) / 2 });
+        coupPieces.push({ a: p.of, b: w.well.id, aF, x: (o.x1 + o.x2) / 2, y: (o.y1 + o.y2) / 2 });
       }
     }
-    addC(p.net, Math.max(0, toGround), p.id);
+    addC(p.net, Math.max(0, toGround), p.of);
   }
   // Junction capacitance of diffusion the device models do not count (dogbone pads: the
   // models' ad/as/pd/ps cover the source and drain next to the gate, not a pad drawn over
@@ -604,7 +609,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   for (const layer of WIRES) {
     const t = layerTech(tech, layer);
     const smin = layout.rules.minSpacing[layer] ?? 3 * lam;
-    const list = pieces.filter((p) => p.layer === layer);
+    const list = capWires.filter((p) => p.layer === layer);
     if (!list.length) continue;
     const reach = couplingReach(tech, smin, opts.couplingRange);
     const idx = new SpatialIndex(list.map((p, i) => ({ ...p.box, i })), Math.min(Math.max(2000, reach * 2), 4000));
@@ -626,22 +631,23 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         // The capacitor sits at the middle of the open part of the run.
         const along = (run.intervals[0][0] + run.intervals[run.intervals.length - 1][1]) / 2;
         const across = run.horizontal ? (Math.min(a.box.y2, b.box.y2) + Math.max(a.box.y1, b.box.y1)) / 2 : (Math.min(a.box.x2, b.box.x2) + Math.max(a.box.x1, b.box.x1)) / 2;
-        coupPieces.push({ a: a.id, b: b.id, aF: c, x: run.horizontal ? along : across, y: run.horizontal ? across : along });
+        coupPieces.push({ a: a.of, b: b.of, aF: c, x: run.horizontal ? along : across, y: run.horizontal ? across : along });
       }
     });
   }
   // Overlap between layers couples nets too.
   const pieceById = new Map(pieces.map((p) => [p.id, p]));
+  const capById = new Map(capWires.map((p) => [p.id, p]));
   if (ov) {
     for (const [k, aF] of ov.pairs) coup.set(k, (coup.get(k) ?? 0) + aF);
     for (const o of ov.overlaps) {
-      const u = pieceById.get(o.upper)!.box, l = pieceById.get(o.lower)!.box;
-      coupPieces.push({ a: o.upper, b: o.lower, aF: o.aF, x: (Math.max(u.x1, l.x1) + Math.min(u.x2, l.x2)) / 2, y: (Math.max(u.y1, l.y1) + Math.min(u.y2, l.y2)) / 2 });
+      const u = capById.get(o.upper)!.box, l = capById.get(o.lower)!.box;
+      coupPieces.push({ a: of(o.upper), b: of(o.lower), aF: o.aF, x: (Math.max(u.x1, l.x1) + Math.min(u.x2, l.x2)) / 2, y: (Math.max(u.y1, l.y1) + Math.min(u.y2, l.y2)) / 2 });
     }
   }
   if (ef) {
     for (const [k, aF] of ef.pairs) coup.set(k, (coup.get(k) ?? 0) + aF);
-    for (const c of ef.couplings) coupPieces.push({ a: c.edge, b: c.plate, aF: c.aF, x: c.x, y: c.y });
+    for (const c of ef.couplings) coupPieces.push({ a: of(c.edge), b: of(c.plate), aF: c.aF, x: c.x, y: c.y });
   }
 
   // Build the subcircuit. A loop break applies only when the caller brings its side out.

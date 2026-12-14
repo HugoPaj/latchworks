@@ -19,7 +19,7 @@ import { eng } from "./format.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
 import { extractLayout, flattenLayout, rectilinearView, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
 import type { Circuit } from "./netlist.ts";
-import { corridorOf, couplingReach, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "./pex-overlap.ts";
+import { corridorOf, couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "./pex-overlap.ts";
 import { backAnnotate, deviceAnchors, effectiveNetResistance, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
 import type { Pdk } from "./pdk.ts";
 
@@ -179,14 +179,15 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
     ));
   }
 
+  // The capacitances on the wiring with no area of a net counted twice (as core/pex.ts).
+  const wires = disjointPieces(pieces.filter((p) => WIRES.has(p.layer)));
+  const mineWires = scope ? wires.filter((p) => scope.has(p.net)) : wires;
   // Overlap between layers: on the scope's pieces and everything over or under them.
-  const wires = pieces.filter((p) => WIRES.has(p.layer));
   let ctx = wires;
   if (scope) {
     const idx = new SpatialIndex(wires.map((p) => ({ ...p.box, p })));
-    const set = new Set<FastPiece>();
-    for (const p of mine) {
-      if (!WIRES.has(p.layer)) continue;
+    const set = new Set<(typeof wires)[number]>();
+    for (const p of mineWires) {
       set.add(p);
       for (const q of idx.query(p.box)) if (ovl(q.p.box, p.box) > 0) set.add(q.p);
     }
@@ -202,9 +203,8 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
     if (scope) {
       const h = (efModel.halo ?? 0) + 1;
       const idx = new SpatialIndex(wires.map((p) => ({ ...p.box, p })));
-      const set = new Set<FastPiece>();
-      for (const p of mine) {
-        if (!WIRES.has(p.layer)) continue;
+      const set = new Set<(typeof wires)[number]>();
+      for (const p of mineWires) {
         set.add(p);
         for (const q of idx.query({ x1: p.box.x1 - h, y1: p.box.y1 - h, x2: p.box.x2 + h, y2: p.box.y2 + h })) set.add(q.p);
       }
@@ -219,8 +219,7 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
   const channels = pieces.filter((p) => p.layer === "DIFF" && p.channel);
   const channelIdx = new SpatialIndex(channels.map((p) => ({ ...p.box, p })));
   const addC = (net: string, aF: number) => c.set(net, (c.get(net) ?? 0) + aF);
-  for (const p of mine) {
-    if (!WIRES.has(p.layer)) continue;
+  for (const p of mineWires) {
     const t = layerTech(tech, p.layer);
     const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
     let area = wUm * hUm, edge = 2 * (wUm + hUm);
@@ -266,7 +265,7 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
     else byLayer.set(p.layer, [p]);
   }
   const order = new Map<FastPiece, number>();
-  pieces.forEach((p, i) => order.set(p, i));
+  wires.forEach((p, i) => order.set(p, i));
   for (const [layer, list] of byLayer) {
     const sources = scope ? list.filter((p) => scope.has(p.net)) : list;
     if (!sources.length) continue;
