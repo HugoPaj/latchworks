@@ -132,8 +132,11 @@ test("phase-noise injection: resistors and transistors at the top level and insi
   const net = buildNetlist(noisy, pdk, { corner: pdk.simulator.ngspice.defaultCorner });
   const sub = net.slice(net.indexOf(".subckt cell_blk"), net.indexOf(".ends", net.indexOf(".subckt cell_blk")));
   // Inside the block: the resistors' noise, the transistor's drain moved behind its 0 V sense and gate behind Rg thermal noise, the B-source between drain and source.
-  assert.match(sub, /^Ipn_R1 a b dc 0 trnoise\(/m);
-  assert.match(sub, /^Ipn_RP a b dc 0 trnoise\(/m);
+  assert.match(sub, /^Gpn_R1 a b pnu_R1 0 1$/m);
+  assert.match(sub, /^Vpnu_R1 pnu_R1 0 dc 0 trnoise\(/m);
+  assert.match(sub, /^Gpn_RP a b pnu_RP 0 1$/m);
+  // Every noise is a voltage source's: ngspice stalls when current sources carry trnoise too.
+  assert.doesNotMatch(net, /^I\S* .*trnoise/im);
   assert.match(sub, /^XM1 pnd_M1 png_M1 b b /m);
   assert.match(sub, /^Vpns_M1 a pnd_M1 dc 0$/m);
   assert.match(sub, /^Vpnrg_M1 a png_M1 dc 0 trnoise\(/m);
@@ -144,17 +147,17 @@ test("phase-noise injection: resistors and transistors at the top level and insi
   assert.match(sub, /^Bpn_M1 a b I = 10\*\(v\(pnw_M1\)\*exp\(pwl\(ln\(sqrt\(i\(Vpns_M1\)\*i\(Vpns_M1\)\+[^)]+\)\*0\.5\),.*\)\)\+v\(pnf_M1\)\*exp\(pwl\(/m);
   // The top level: its own resistor, the bipolar's collector and base sensed, Rb thermal noise, shot noise on both.
   const top = net.slice(net.lastIndexOf(".ends"));
-  assert.match(top, /^Ipn_R1 out 0 dc 0 trnoise\(/m);
+  assert.match(top, /^Gpn_R1 out 0 pnu_R1 0 1$/m);
   assert.match(top, /^Vpnsc_Q1 out pnic_Q1 dc 0$/m);
   assert.match(top, /^Vpnsb_Q1 bias pnib_Q1 dc 0$/m);
   assert.match(top, /^Vpnrb_Q1 pnib_Q1 pnibr_Q1 dc 0 trnoise\(/m);
   assert.match(top, /^Bpnc_Q1 out 0 I = /m);
   assert.match(top, /^Bpnb_Q1 bias 0 I = /m);
   // The resistor's density: 4kT/R, times the scale, in rms over the band.
-  const m = /^Ipn_R1 out 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(top)!;
+  const m = /^Vpnu_R1 pnu_R1 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(top)!;
   close(whiteDensity(Number(m[1]), Number(m[2])), (10 * resistorNoiseDensity(1e3)) ** 2, 1e-3 * (10 * resistorNoiseDensity(1e3)) ** 2, "4kT/R × scale²");
   // The PDK resistor's density comes from its measured resistance.
-  const rp = /^Ipn_RP a b dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(sub)!;
+  const rp = /^Vpnu_RP pnu_RP 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(sub)!;
   const r = pdkResistance(res.noise as Extract<typeof res.noise, { kind: "resistor" }>, res.params.w.default, res.params.l.default, 1);
   close(whiteDensity(Number(rp[1]), Number(rp[2])), (10 * resistorNoiseDensity(r)) ** 2, 1e-3 * (10 * resistorNoiseDensity(r)) ** 2, "4kT/R of the package resistor");
   // The 1/f sources' sample count is bounded.
@@ -313,7 +316,7 @@ test("a package spiral inductor's loss is noise: its model as a block, 4kT/R acr
   assert.ok(rs.length > 4);
   for (const r of rs) {
     const [name, a, b] = r.split(/\s+/);
-    assert.match(sub, new RegExp(`^Ipn_${name.slice(1)} ${a} ${b} dc 0 trnoise\\(`, "m"), `noise across ${name}`);
+    assert.match(sub, new RegExp(`^Gpn_${name.slice(1)} ${a} ${b} pnu_${name.slice(1)} 0 1$`, "m"), `noise across ${name}`);
   }
   assert.match(sub, /^K1 LB1 LB2 /m);
   assert.match(net, new RegExp(`^XLT p n vdd 0 ${head[1]}$`, "m"));

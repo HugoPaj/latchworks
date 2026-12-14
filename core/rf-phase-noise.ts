@@ -404,9 +404,29 @@ export function transientPhaseNoise(time: ArrayLike<number>, wave: ArrayLike<num
   }
   // Only offsets the caller asked for: the defaults outside the range are not worth a warning.
   const outside = (opts.offsets ?? []).filter((o) => !at.some((a) => a.offset === o));
+  // None of them in range (a short run, a fast oscillator): L at the decades the range holds
+  // instead, else at its 1-2-5 steps, else at its middle, so the summary is not empty.
+  const decades: number[] = [];
+  if (!at.length && bins.f.length) {
+    const steps = (mults: number[]) => {
+      const out: number[] = [];
+      for (let k = Math.floor(Math.log10(range.min)); 10 ** k <= range.max; k++) for (const m of mults) if (m * 10 ** k >= range.min && m * 10 ** k <= range.max) out.push(Number((m * 10 ** k).toPrecision(2)));
+      return out;
+    };
+    const mid = Math.sqrt(range.min * range.max);
+    const middle = Number(mid.toPrecision(2)) >= range.min && Number(mid.toPrecision(2)) <= range.max ? Number(mid.toPrecision(2)) : mid;
+    const pick = [steps([1]), steps([1, 2, 5]), [middle]].find((xs) => xs.length) ?? [];
+    for (const o of pick) {
+      const v = dbAt(bins.f, dbcHz, o);
+      if (v !== null) {
+        at.push({ offset: o, dbcHz: v });
+        decades.push(o);
+      }
+    }
+  }
   if (outside.length) {
     const low = outside.filter((o) => o < range.min);
-    warnings.push(`No L at ${outside.map((o) => o.toPrecision(3)).join(", ")} Hz: the result spans ${range.min.toPrecision(3)} to ${range.max.toPrecision(3)} Hz.${low.length ? ` For ${Math.min(...low).toPrecision(3)} Hz simulate about ${Math.ceil((range.min / Math.min(...low)) * 10) / 10}× longer after settling.` : ""}`);
+    warnings.push(`No L at ${outside.map((o) => o.toPrecision(3)).join(", ")} Hz: the result spans ${range.min.toPrecision(3)} to ${range.max.toPrecision(3)} Hz${decades.length ? `, so L is given at ${decades.map((o) => o.toPrecision(3)).join(", ")} Hz instead` : ""}.${low.length ? ` For ${Math.min(...low).toPrecision(3)} Hz simulate about ${Math.ceil((range.min / Math.min(...low)) * 10) / 10}× longer after settling.` : ""}`);
   }
   const inj = opts.injection;
   if (inj) {

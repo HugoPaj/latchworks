@@ -207,6 +207,8 @@ export interface Subcircuit {
   couplings?: InductorCoupling[];
   /** Parts of the block's own cell marked off-chip (`Circuit.offChip`): its testbench, not the chip. */
   offChip?: string[];
+  /** Its inner nodes are not saved, only its ports: a post-layout extraction's wiring nodes, hundreds of them. */
+  hideInner?: boolean;
 }
 
 /** A frequency sweep: `points` per decade or octave, or in total for "lin". */
@@ -678,7 +680,7 @@ function saveLines(circuit: Circuit, net: (n: string) => string, pdk?: Pdk, pinC
       }
       if ("block" in inst) {
         const sub = subs.get(inst.block);
-        if (!sub) continue;
+        if (!sub || sub.hideInner) continue;
         const x = `${xpath ? xpath + "." : ""}x${inst.id}`.toLowerCase();
         const outer = inst.nets.map(resolve);
         walkNets(sub.instances, x, (n) => {

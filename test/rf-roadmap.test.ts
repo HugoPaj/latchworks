@@ -194,11 +194,12 @@ test("a phase-noise transient puts each resistor's thermal noise in the netlist,
   const plan = planRuns(cell, env, { corner: "tt" });
   const net = plan.runs[0].netlist;
   const fmax = 1 / (4 * 4e-9);
-  const m = /^Ipn_R1 out 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(net);
+  const m = /^Vpnu_R1 pnu_R1 0 dc 0 trnoise\(([^ ]+) ([^ ]+) 0 0\)/m.exec(net);
   assert.ok(m, net);
   close(Number(m[1]), 100 * resistorNoiseDensity(1e3, 27) * Math.sqrt(fmax), 1e-3 * Number(m[1]), "rms");
   close(Number(m[2]), 1 / (2 * fmax), 1e-15, "step");
-  assert.match(net, /^Ipn_extra out 0 dc 0 trnoise\(/m);
+  assert.match(net, /^Gpn_R1 out 0 pnu_R1 0 1$/m);
+  assert.match(net, /^Gpn_extra out 0 pnu_extra 0 1$/m);
   // The run carries the phase-noise settings and what it injected for the extraction.
   assert.equal(plan.runs[0].pnoise?.settings.output, "out");
   assert.equal(plan.runs[0].pnoise?.injection?.resistors, 1);

@@ -33,6 +33,14 @@ const RULES: { test: RegExp; make: (m: RegExpExecArray) => Friendly }[] = [
     }),
   },
   {
+    // Stalled on a source the phase-noise run injected (core/device-noise.ts names them pn…_).
+    test: /timestep too small.*trouble with node "?(?:[^"\s]*\.)?v?pn(?:b|c|d|f|fb|g|ia|ib|ibr|ic|ig[a-z]?|il[a-z]?|rb|rg|s|sb|sc|u|w|wb|wc)?_/i,
+    make: () => ({
+      title: "The simulator could not follow the injected noise",
+      hint: "Lower the Noise scale in the phase-noise settings, 1 at most after layout.",
+    }),
+  },
+  {
     test: /timestep too small/i,
     make: () => ({
       title: "The simulator could not make progress",

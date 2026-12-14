@@ -30,6 +30,7 @@ import {
   type SpecDef,
 } from "../core/pex-budget.ts";
 import { ota } from "./layout-fixtures.ts";
+import { fmt } from "../core/expr.ts";
 
 const close = (a: number, b: number, rel = 1e-9, abs = 1e-21) => assert.ok(Math.abs(a - b) <= rel * Math.abs(b) + abs, `${a} vs ${b}`);
 const techOf = (pdk: Pdk) => pdk.layout?.parasitics as ParasiticTech | undefined;
@@ -149,10 +150,16 @@ for (const id of listPdkIds()) {
 
 // ---------- calibration and prediction against analytic models ----------
 
-/** Capacitors and resistors of the back-annotated extraction, from its netlist text. */
+/** Capacitors and resistors of the back-annotated extraction: its subcircuit, or its netlist text. */
 function parasiticsOf(c: Circuit) {
-  const text = c.rawSubckts?.[c.rawSubckts.length - 1] ?? "";
   const caps: { a: string; b: string; v: number }[] = [], res: { a: string; b: string; v: number }[] = [];
+  const sub = c.subcircuits?.find((x) => /_pex$/i.test(x.name));
+  if (sub) {
+    // As the netlister writes them (`fmt`), so the values match the text's.
+    for (const i of sub.instances) if ("passive" in i && /^pex/i.test(i.id)) (i.passive === "c" ? caps : res).push({ a: i.conn.p, b: i.conn.n, v: parseSpiceNumber(fmt(i.value))! });
+    return { caps, res };
+  }
+  const text = c.rawSubckts?.[c.rawSubckts.length - 1] ?? "";
   for (const line of text.split("\n")) {
     const t = line.trim().split(/\s+/);
     if (!/^[cr]pex/i.test(t[0] ?? "")) continue;

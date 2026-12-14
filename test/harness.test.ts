@@ -24,6 +24,7 @@ import { buildSignoffJob } from "../core/signoff.ts";
 import { layoutDummyDevices } from "../core/signoff-job.ts";
 import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { buildNetlist } from "../core/netlist.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 
@@ -306,7 +307,7 @@ test("cli sim --post-layout extracts the cell's saved layout (the core of one pl
   const fromSaved = postLayout({ ...cell, layout: saved }, env);
   assert.equal(fromSaved.summary.layout, "saved");
   assert.deepEqual(fromSaved.layout, saved);
-  const spiceOf = (post: ReturnType<typeof postLayout>) => (post.transform(circuit).rawSubckts ?? []).join("\n");
+  const spiceOf = (post: ReturnType<typeof postLayout>) => buildNetlist(post.transform(circuit), pdk);
   assert.ok(capOn(spiceOf(fromSaved)) > capOn(spiceOf(generated)) + 10e-15, "the saved layout's extra wire is in the extraction");
 
   // In a harness: the core inside it, with its own wiring.

@@ -158,7 +158,8 @@ export function opPlan(circuit: Circuit, pdk: Pdk): OpPlan {
       const path = [...names, inst.id].join("/");
       if ("block" in inst) {
         const sub = subs.get(inst.block);
-        if (!sub) continue;
+        // A post-layout extraction (`hideInner`) is read at its ports only, as when it was SPICE text.
+        if (!sub || sub.hideInner) continue;
         const x = `${xpath ? xpath + "." : ""}x${inst.id}`.toLowerCase();
         const outer = inst.nets.map(node);
         walk(sub.instances, [...names, inst.id], x, (n) => {

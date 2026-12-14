@@ -13,6 +13,10 @@ import type { Pdk } from "../core/pdk.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
+import type { Circuit } from "../core/netlist.ts";
+
+/** The back-annotated extraction's netlist text: its subcircuit as the netlister writes it, or the text it was given as. */
+const pexText = (c: Circuit, pdk: Pdk) => (c.subcircuits?.some((s) => /_pex$/i.test(s.name)) ? buildNetlist(c, pdk) : (c.rawSubckts ?? []).join("\n"));
 
 const project = (pdk: Pdk, cells: Project["cells"]): Project => ({ format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells });
 
@@ -64,7 +68,7 @@ for (const id of listPdkIds()) {
     const seen: number[] = [];
     // Stand-in measurement: the total capacitance in the back-annotated netlist.
     const measure = async (c: typeof circuit) => {
-      const raw = (c.rawSubckts ?? []).join("\n");
+      const raw = pexText(c, pdk);
       const v = raw ? parsePexStats(raw).totalC : 1e-15;
       seen.push(v);
       return { cap: 1e-15 + v, missing: null };
@@ -86,7 +90,7 @@ for (const id of listPdkIds()) {
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((r) => setTimeout(r, 10));
       inFlight--;
-      const raw = (c.rawSubckts ?? []).join("\n");
+      const raw = pexText(c, pdk);
       const v = raw ? parsePexStats(raw).totalC : 1e-15;
       return { cap: 1e-15 + v };
     };

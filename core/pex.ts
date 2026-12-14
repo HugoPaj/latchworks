@@ -1176,7 +1176,7 @@ function heldCellIds(circuit: Circuit, pdk: LayoutEnv["pdk"], matched: { schemat
   return circuit.instances.filter((i) => "block" in i && readCells.has(i.block.toLowerCase()) && matched.some((m) => m.schematic.startsWith(`${i.id}/`))).map((i) => i.id);
 }
 
-export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice" | "macros" | "cells"> & { loopBreaks?: LoopBreak[] }): Circuit {
+export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice" | "macros" | "cells"> & { loopBreaks?: LoopBreak[]; subckt?: Subcircuit }): Circuit {
   // The layout draws a loop probe as a wire, so its two nets are one in the extraction too,
   // except a probe the extraction kept as a break (`PexResult.loopBreaks`): its loop-gain
   // analysis runs on the laid-out circuit, broken where the schematic breaks it.
@@ -1234,12 +1234,26 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
     lines.splice(at, to - at, [...w.slice(0, cut), ...brought.map((b) => b.node), ...w.slice(cut)].join(" "));
     spice = lines.join("\n");
   }
-  return {
-    ...circuit,
-    analyses,
-    rawSubckts: [...(circuit.rawSubckts ?? []), spice],
-    instances: [...instances, ...loads, { id: "PEX", block: pex.name, nets: [...portNets, ...brought.map((b) => b.net)] }],
-  };
+  const instance = { id: "PEX", block: pex.name, nets: [...portNets, ...brought.map((b) => b.net)] };
+  // The built-in extraction's own subcircuit, its parts readable (a phase-noise run draws each
+  // transistor's and wire resistor's noise inside it); Magic's netlist, text only, as written.
+  // The netlister writes the one as the other: `pex.spice` is that subcircuit as it writes it.
+  if (pex.subckt && pex.subckt.name === pex.name && pex.subckt.ports.join(" ") === pex.ports.join(" ")) {
+    const sub: Subcircuit = { ...pex.subckt, ports: [...pex.subckt.ports, ...brought.map((b) => b.node)], hideInner: true };
+    // Only the blocks still placed (the laid-out ones are the extraction now): phase noise draws
+    // noise in every subcircuit it is given, so a block left defined would count its devices twice.
+    const defs = new Map((circuit.subcircuits ?? []).map((s) => [s.name, s]));
+    const kept = new Set<string>();
+    const reach = (list: Subcircuit["instances"] | Circuit["instances"]) => {
+      for (const i of list) if ("block" in i && !kept.has(i.block) && defs.has(i.block)) {
+        kept.add(i.block);
+        reach(defs.get(i.block)!.instances);
+      }
+    };
+    reach([...instances, ...loads, ...sub.instances]);
+    return { ...circuit, analyses, subcircuits: [...(circuit.subcircuits ?? []).filter((s) => kept.has(s.name)), sub], instances: [...instances, ...loads, instance] };
+  }
+  return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), spice], instances: [...instances, ...loads, instance] };
 }
 
 /**

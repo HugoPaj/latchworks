@@ -324,7 +324,8 @@ export function quickFigures(plots: PlotData[]): Record<string, number | null> {
       pz?.zeros.forEach((r, i) => (out[`zero${i + 1}_hz`] = sig(r.hz)));
     } else if (kind === "op") {
       p.vars.forEach((v, i) => {
-        if (/^i\(v?supply_/i.test(v.name)) out[`I(${v.name.replace(/^i\(v?supply_/i, "").replace(/\)$/, "")} supply)`] = sig(p.data[i][0]);
+        // What the supply delivers, as the op table gives it (SPICE's i(v) is the current into its plus pin).
+        if (/^i\(v?supply_/i.test(v.name)) out[`I(${v.name.replace(/^i\(v?supply_/i, "").replace(/\)$/, "")} supply)`] = sig(-p.data[i][0]);
       });
     } else if (kind === "hb") {
       const freqs = p.data[0];

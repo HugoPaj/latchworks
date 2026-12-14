@@ -727,6 +727,9 @@ resistance pass split into `y.t0`, `y.n1`, … on its most-connected node), so s
 the nets at its pins, `PexResult.macros`, and `backAnnotate` drops that block from the parent; the extraction brings out every
 net such a macro, or a standard cell placed in the cell, shares with the rest of the circuit (`backAnnotatePorts`' `held`: a
 bench source driving only the macro's clock), which ports counted from the laid-out devices alone would keep inside),
+The built-in extraction goes in as its own subcircuit (`PexResult.subckt`, which the netlister writes
+as `pex.spice`; `Subcircuit.hideInner`, so its wiring nodes are not saved), so phase noise models
+its transistors and wire resistors; Magic's extraction goes in as SPICE text (`rawSubckts`).
 `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
 `comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
@@ -1465,11 +1468,18 @@ induced gate noise, from Cgg in strong inversion; measured with ngspice `.noise`
 `core/noise-measure.ts` / `node tools/measure-noise.ts [pdk] --write`). The run's `injection`
 lists what was modelled, what was assumed and what was left out, with the bandwidths. White sources run to `fmax`
 (default 1 / (4 × step); a warning below 2·f0), and the 1/f sources use at most 2^20 samples.
+Every trnoise is on a voltage source: a noise current (a resistor's 4kT/R, `extra`) is a unit
+VCCS from one (`noiseCurrent`), since ngspice 47 stalls at the second noise step when current and
+voltage sources both carry trnoise. A MOSFET's induced gate noise follows |Id|/(W·m) through a
+low-pass of half a noise step (`pnia_` into `pnil_`), not the drain current at once, which stalls
+ngspice once the gate sits on wiring resistance (after layout). A run that stalls on a node of the
+injected noise says to lower the Noise scale (`friendlyError`): after layout, 1 at most.
 `core/rf-phase-noise.ts` (pure): `transientPhaseNoise` reads the excess phase from the output
 band-passed to f0 ± f0/2 (an analytic signal, so additive noise off the carrier does not fold;
 `filter: false` uses the raw zero crossings), jitter from the raw crossings, and L(Δf) (Welch PSD), f_osc and
-FoM; the run gets a plot named like Xyce's HB noise, so the `hb_pnoise` spec and the Noise view
-read either. `app/src/model/rf-results.ts` shares the summaries with the CLI (`sim` prints and
+FoM; with none of the asked offsets in the spectrum (a short run) L is given at the decades it
+spans, else its 1-2-5 steps, else its middle, with a warning. The run gets a plot named like Xyce's
+HB noise, so the `hb_pnoise` spec and the Noise view read either. `app/src/model/rf-results.ts` shares the summaries with the CLI (`sim` prints and
 returns `loadPull` / `phaseNoise`) and the MCP `simulate` tool; `app/src/ui/LoadPullView.tsx` draws
 the Smith chart (model in `loadPullChart`, `wave-rf.ts`); the settings are in the Transient tab.
 Tests: `test/rf-roadmap.test.ts`, and `test/rf-roadmap-engine.test.ts` (the MOSVAR C-V curve, the
@@ -1478,7 +1488,9 @@ Leeson), `test/phase-noise.test.ts` and `test/phase-noise-engine.test.ts` (trnoi
 calibration, injected MOS noise against ngspice `.noise` on every PDK, the LC tank with its
 resistor at the top level, in a block and as a package resistor, an LC oscillator on IHP's spiral
 inductor against kT·Re(Y)/(C²·A²·Δω²) from the coil's own loss, a CMOS ring's thermal and 1/f
-regions, the stored `noise` against a fresh measurement).
+regions, the stored `noise` against a fresh measurement), `test/dogfood-sky130-ring-vco.test.ts`
+and `-engine.test.ts` (the template ring after layout: its extraction a subcircuit, the noise
+inside it, the run on ngspice).
 
 ## Harmonic balance and Tauri backend parity
 

@@ -195,7 +195,7 @@ test("parasitic ranking: a net that moves an offset by 4 µV ranks against the �
   const layout = generateLayoutFromCell(circuit, { pdk });
   const pex = extractParasiticSubckt(circuit, layout, { pdk });
   // Before layout 1 µV; with any one net's parasitics 5 µV.
-  const measure = async (c: typeof circuit) => ({ vos: c.rawSubckts?.length ? 5e-6 : 1e-6 });
+  const measure = async (c: typeof circuit) => ({ vos: c.instances.some((i) => i.id === "PEX") ? 5e-6 : 1e-6 });
   const raw = await rankParasiticNets({ circuit, pex, pdk, measure, limit: 2, higherIsBetter: { vos: false } });
   const scaled = await rankParasiticNets({ circuit, pex, pdk, measure, limit: 2, higherIsBetter: { vos: false }, scales: specScales([{ name: "vos", min: -1e-3, max: 1e-3 }]) });
   assert.ok(raw.rows.length && raw.rows.every((r) => Math.abs(r.worstPct - 4) < 1e-9), JSON.stringify(raw.rows.map((r) => r.worstPct)));

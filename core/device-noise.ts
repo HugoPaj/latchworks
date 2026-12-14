@@ -17,7 +17,7 @@
 //                           1/(π·f) at NAMP = 1, α = 1, whatever NT).
 // A B-source multiplies a unit source (rms 1) by the coefficient that gives the density.
 
-import type { BlockInstance, Circuit, DeviceInstance, Instance, InductorCoupling, PassiveInstance, SourceInstance, Subcircuit } from "./netlist.ts";
+import type { BlockInstance, Circuit, ControlledInstance, DeviceInstance, Instance, InductorCoupling, PassiveInstance, SourceInstance, Subcircuit } from "./netlist.ts";
 import { inductorModel } from "./layout-inductor.ts";
 import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable, type PdkResistance } from "./pdk.ts";
 import { fmt } from "./expr.ts";
@@ -307,11 +307,23 @@ function injectMos(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
       const gain = Math.sqrt(Math.max(sigPerW2 / (2 * ctx.nt * cDum * cDum), 1e-300));
       return `${fmt(Math.log(j))},${fmt(Math.log(gain))}`;
     }).join(",");
+    // Its level follows |Id|/(W·m) through a low-pass of half a noise step, not the drain current
+    // itself: read at once, the product of that current and the spiky dummy branch's stalls ngspice
+    // ("Timestep too small") once the gate sits on wiring resistance instead of a source, as after
+    // layout. Half a step lags the cycle by at most an eighth of the noise band's period. The filter
+    // is a current (the density in mA/µm) into 1 Ω and a capacitor, so its node is the capacitor's
+    // state rather than a source's node ngspice must settle as the current passes zero, and the
+    // logarithm is taken after it.
+    const magRaw = `pnia_${id}`, magLow = `pnil_${id}`;
+    const lnLow = `ln(max(v(${magLow}),${fmt(J_FLOOR * 1e3)})*1e-3)`;
     extraGate.push(
       unitWhite(igSrc, ctx),
       { id: `pnigr_${id}`, passive: "r", conn: { p: igSrc, n: igMid }, value: rDum },
       { id: igCap, passive: "c", conn: { p: igMid, n: "0" }, value: cDum },
-      { id: `pnig_${id}`, behavioral: "current", conn: { p: gNet, n: sNet }, expr: `${fmt(ctx.o.scale)}*i(V${igSrc})*exp(pwl(${lnj},${igTable}))` },
+      { id: magRaw, behavioral: "current", conn: { p: "0", n: magLow }, expr: `${magnitude(sense, J_FLOOR * wm)}*${fmt(1e3 / wm)}` },
+      { id: `pnilr_${id}`, passive: "r", conn: { p: magLow, n: "0" }, value: 1 },
+      { id: `pnilc_${id}`, passive: "c", conn: { p: magLow, n: "0" }, value: ctx.nt / 2 },
+      { id: `pnig_${id}`, behavioral: "current", conn: { p: gNet, n: sNet }, expr: `${fmt(ctx.o.scale)}*i(V${igSrc})*exp(pwl(${lnLow},${igTable}))` },
     );
     ctx.summary.gateBase++;
   }
@@ -382,8 +394,22 @@ function injectBjt(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): Instance[] |
   return out;
 }
 
-function resistorSource(id: string, p: string, n: string, ohms: number, ctx: Ctx): SourceInstance {
-  return { id: `pn_${safe(id)}`, source: "current", conn: { p, n }, dc: 0, trnoise: trnoiseFromDensity(ctx.o.scale * resistorNoiseDensity(ohms, ctx.o.celsius), ctx.o.fmax) };
+/**
+ * A noise current between p and n of the given one-sided density: trnoise on a voltage source of
+ * its own, turned into current by a unit VCCS. Never trnoise on a current source: ngspice 47 stalls
+ * ("Timestep too small" at the second noise step) when a circuit has trnoise on both current and
+ * voltage sources, as every circuit with a resistor and a transistor here would.
+ */
+function noiseCurrent(name: string, p: string, n: string, density: number, fmax: number): [SourceInstance, ControlledInstance] {
+  const unit = `pnu_${name}`;
+  return [
+    { id: unit, source: "voltage", conn: { p: unit, n: "0" }, dc: 0, trnoise: trnoiseFromDensity(density, fmax) },
+    { id: `pn_${name}`, controlled: "vccs", conn: { p, n, cp: unit, cn: "0" }, gain: 1 },
+  ];
+}
+
+function resistorSource(id: string, p: string, n: string, ohms: number, ctx: Ctx): Instance[] {
+  return noiseCurrent(safe(id), p, n, ctx.o.scale * resistorNoiseDensity(ohms, ctx.o.celsius), ctx.o.fmax);
 }
 
 /**
@@ -430,7 +456,7 @@ function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string)
     if ("passive" in inst && inst.passive === "r") {
       out.push(inst);
       if (inst.value > 0) {
-        out.push(resistorSource(inst.id, inst.conn.p, inst.conn.n, inst.value, ctx));
+        out.push(...resistorSource(inst.id, inst.conn.p, inst.conn.n, inst.value, ctx));
         ctx.summary.resistors++;
       }
       continue;
@@ -452,7 +478,7 @@ function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string)
       const p = deviceParams(dev, devInst);
       const plus = pinOf(dev, "plus"), minus = pinOf(dev, "minus");
       if (dev.noise?.kind === "resistor" && plus && minus && p.w > 0 && p.l > 0) {
-        out.push(resistorSource(devInst.id, devInst.conn[plus], devInst.conn[minus], pdkResistance(dev.noise, p.w, p.l, p.m ?? 1), ctx));
+        out.push(...resistorSource(devInst.id, devInst.conn[plus], devInst.conn[minus], pdkResistance(dev.noise, p.w, p.l, p.m ?? 1), ctx));
         ctx.summary.pdkResistors++;
       } else ctx.summary.skipped.push(`${where(devInst.id)} (${dev.id}): no measured resistance in the package, so no thermal noise. Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
       continue;
@@ -493,7 +519,7 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
   const subcircuits: Subcircuit[] = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: injectList(s.instances, ctx, s.name) as Subcircuit["instances"] }));
   const instances = injectList(circuit.instances, ctx, "");
   if (opts.extra && opts.extra.density > 0) {
-    instances.push({ id: "pn_extra", source: "current", conn: { p: opts.extra.p, n: opts.extra.n }, dc: 0, trnoise: trnoiseFromDensity(opts.scale * opts.extra.density, opts.fmax) });
+    instances.push(...noiseCurrent("extra", opts.extra.p, opts.extra.n, opts.scale * opts.extra.density, opts.fmax));
     summary.extraDensity = opts.extra.density;
   }
   if (summary.flicker) summary.flickerFmaxHz = 1 / (2 * ntf);
