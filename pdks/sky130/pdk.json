@@ -1159,10 +1159,10 @@
       ],
       "display": "{w}/{l}",
       "op": {
-        "element": "r.{x}.rend1",
+        "element": "r.{x}.rend",
         "terminals": {
-          "p": "r0",
-          "n": "r1"
+          "p": "r1",
+          "n": "r2"
         },
         "values": {
           "v": "v_p - v_n",
