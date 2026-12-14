@@ -18,7 +18,7 @@
 // A B-source multiplies a unit source (rms 1) by the coefficient that gives the density.
 
 import type { Circuit, DeviceInstance, Instance, SourceInstance, Subcircuit } from "./netlist.ts";
-import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable } from "./pdk.ts";
+import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable, type PdkResistance } from "./pdk.ts";
 import { fmt } from "./expr.ts";
 
 /** Boltzmann's constant, J/K, and the elementary charge, C. */
@@ -143,9 +143,15 @@ function runGrid(noise: MosNoise, l: number): number[] {
   return [J_FLOOR, ...js.filter((x) => x > J_FLOOR), 10 * js[js.length - 1]];
 }
 
+/** The rsh, rc and dw of a resistor at one width: the width's own fit when it has one, else the package's fit. */
+export function resistanceAt(r: PdkResistance, w: number): { rsh: number; rc: number; dw: number } {
+  const own = r.widths?.find((x) => Math.abs(x.w - w) <= 1e-6 * Math.max(1, w));
+  return own ? { rsh: own.rsh, rc: own.rc, dw: 0 } : r;
+}
+
 /** A package resistor's resistance from its measured noise data, Ω. */
 export function pdkResistance(noise: Extract<PdkDeviceNoise, { kind: "resistor" }>, w: number, l: number, m: number): number {
-  const r = noise.resistance;
+  const r = resistanceAt(noise.resistance, w);
   return (r.rsh * l + r.rc) / Math.max(w - r.dw, 1e-3 * w) / Math.max(m, 1);
 }
 

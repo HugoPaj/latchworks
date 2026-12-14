@@ -249,7 +249,9 @@ Further fields, all optional except where noted:
     noise 2q·Ic and 2q·Ib needs no data; `flicker` is the base 1/f noise kf·Ib^af / f^ef, absent when the
     models have none.
   - Resistor: `{ "kind": "resistor", "resistance": { "rsh", "rc", "dw" }, "celsius", "measured" }`,
-    so R·(w − dw) = rsh·l + rc gives each instance's 4kT/R. A resistor without it is listed as
+    so R·(w − dw) = rsh·l + rc gives each instance's 4kT/R. `widths: [{ "w", "rsh", "rc" }]` holds
+    an offered width that fit misses by more than 1 % (models binned by width: SKY130's 0.35 and
+    0.69 µm high-resistance poly), as R·w = rsh·l + rc at that width. A resistor without it is listed as
     left out. Sizing a resistor to a value (`core/passive-size.ts`: MCP `add_device` with `value`,
     `realize`) uses the same numbers.
 - `capacitance` (optional, capacitors): the capacitance against size, measured with an ngspice
@@ -545,7 +547,7 @@ the foundry's metal 1).
     "cut":     { "CONT": 170, "VIA1": 170, "VIA2": 150 },
     "enclosure": [
       { "inner": "CONT", "outer": ["DIFF", "POLY"], "value": 0, "note": "A contact must land on diffusion or poly" },
-      { "inner": "CONT", "where": "DIFF", "outer": ["DIFF"], "value": 40, "ends": 60, "note": "Diffusion must surround every contact (licon.5)" },
+      { "inner": "CONT", "where": "DIFF", "except": "tap", "outer": ["DIFF"], "value": 40, "ends": 60, "note": "Diffusion must surround every contact (licon.5)" },
       { "inner": "CONT", "only": "tap", "outer": ["DIFF"], "value": 0, "ends": 120, "note": "A tie must reach past its contact (licon.7)" }
     ],
     "area": { "MET1": 56100 },
@@ -588,7 +590,7 @@ All lengths are in nanometres and areas in nm².
 | `tap` | The mask layer for well and substrate ties, when the process draws them on a layer of their own. |
 | `rules.width`, `rules.spacing`, `rules.area` | Minimum width, spacing and area per layout layer. |
 | `rules.cut` | Cut layers whose cuts must be exactly this size. Generated cells and the router draw them at that size. |
-| `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`). `bareIn` (a marker layer) exempts an inner shape inside that marker that none of the `outer` layers touch at all, the foundry's own exception for an unimplanted Schottky anode (GF180MCU's DF.12 exempts COMP under the Schottky marker); one partly covered is still checked. `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
+| `rules.enclosure` | `outer` must surround `inner` by `value`. `ends` is a larger value needed on two opposite sides. `where` limits the rule to cuts that land on that layer; `only` limits it to PMOS diffusion (`"pmos"`) or to ties (`"tap"`), and `except: "tap"` leaves ties out (SKY130's licon.5 is for device diffusion; a tie's contact is held to licon.7 alone, 0 on two sides and 0.12 µm on the others). `bareIn` (a marker layer) exempts an inner shape inside that marker that none of the `outer` layers touch at all, the foundry's own exception for an unimplanted Schottky anode (GF180MCU's DF.12 exempts COMP under the Schottky marker); one partly covered is still checked. `note` is the sentence the violation shows, so write it for a person and include the foundry's rule name. |
 | `rules.tapDistance` | Latch-up: how far (`value`, nm) any point of transistor diffusion may be from a tie. `tie` is `"well"` (P-diffusion to an N-well tie in the same well) or `"substrate"` (N-diffusion to a substrate tie). `devices` limits a rule to those device ids (thick-oxide transistors often have a shorter limit); the rule without `devices` covers the rest. The generator places ties along long devices to meet it and the built-in DRC checks it. `note` names the foundry rule. |
 | `rules.layerSpacing` | Spacing (`value`, nm) between two layout layers `a` and `b`, measured as the true (corner-to-corner) distance between shapes that neither touch nor overlap: field poly to diffusion, a poly contact to diffusion (`aOn: "POLY"`: only `a` shapes on poly), an N-well to diffusion outside it (`bOutside: "NWELL"`, `bType: "n"` for N+ or `"p"` for P+ diffusion). An `a` shape whose same-layer piece touches the `b` shape (a transistor's own gate) is not measured against it. The built-in DRC checks it; `note` names the foundry rule. |
 | `rules.wideSpacing` | Spacing (`value`) to a wire of `layer` wider than `width` in both directions (the foundry's wide-metal rule); with `runLength`, only where the two run side by side for more than that (IHP's M1.e: 1 µm). |
@@ -1216,7 +1218,7 @@ is left out of the export, and the app says which.
 | N+ implant mask | `nsdm` | `Nplus` | none (N is the default) |
 | Sign-off decks | Magic DRC, KLayout DRC, Netgen LVS, Magic antenna | KLayout DRC, KLayout LVS, KLayout antenna and density | Magic DRC, KLayout DRC, Netgen LVS, KLayout LVS, KLayout antenna and density |
 | Density limits and fill | none (no density deck among the installed ones) | COMP, Poly2, Metal1–5 | Activ, GatPoly, Metal1–5, TopMetal1–2 |
-| Foundry-proven devices | 28 of 28; `res_high_po` and `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: Magic DRC flags rpm.1) | 39 of 39 | 21 of 21; Netgen LVS does not compare `sg13_hv_svaricap`, `inductor2` and `inductor3` (`uncompared`), KLayout LVS does |
+| Foundry-proven devices | 28 of 28, `res_high_po` and `res_xhigh_po` at every width (0.35 and 0.69 µm too: Magic reads the drawn RPM, `gds maskhints yes`) | 39 of 39 | 21 of 21; Netgen LVS does not compare `sg13_hv_svaricap`, `inductor2` and `inductor3` (`uncompared`), KLayout LVS does |
 | Foundry cells (`cells`) | the four bipolars, cut from `sky130_fd_pr.gds` (83 kB), and the 14 cells of a `sky130_ef_io` ring (corner, four bus fillers, the rail-joining slice, two analog pads, core, I/O and analog supply and ground pads), cut from `sky130_ef_io.gds` and `sky130_fd_io.gds` (23.8 MB), with their LEF, CDL and SPICE (1.2 MB) | the ten bipolars, one GDS each from `gf180mcu_fd_pr` (209 kB) | the 13 cells of an `sg13g2_io` ring (corner, five fillers, analog, input, 4 mA output, core and I/O supply pads), cut from `sg13g2_io.gds` (41.7 MB), and their CDL (38.8 kB) |
 | Pad ring and seal ring | `padRing` (`sky130_ef_io`: pads with their own bond pad), no seal ring (open_pdks' generator draws it with 45° corners; the ring keeps 6 µm for it); and `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`; Caravel's analog user project area, `user_analog_project_wrapper.def`) | none: `harnesses` (Tiny Tapeout's analog tile, `tt_analog_1x2.def`) | `padRing` (`sg13g2_io`, read flat by Magic DRC: `lvsBlackBox.magicFlatten`) and `sealRing` (IHP's seal ring generator), with the core ground pad's recorded KLayout LVS diode |
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set), + 25.0 MB of I/O cells | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
@@ -1231,8 +1233,8 @@ is left out of the export, and the app says which.
   as a placeholder, and its `signoffNote` says which deck fails and on what). IHP's Netgen LVS
   does not compare `sg13_hv_svaricap` (`uncompared`: Magic extracts it as a Verilog-A device that
   Netgen 1.5 skips); its KLayout LVS does. SKY130's `res_high_po` and
-  `res_xhigh_po` withhold w = 0.35 and 0.69 µm (`withheld`: they simulate, but Magic DRC flags
-  rpm.1 on a lone resistor that narrow, so layout, sign-off and the tapeout precheck refuse them). IHP's HBTs and ESD diodes are signed off as IHP's own
+  `res_xhigh_po` are offered at 0.35 and 0.69 µm too: Magic DRC reads their drawn RPM (`gds maskhints
+  yes`, as Tiny Tapeout's precheck does) instead of growing it from the poly, and every deck passes. IHP's HBTs and ESD diodes are signed off as IHP's own
   cells, compared by Netgen as closed boxes (`lvsBlackBox.fromPins`), with Magic's latch-up
   findings inside the HBT cells declared as IHP's (`foundryFindings`: 4 per `npn13G2`, 5 per
   `npn13G2l` and `npn13G2v`).

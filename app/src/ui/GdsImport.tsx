@@ -88,7 +88,7 @@ export function GdsImportBody() {
                         else delete next[k];
                         useGdsImport.setState({ map: next });
                       }}>
-                        <option value="">Leave out</option>
+                        <option value="">Keep as drawn</option>
                         {layers.map((l) => <option key={l.name} value={l.name}>{layerTitle(pdk, l.name)}</option>)}
                       </Select>
                     </td>

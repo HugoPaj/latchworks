@@ -10,6 +10,7 @@ import { extractLayout, type ExtractedDevice, type Extraction, type TermRole } f
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 import { flattenLayout } from "./layout-spatial.ts";
 import { macroPortName, placedMacros, rawSubcktPorts } from "./layout-macro.ts";
+import { parseSpiceSubckts } from "./subckt.ts";
 
 export interface LvsDevice {
   id: string;
@@ -116,8 +117,11 @@ export function flattenBlocks(circuit: Circuit, sep = "/"): Circuit {
  * model) that nothing in the layout places. The built-in LVS compares PDK devices only, so such a
  * block is invisible to it: without this the layout of a cell that leaves it out would pass.
  */
-export function unplacedRawBlocks(circuit: Circuit, layout: LayoutCell): UnlaidPart[] {
-  const raw = new Set((circuit.rawSubckts ?? []).flatMap((t) => [...t.matchAll(/^\s*\.subckt\s+(\S+)/gim)].map((m) => m[1].toLowerCase())));
+export function unplacedRawBlocks(circuit: Circuit, layout: LayoutCell, pdk?: Pdk): UnlaidPart[] {
+  // With the package, a subcircuit made of its devices only (a standard cell's SPICE) is compared
+  // device by device (`rawDeviceSubckts`), so it is not invisible, wherever it is placed.
+  const read = pdk ? rawDeviceSubckts(circuit, pdk) : new Map();
+  const raw = new Set((circuit.rawSubckts ?? []).flatMap((t) => [...t.matchAll(/^\s*\.subckt\s+(\S+)/gim)].map((m) => m[1].toLowerCase())).filter((n) => !read.has(n)));
   if (!raw.size) return [];
   const offChip = new Set(circuit.offChip ?? []);
   const placed = new Set<string>();
@@ -153,6 +157,88 @@ export function flatDeviceInstances(circuit: Circuit): DeviceInstance[] {
   return flattenBlocks(circuit).instances.filter((i): i is DeviceInstance => "device" in i);
 }
 
+const SPICE_SCALE: Record<string, number> = { t: 1e12, g: 1e9, meg: 1e6, k: 1e3, m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18 };
+const spiceValue = (tok: string): number | null => {
+  const m = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|[tgkmunpfa])?$/i.exec(tok.trim());
+  return m ? Number(m[1]) * (m[2] ? SPICE_SCALE[m[2].toLowerCase()] : 1) : null;
+};
+
+/**
+ * The package devices inside each raw `.subckt` made of nothing else (a standard cell's SPICE,
+ * imported with a schematic), by subcircuit name in lower case. Each line is read through its
+ * device's own SPICE template: the pins before the model in the template's order, and each
+ * `w={w}u`-style size in the template's unit (`w=1e+06u` against SKY130's `W={w}` is 1, as the
+ * simulator reads it under the package's scale). A subcircuit with any other line (a macro's
+ * model, a behavioural block, a device whose template this cannot read) is left out: the
+ * built-in LVS cannot see into it.
+ */
+export function rawDeviceSubckts(circuit: Circuit, pdk: Pdk): Map<string, { ports: string[]; devices: DeviceInstance[] }> {
+  const out = new Map<string, { ports: string[]; devices: DeviceInstance[] }>();
+  if (!circuit.rawSubckts?.length) return out;
+  const models = new Map<string, { id: string; pins: string[]; sizes: Map<string, { param: string; unit: number }> }>();
+  for (const d of pdk.devices) {
+    const tokens = (d.lvs ?? d.spice ?? "").trim().split(/\s+/);
+    if (!/^[Xx]\{name\}$/.test(tokens[0] ?? "")) continue;
+    const pins: string[] = [];
+    let k = 1;
+    for (; k < tokens.length && /^\{pin\.\w+\}$/.test(tokens[k]); k++) pins.push(tokens[k].slice(5, -1));
+    const model = tokens[k];
+    if (!model || model.includes("{") || models.has(model.toLowerCase())) continue;
+    const sizes = new Map<string, { param: string; unit: number }>();
+    for (const t of tokens.slice(k + 1)) {
+      const m = /^(\w+)=\{(\w+)\}([a-z]*)$/i.exec(t);
+      if (m && m[2] in d.params) sizes.set(m[1].toLowerCase(), { param: m[2], unit: m[3] ? (SPICE_SCALE[m[3].toLowerCase()] ?? 1) : 1 });
+    }
+    models.set(model.toLowerCase(), { id: d.id, pins, sizes });
+  }
+  for (const raw of circuit.rawSubckts) {
+    for (const sub of parseSpiceSubckts(raw)) {
+      const devices: DeviceInstance[] = [];
+      let ok = true;
+      for (const line of sub.raw.split("\n").slice(1)) {
+        const t = line.trim();
+        if (!t || t.startsWith("*") || /^\.ends\b/i.test(t)) continue;
+        const tokens = t.split(/\s+/);
+        const at = tokens.findIndex((x, i) => i > 0 && models.has(x.toLowerCase()));
+        const dev = at > 0 ? models.get(tokens[at].toLowerCase())! : undefined;
+        if (!/^x/i.test(tokens[0]) || !dev || at - 1 !== dev.pins.length) {
+          ok = false;
+          break;
+        }
+        const params: Record<string, number> = {};
+        for (const kv of tokens.slice(at + 1)) {
+          const [key, value] = kv.split("=");
+          const size = value !== undefined ? dev.sizes.get(key.toLowerCase()) : undefined;
+          const v = size ? spiceValue(value) : null;
+          if (size && v !== null) params[size.param] = v / size.unit;
+        }
+        devices.push({ id: tokens[0], device: dev.id, conn: Object.fromEntries(dev.pins.map((p, i) => [p, tokens[1 + i]])), params });
+      }
+      if (ok && devices.length) out.set(sub.name.toLowerCase(), { ports: sub.ports, devices });
+    }
+  }
+  return out;
+}
+
+/** The devices `rawDeviceSubckts` finds, through every block on one of those subcircuits (`x1/X0`). */
+export function rawBlockDevices(circuit: Circuit, pdk: Pdk): DeviceInstance[] {
+  const subs = rawDeviceSubckts(circuit, pdk);
+  if (!subs.size) return [];
+  const out: DeviceInstance[] = [];
+  for (const inst of flattenBlocks(circuit).instances) {
+    const sub = "block" in inst ? subs.get(inst.block.toLowerCase()) : undefined;
+    if (!sub || !("block" in inst)) continue;
+    // SPICE names are case-blind: `.subckt inv A Y` may wire `X0 y a ...`.
+    const ports = sub.ports.map((p) => p.toLowerCase());
+    const node = (n: string) => {
+      const k = ports.indexOf(n.toLowerCase());
+      return k >= 0 ? (inst.nets[k] ?? circuit.ground) : n === "0" ? circuit.ground : `${inst.id}/${n}`;
+    };
+    for (const d of sub.devices) out.push({ ...d, id: `${inst.id}/${d.id}`, conn: Object.fromEntries(Object.entries(d.conn).map(([k, v]) => [k, node(v)])) });
+  }
+  return out;
+}
+
 function deviceFlavors(pdk: Pdk, deviceId: string, kind: DeviceKind): string[] | undefined {
   if (kind !== "nmos" && kind !== "pmos") return undefined;
   const layers = pdk.layout?.devices?.[deviceId]?.layers;
@@ -164,7 +250,7 @@ function deviceFlavors(pdk: Pdk, deviceId: string, kind: DeviceKind): string[] |
 /** The PDK devices of a circuit as LVS sees them (parallel devices combined), through its blocks. */
 export function schematicDevices(circuit: Circuit, pdk: Pdk): LvsDevice[] {
   const out: LvsDevice[] = [];
-  for (const inst of flatDeviceInstances(circuit)) {
+  for (const inst of [...flatDeviceInstances(circuit), ...rawBlockDevices(circuit, pdk)]) {
     const dev = findDevice(pdk, inst.device);
     const p = paramsOf(dev, inst);
     // A device without a multiplier (a package inductor) is one device whatever m an instance carries, as it simulates.
@@ -395,7 +481,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
       return { ...report, clean: false, verdict: "mismatch", netMismatches: [...report.netMismatches, ...wiring], summary: `${report.summary} Harness: ${n} problem${n > 1 ? "s" : ""} between the pins and the core.` };
     }
   }
-  const ex = extractLayout(layout, env.pdk);
+  let ex = extractLayout(layout, env.pdk);
   // Devices drawn as modgens, also inside placed cells (`X1/M3`): a modgen draws a device as more fingers.
   const modgens = new Set(flattenLayout(layout).devices.filter((d) => d.modgen).map((d) => d.id));
   // Dummy transistors (every terminal on one net) are left out on both sides, as the foundry
@@ -403,6 +489,22 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   // A loop probe is a plain wire on the chip: its two nets are one, as the foundry decks see them.
   const allSch = schematicDevices(joinProbeNets(circuit), env.pdk);
   const sch = allSch.filter((d) => !isShortedMos(d));
+  // Net names are case-blind, as in SPICE and the foundry decks: the schematic writes them in
+  // lower case, and a layout read from a GDS keeps its labels' case (VDD is the schematic's vdd).
+  const schNames = new Map<string, string>();
+  const schExact = new Set<string>();
+  for (const n of [...sch.flatMap((d) => Object.values(d.terms)), ...(circuit.ports ?? [])]) if (n) (schNames.set(n.toLowerCase(), n), schExact.add(n));
+  const canon = (n: string) => (n && !schExact.has(n) ? (schNames.get(n.toLowerCase()) ?? n) : n);
+  if ([...ex.nets.flatMap((n) => [n.name, ...n.labels]), ...layout.pins.map((p) => p.net)].some((n) => canon(n) !== n)) {
+    ex = {
+      ...ex,
+      devices: ex.devices.map((d) => ({ ...d, terms: Object.fromEntries(Object.entries(d.terms).map(([k, v]) => [k, v === undefined ? v : canon(v)])) })),
+      nets: ex.nets.map((n) => ({ ...n, name: canon(n.name), labels: n.labels.map(canon) })),
+      shorts: ex.shorts.map((x) => ({ ...x, net: canon(x.net), labels: x.labels.map(canon) })),
+      opens: ex.opens.map((x) => ({ ...x, label: canon(x.label) })),
+    };
+    layout = { ...layout, pins: layout.pins.map((p) => ({ ...p, net: canon(p.net), name: canon(p.name) })) };
+  }
   const dummies = { layout: ex.devices.filter((d) => d.dummy).reduce((n, d) => n + d.fingers, 0), schematic: allSch.filter(isShortedMos).reduce((n, d) => n + d.fingers, 0) };
   const lay: LvsDevice[] = ex.devices.filter((d) => !d.dummy).map((d) => ({
     id: d.id,
@@ -646,7 +748,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   }
   const devicesMatch = !missing.length && !extra.length && !params.length && !netMis.length;
   const scope = chipScope(circuit, { replacements: replacementDevices(env.pdk) });
-  const rawBlocks = unplacedRawBlocks(circuit, layout);
+  const rawBlocks = unplacedRawBlocks(circuit, layout, env.pdk);
   const unlaid: ChipScope = rawBlocks.length ? { ...scope, chip: [...scope.chip, ...rawBlocks] } : scope;
   const verdict = !devicesMatch ? "mismatch" : unlaid.chip.length ? "incomplete" : "clean";
   const clean = verdict === "clean";

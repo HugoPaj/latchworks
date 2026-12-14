@@ -286,6 +286,8 @@ export interface PdkEnclosureRule {
   ends?: number;
   /** Only inner shapes of this kind ("pmos": diffusion under a PMOS gate; "tap": well and substrate ties, and the contacts on them). */
   only?: "pmos" | "tap";
+  /** Leave inner shapes of this kind out ("tap": a contact on a tie, held to a tie rule of its own). */
+  except?: "tap";
   /** Only inner shapes that overlap this layout layer (a contact on poly, a contact on diffusion). */
   where?: string;
   /**
@@ -1236,9 +1238,10 @@ export interface Pdk {
     /**
      * Per device id: the symbol, its attribute text ({expression} over the parameters, or
      * {net.<pin>} for the net on a pin), and where the symbol's pins are when they are not
-     * in the usual place for that kind of device.
+     * in the usual place for that kind of device. `variants`: the library's other symbols of
+     * the same device at a fixed size (`res_high_po_0p35.sym`: w 0.35), read on import.
      */
-    devices: Record<string, { symbol: string; attrs: string; pins?: Record<string, [number, number]> }>;
+    devices: Record<string, { symbol: string; attrs: string; pins?: Record<string, [number, number]>; variants?: Record<string, Record<string, number>> }>;
   };
   rules: {
     bulk: Record<string, { mustConnectTo: "ground" | "supply"; fix: string }>;
@@ -1350,12 +1353,21 @@ export function findDevice(pdk: Pdk, ref: string): PdkDevice {
  *   width at a fixed length; below the lowest current thermal noise goes as j, 1/f as j²).
  * - `bjt`: collector and base shot noise are 2q|Ic| and 2q|Ib| (no data needed); base 1/f
  *   noise S = kf·|Ib|^af / f^ef.
- * - `resistor`: R = (rsh·l + rc) / (w − dw) / m, for its thermal noise 4kT/R.
+ * - `resistor`: R = (rsh·l + rc) / (w − dw) / m, for its thermal noise 4kT/R; `widths` holds a
+ *   width the one fit misses (models binned by width) as R = (rsh·l + rc) / w / m at that width.
  */
 export type PdkDeviceNoise =
   | { kind: "mos"; lengths: PdkMosNoiseTable[]; ef?: number; /** Gate-oxide capacitance of the channel, F/µm² (from the models' Cgg in strong inversion). */ cox?: number; celsius: number; measured: string }
   | { kind: "bjt"; flicker?: { kf: number; af: number; ef: number }; rb?: number; celsius: number; measured: string }
-  | { kind: "resistor"; resistance: { rsh: number; rc: number; dw: number }; celsius: number; measured: string };
+  | { kind: "resistor"; resistance: PdkResistance; celsius: number; measured: string };
+
+/** A resistor's measured R = (rsh·l + rc) / (w − dw) / m (Ω, l and w in µm), with any width that has a fit of its own. */
+export interface PdkResistance {
+  rsh: number;
+  rc: number;
+  dw: number;
+  widths?: { w: number; rsh: number; rc: number }[];
+}
 
 /** One gate length of a MOSFET's measured noise: current per µm of width, and thermal and 1/f (at 1 Hz) density per µm. */
 export interface PdkMosNoiseTable {

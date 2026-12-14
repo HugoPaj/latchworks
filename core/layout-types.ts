@@ -527,6 +527,8 @@ export interface EnclosureRule {
   ends?: number;
   /** Only check inner shapes of this kind ("pmos": diffusion of a PMOS gate; "tap": well and substrate ties). */
   only?: "pmos" | "tap";
+  /** Skip inner shapes of this kind ("tap": a contact on a tie, which a tie rule of its own checks). */
+  except?: "tap";
   /** Only check inner shapes that overlap this layer (a contact on poly, a contact on diffusion). */
   where?: LayerName;
   /** Exempt an inner shape inside this marker layer that none of the outer layers touch (the foundry's own exception: an unimplanted Schottky anode). */
@@ -694,7 +696,7 @@ export function deriveRules(pdk: Pdk): DrcRules {
       minSpacing: pick(pl.rules.spacing),
       minEnclosure: pl.rules.enclosure
         .filter((r) => isLayer(r.inner) && r.outer.every(isLayer))
-        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), ...(r.bareIn && isLayer(r.bareIn) ? { bareIn: r.bareIn } : {}), note: r.note })),
+        .map((r) => ({ inner: r.inner as LayerName, outer: r.outer as LayerName[], value: r.value, ...(r.ends !== undefined ? { ends: r.ends } : {}), ...(r.only ? { only: r.only } : {}), ...(r.except === "tap" ? { except: r.except } : {}), ...(r.where && isLayer(r.where) ? { where: r.where } : {}), ...(r.bareIn && isLayer(r.bareIn) ? { bareIn: r.bareIn } : {}), note: r.note })),
       minArea: pick(pl.rules.area),
       cutSize,
       ...(Object.values(pl.devices ?? {}).some((d) => d.contactSlot && isLayer(d.contactSlot.layer))

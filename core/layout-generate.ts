@@ -237,6 +237,21 @@ export function blockNets(circuit: Circuit, sub: NonNullable<Circuit["subcircuit
   return nets;
 }
 
+/**
+ * A block's nets also under the spelling its given layout's pins use: net names are case-blind,
+ * as in SPICE and the foundry decks, so a layout read from a GDS with a pin VDD is the
+ * schematic's vdd, not a net of its own.
+ */
+export function caseBlindNets(nets: Record<string, string>, ports: string[]): Record<string, string> {
+  const lower = new Map(Object.keys(nets).map((k) => [k.toLowerCase(), k]));
+  let out = nets;
+  for (const p of ports) {
+    const k = p in nets ? undefined : lower.get(p.toLowerCase());
+    if (k !== undefined) out = { ...out, [p]: nets[k] };
+  }
+  return out;
+}
+
 /** A unit's shapes, columns and devices mirrored left to right about x = 0 (orientation MY). */
 export function mirrorUnitX(u: Unit): Unit {
   const m = <T extends Box>(b: T): T => ({ ...b, x1: -b.x2, x2: -b.x1 });
@@ -559,7 +574,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       library[sub.name] = child;
       bySub.set(sub.name, child);
     }
-    units.push(blockUnit(child, inst.id, nets));
+    units.push(blockUnit(child, inst.id, caseBlindNets(nets, child.ports)));
   }
   if (wiringOf(opts) === "devices-only") return { units: units.map((u) => (u.ref && !u.library ? u : bareUnit(u, lam))), notes, library, withheld };
   return { units, notes, library, withheld };

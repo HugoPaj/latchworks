@@ -9,7 +9,8 @@
 import { decomposeRectilinear } from "./layout-edit.ts";
 import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
 import { foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
-import { flattenLayout, gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell } from "./layout.ts";
+import { subtract } from "./layout-spatial.ts";
+import { flattenLayout, gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
 import type { Pdk } from "./pdk.ts";
 import type { Box, LayoutFoundry } from "./layout.ts";
@@ -203,15 +204,18 @@ export function gdsLayerUse(lib: GdsLibrary, pdk: Pdk, opts: GdsImportOptions = 
     const what = `${u.shapes ? `${u.shapes} shape${u.shapes === 1 ? "" : "s"}` : ""}${u.shapes && u.texts ? " and " : ""}${u.texts ? `${u.texts} label${u.texts === 1 ? "" : "s"}` : ""}`;
     const kn = known.get(k);
     if (kn?.derived) {
-      regenerated.push({ ...u, name: kn.name, fix: `Nothing to do: ${kn.name} (${k}) is made again from the drawn layers when the layout is exported, so its ${what} were left out.` });
+      regenerated.push({ ...u, name: kn.name, fix: `Nothing to do: ${kn.name} (${k}) is made again from the drawn layers when the layout is exported, so its ${what} ${u.shapes + u.texts === 1 ? "was" : "were"} left out.` });
       continue;
     }
+    const kept = u.shapes ? `its ${u.shapes} shape${u.shapes === 1 ? " is" : "s are"} kept as drawn and exported unchanged, but cannot be edited` : "";
+    const dropped = u.texts ? `its ${u.texts} label${u.texts === 1 ? " was" : "s were"} left out` : "";
+    const fate = [kept, dropped].filter(Boolean).join("; ");
     unmapped.push({
       ...u,
       ...(kn ? { name: kn.name } : {}),
       fix: kn
-        ? `${kn.name} (${k}) is a layer Latchworks adds only around the devices it generates; its ${what} were left out, so an export of this layout will not have them. Keep the original GDS for that layer, or map it to a layout layer here if you need to edit it.`
-        : `${k} is not one of the ${pdk.manifest.name} layout layers (${layers}); its ${what} were left out. Map it to a layout layer here (CLI: --map ${k}=MET2), or move it to a mapped layer in the tool that wrote the file.`,
+        ? `${kn.name} (${k}) is a layer Latchworks draws only around the devices it generates; ${fate}. Map it to a layout layer here if you need to edit it.`
+        : `${k} is not one of the ${pdk.manifest.name} layout layers (${layers}); ${fate}. Map it to a layout layer here (CLI: --map ${k}=MET2) to edit it.`,
     });
   }
   return { unmapped, regenerated };
@@ -246,6 +250,50 @@ export function markTaps(layout: LayoutCell): LayoutCell {
 }
 
 /**
+ * Resistor bodies. A GDS marks a resistor's body with a layer of the package's own (SKY130's
+ * poly.res, `around: "body"` on a resistor in `layout.devices`) over poly that runs on into its
+ * heads; the layout marks it with RES over a body piece of its own. So each such marker becomes a
+ * RES shape and the poly under it is cut at its edges: extraction then finds the resistor between
+ * its heads instead of reading its poly as a wire.
+ */
+export function markResistorBodies(layout: LayoutCell, pdk: Pdk): LayoutCell {
+  const names = new Set<string>();
+  for (const [id, d] of Object.entries(pdk.layout?.devices ?? {})) {
+    if (pdk.devices.find((x) => x.id === id)?.kind !== "resistor") continue;
+    // Only a marker drawn exactly on the body: one grown past it or across it (GF180MCU's SAB)
+    // would cut the poly short of the heads.
+    for (const l of d.layers ?? []) if (l.around === "body" && !l.grow && !l.across) names.add(l.name);
+  }
+  if (!names.size) return layout;
+  const library = layout.library ? Object.fromEntries(Object.entries(layout.library).map(([k, v]) => [k, markResistorBodies(v, pdk)])) : undefined;
+  // A body carries several of the package's markers (IHP's RES, EXTBlock and PolyRes): markers
+  // that overlap are one body, where they all coincide.
+  const bodies: Box[] = [];
+  for (const m of (layout.markers ?? []).filter((m) => names.has(m.name))) {
+    const k = bodies.findIndex((b) => overlapsBox(b, m));
+    if (k < 0) bodies.push({ x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 });
+    else bodies[k] = { x1: Math.max(bodies[k].x1, m.x1), y1: Math.max(bodies[k].y1, m.y1), x2: Math.min(bodies[k].x2, m.x2), y2: Math.min(bodies[k].y2, m.y2) };
+  }
+  if (!bodies.length) return library ? { ...layout, library } : layout;
+  const shapes: LayoutRect[] = [];
+  for (const s of layout.shapes) {
+    const over = s.layer === "POLY" && !s.points ? bodies.filter((b) => overlapsBox(b, s)) : [];
+    if (!over.length) {
+      shapes.push(s);
+      continue;
+    }
+    let rest: Box[] = [{ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }];
+    for (const b of over) {
+      rest = rest.flatMap((r) => subtract(r, b));
+      shapes.push({ ...s, id: newShapeId("g"), x1: Math.max(s.x1, b.x1), y1: Math.max(s.y1, b.y1), x2: Math.min(s.x2, b.x2), y2: Math.min(s.y2, b.y2) });
+    }
+    for (const r of rest) if (r.x2 > r.x1 && r.y2 > r.y1) shapes.push({ ...s, id: newShapeId("g"), ...r });
+  }
+  for (const b of bodies) shapes.push({ id: newShapeId("g"), layer: "RES", x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, role: "marker" });
+  return { ...layout, shapes, ...(library ? { library } : {}) };
+}
+
+/**
  * Pins from labels, on layers where the package has no pin datatype (the label alone marks a
  * pin, as Magic and KLayout read it): the smallest shape of the label's layer under it.
  */
@@ -276,14 +324,16 @@ export function importGds(bytes: Uint8Array, pdk: Pdk, opts: GdsImportOptions = 
   }
   const { unmapped, regenerated } = gdsLayerUse(lib, pdk, { ...opts, cell: top });
   const flat = toRectangles(lib, opts.map ?? {}, pdk);
-  const read = pinsFromLabels(gdsToLayout(writeGds(flat.lib), pdk, { cell: top }), pdk);
+  const read = markResistorBodies(pinsFromLabels(gdsToLayout(writeGds(flat.lib), pdk, { cell: top, keepUnmapped: true }), pdk), pdk);
   const layout = pdk.layout?.tap ? read : markTaps(read);
   const drc = runDrc(layout);
   const n = layout.shapes.length;
-  const left = unmapped.reduce((a, u) => a + u.shapes, 0);
+  const kept = unmapped.reduce((a, u) => a + u.shapes, 0);
+  const left = unmapped.reduce((a, u) => a + u.texts, 0);
   const summary = [
     `Imported ${top}: ${n} shape${n === 1 ? "" : "s"}${layout.refs?.length ? `, ${layout.refs.length} placed cell${layout.refs.length === 1 ? "" : "s"}` : ""}`,
-    left ? `${left} shape${left === 1 ? "" : "s"} on ${unmapped.length} unmapped layer${unmapped.length === 1 ? "" : "s"} left out (see the list for what to do)` : "",
+    kept ? `${kept} shape${kept === 1 ? "" : "s"} on unmapped layers kept as drawn (not editable)` : "",
+    left ? `${left} label${left === 1 ? "" : "s"} on unmapped layers left out` : "",
     flat.slanted ? `${flat.slanted} slanted polygon${flat.slanted === 1 ? "" : "s"} or path${flat.slanted === 1 ? "" : "s"} (polygons kept at their true angles, paths as rectangle staircases)` : "",
     drc.length ? `DRC: ${drc.length} violation${drc.length === 1 ? "" : "s"} (open the DRC list to fix them)` : "DRC clean",
   ].filter(Boolean).join("; ");

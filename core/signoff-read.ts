@@ -171,7 +171,20 @@ export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netge
         }
       }
     if (sch.size || lay.size) add(`These nets connect differently in the layout and the schematic: ${[...new Set([...lay, ...sch])].join(", ")}.`, "Check what each of these nets reaches in the layout (the report lists the pins on each side): a wire to the wrong pad or pin, an open or a short. Fix it and run LVS again.");
-    if (/failed pin matching/i.test(text)) add("The cell's pins do not match between layout and schematic.", "Give every layout pin the name of its schematic net (labels on the pin shapes), then run LVS again.");
+    if (/failed pin matching/i.test(text)) {
+      // The top cell's pin table is the last one: "name |(no matching pin)" is a layout pin the
+      // schematic does not have, "(no matching pin) |name" the other way round.
+      const table = text.slice(text.lastIndexOf("Subcircuit pins:"));
+      const onlyLayout = new Set<string>(), onlySchematic = new Set<string>();
+      for (const l of table.split(/\r?\n/)) {
+        const a = /^(\S+)\s*\|\(no matching pin\)/.exec(l), b = /^\(no matching pin\)\s*\|(\S+)/.exec(l);
+        if (a) onlyLayout.add(a[1]);
+        if (b) onlySchematic.add(b[1]);
+      }
+      if (onlyLayout.size) add(`The layout has pins the schematic does not: ${[...onlyLayout].join(", ")}.`, "Make them pins in the schematic too, or take the pin shapes off them in the layout (a label alone names a net without making it a pin), then run LVS again.");
+      if (onlySchematic.size) add(`The schematic has pins the layout does not: ${[...onlySchematic].join(", ")}.`, "Add a pin for each on its metal in the layout, with a label of its net, then run LVS again.");
+      if (!onlyLayout.size && !onlySchematic.size) add("The cell's pins do not match between layout and schematic.", "Give every layout pin the name of its schematic net (labels on the pin shapes), then run LVS again.");
+    }
     if (!findings.length) add(final.replace(/^Final result:\s*/, "").trim() || "The netlists do not match.", "Open the report to see which devices and nets differ, fix the layout there and run LVS again.");
   }
   return { clean, done, findings };

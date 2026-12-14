@@ -277,17 +277,9 @@ export function writeGds(lib: GdsLibrary): Uint8Array {
       w.int32(GDS_RECORD.XY, ring.flat());
       w.record(GDS_RECORD.ENDEL, DT_NONE);
     };
-    for (const b of cell.boxes ?? []) boundary(b.layer, b.datatype, boxPoints(b));
-    for (const p of cell.polygons ?? []) boundary(p.layer, p.datatype, p.points);
-    for (const p of cell.paths ?? []) {
-      w.record(GDS_RECORD.PATH, DT_NONE);
-      w.int16(GDS_RECORD.LAYER, [p.layer]);
-      w.int16(GDS_RECORD.DATATYPE, [p.datatype]);
-      if (p.pathtype !== undefined) w.int16(GDS_RECORD.PATHTYPE, [p.pathtype]);
-      w.int32(GDS_RECORD.WIDTH, [p.width]);
-      w.int32(GDS_RECORD.XY, p.points.flat());
-      w.record(GDS_RECORD.ENDEL, DT_NONE);
-    }
+    // Texts first: Magic reads a text that follows a pin boundary as that pin's port label, so a
+    // net name written after the cell's last pin box would come back as a port (an internal
+    // net's label would become a pin of the cell).
     for (const t of cell.texts ?? []) {
       w.record(GDS_RECORD.TEXT, DT_NONE);
       w.int16(GDS_RECORD.LAYER, [t.layer]);
@@ -299,6 +291,17 @@ export function writeGds(lib: GdsLibrary): Uint8Array {
       }
       w.int32(GDS_RECORD.XY, [t.x, t.y]);
       w.ascii(GDS_RECORD.STRING, t.text);
+      w.record(GDS_RECORD.ENDEL, DT_NONE);
+    }
+    for (const b of cell.boxes ?? []) boundary(b.layer, b.datatype, boxPoints(b));
+    for (const p of cell.polygons ?? []) boundary(p.layer, p.datatype, p.points);
+    for (const p of cell.paths ?? []) {
+      w.record(GDS_RECORD.PATH, DT_NONE);
+      w.int16(GDS_RECORD.LAYER, [p.layer]);
+      w.int16(GDS_RECORD.DATATYPE, [p.datatype]);
+      if (p.pathtype !== undefined) w.int16(GDS_RECORD.PATHTYPE, [p.pathtype]);
+      w.int32(GDS_RECORD.WIDTH, [p.width]);
+      w.int32(GDS_RECORD.XY, p.points.flat());
       w.record(GDS_RECORD.ENDEL, DT_NONE);
     }
     for (const r of cell.refs ?? []) {

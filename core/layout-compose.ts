@@ -311,9 +311,14 @@ export function composeBlockRows(template: LayoutCell, blocks: BlockPlacement[],
       notes.push(`Port ${net}: a cell of blocks brings its pins out on the north or south edge; ${net} goes north.`);
       edge = "N";
     }
-    const childNet = Object.entries(ref.nets!).find(([, n]) => n === net)![0];
-    const found = L.library![ref.cell].pins.find((q) => q.net === childNet);
-    if (!found) continue;
+    // The child's net under any of its names in the map (a layout read from a GDS keeps its
+    // labels' case: VDD for the schematic's vdd).
+    const childNets = new Set(Object.entries(ref.nets!).filter(([, n]) => n === net).map(([c]) => c));
+    const found = L.library![ref.cell].pins.find((q) => childNets.has(q.net));
+    if (!found) {
+      notes.push(`Port ${net}: block ${ref.id} has no pin on it, so it has no pin. Add a pin on ${net} to ${ref.cell}'s layout and generate again.`);
+      continue;
+    }
     // A macro's pin is reached at its access point, outside the macro's keep-out.
     const t = L.terminals.find((q) => q.device === ref.id && q.pin === found.name);
     const cp = t ? { ...found, layer: t.layer, x1: t.x, x2: t.x, y1: t.y, y2: t.y } : found;

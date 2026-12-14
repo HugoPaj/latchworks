@@ -236,7 +236,8 @@ export function passiveDensity(pdk: Pdk, deviceRef: string): PassiveDensity | nu
   const dev = deviceOf(pdk, deviceRef);
   if (dev?.kind === "resistor" && dev.noise?.kind === "resistor") {
     const r = dev.noise.resistance;
-    return { kind: "resistor", sheetOhmPerSq: r.rsh, endOhmUm: r.rc, dwUm: r.dw, text: `${r.rsh} Ω/sq; R = (${r.rsh}·l + ${r.rc}) / (w ${r.dw < 0 ? `+ ${-r.dw}` : `− ${r.dw}`}) / m Ω (w, l in µm)` };
+    const own = r.widths?.length ? `; at w ${r.widths.map((x) => x.w).join(", ")} its own fit` : "";
+    return { kind: "resistor", sheetOhmPerSq: r.rsh, endOhmUm: r.rc, dwUm: r.dw, text: `${r.rsh} Ω/sq; R = (${r.rsh}·l + ${r.rc}) / (w ${r.dw < 0 ? `+ ${-r.dw}` : `− ${r.dw}`}) / m Ω (w, l in µm)${own}` };
   }
   if (dev?.kind === "capacitor" && dev.capacitance) {
     const c = dev.capacitance;

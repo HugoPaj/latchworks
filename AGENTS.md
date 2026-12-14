@@ -63,6 +63,8 @@ node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save
 node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
+node tools/cli.ts import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
+node tools/cli.ts import-xschem <projectDir> <file.sch|folder>... [--lib dir,...] [--pdk <pdkId>] [--json]
 node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
@@ -309,7 +311,9 @@ kept (`<cache>/signoff-runs`, the newest 256), and a hit comes back with `Signof
 `SignoffReport.reused` and says so in its summary. `cache: false` (`SignoffRunOptions`; the CLI's
 `--no-cache`, KLayout's comparison) or LATCHWORKS_SIGNOFF_CACHE=0 runs every deck, and the
 variable with a path moves the folder. Magic's DRC script checks in one pass: with background DRC
-off and nothing marked as the GDS is read (`gds drccheck no`), it checks each placed cell's own
+off and nothing marked as the GDS is read (`gds drccheck no`), and the masks Magic would rebuild
+from its own layers read as drawn (`gds maskhints yes`, as Tiny Tapeout's precheck reads them: without
+it Magic grows SKY130's RPM from the poly and flags rpm.1 on a 0.35 µm resistor), it checks each placed cell's own
 tree, then `drc listall why` runs the rules over the top cell and takes each placed cell's errors
 from that check (Magic's `DRCWhyAll` reads nothing else), the same findings as checking the whole
 chip and then naming its errors. Its extractions for LVS and the antenna check take no parasitics
@@ -726,10 +730,12 @@ is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.isl
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness or inside a pad ring, else a generated one, placing the saved layouts
-of the cells its blocks use, `blockLayouts`; `--pex magic` simulates the
+of the cells its blocks use, `blockLayouts`; a block the run simulates on an extracted view, an
+author's own extraction, is left out of a generated layout and keeps its view; `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
-(`MAGIC_PEX_CAP_OUT`), then with wire resistance, and `readMagicPexRun` adopts the first netlist,
+(`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`ext2sim`, `extresist`, `ext2spice
+extresist on`; `extract do resistance` alone writes none), and `readMagicPexRun` adopts the first netlist,
 saying it has no wire resistance, when Magic's resistance pass crashes, as Magic 8.3.709 does on a
 layout with a foundry bipolar beside resistors and a MIM capacitor) with the Miller op-amp's loop gain after layout, and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS
@@ -1174,7 +1180,23 @@ with the real MCP server), the testbench step of `app/test/multiplayer.e2e.ts`.
 
 GDS import is `core/gds-import.ts` (layer report, polygons and paths as rectangles, taps
 and label pins recovered, DRC); `app/src/ui/GdsImport.tsx` is the dialog,
-`app/test/gds-import.e2e.ts` its browser test.
+`app/test/gds-import.e2e.ts` its browser test. A layer the package does not map is kept as drawn
+(`LayoutCell.extraGds`, `keepUnmapped` in `gdsToLayout`) and written back unchanged; only its texts
+are lost (the CLI's exit code counts those). A poly resistor is found from its markers
+(`markResistorBodies` cuts the poly at the package's `around: "body"` marker and adds the RES marker;
+extraction names the device whose own marker layers all cover the body, `markedResistor`), labels keep
+their case (the built-in LVS and the composer match names case-blind: `VDD` is the schematic's `vdd`,
+`caseBlindNets`), and gate poly drawn as abutting rectangles is one gate. `writeGds` writes a
+structure's texts before its shapes (Magic reads a text that follows a pin boundary as that pin's
+port). The built-in LVS reads a raw `.subckt` made only of package devices (a standard cell's SPICE)
+device by device (`rawDeviceSubckts`, `rawBlockDevices`), so the PEX keeps each transistor's model
+(an hvt PMOS) and drops the block (`PexResult.cells`). Extraction never gives an unlabelled net a
+label's name (`net1` of a schematic). xschem import (`importXschem` in `core/model/xschem.ts`, CLI
+`import-xschem`): xschem's nets as drawn, the package's symbols and variants, standard cells as
+imported subcircuits, a `vss` that xschem keeps apart from ground renamed or, as a port, a ground
+pin of its own, and an instance's `spice_sym_def` (inline, or a file it includes, read from beside
+the schematics) as a view of the cell that instance runs (`symDefView`; a Magic netlist is an
+extracted view). Tests: `test/import-dogfood.test.ts`.
 
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace
@@ -1184,7 +1206,7 @@ then: `unshare -rn sh -c 'ip link set lo up && node test/review.e2e.ts'`.
 
 `core/passive-size.ts` (pure): `sizePassive(pdk, device, value, {w, aspect, maxL, m, maxSegments,
 tolerancePct})` sizes a package resistor from its measured `noise.resistance` (R = (rsh·l + rc) /
-(w − dw) / m, `pdkResistance`) or a capacitor from its measured `capacitance` (C = (a·w·l +
+(w − dw) / m, `pdkResistance`; a width with a fit of its own in `resistance.widths`, `resistanceAt`) or a capacitor from its measured `capacitance` (C = (a·w·l +
 p·2(w + l) + c0)·m), keeping to `paramChoices`, `sizePairs`, withheld values and limits
 (`core/device-offer.ts`), with m in parallel or segments in series when one instance cannot reach
 the value; `defaultPassiveDevice` picks one when none is named (a resistor: the highest sheet

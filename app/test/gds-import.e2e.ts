@@ -77,7 +77,7 @@ try {
   await dialog.waitFor();
   assert.equal(await selectValue(dialog.locator('[data-gds="cell"]')), top.name, "the top cell is chosen");
   const row = dialog.locator('[data-gds-layer="81/4"]');
-  assert.match(await row.innerText(), /81\/4[\s\S]*1[\s\S]*Leave out[\s\S]*not one of the SKY130 layout layers/);
+  assert.match(await row.innerText(), /81\/4[\s\S]*1[\s\S]*Keep as drawn[\s\S]*not one of the SKY130 layout layers/);
   await new Promise((r) => setTimeout(r, 400)); // the dialog's fade-in
   await page.screenshot({ path: join(shots, "gds-import-dialog.png") });
   await chooseOption(row.locator(".select"), "MET3");

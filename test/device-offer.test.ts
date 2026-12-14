@@ -382,22 +382,19 @@ test("a device signed off except at some sizes (signoffExcept): ready, the note 
   assert.deepEqual(unprovenDeviceReasons(pdk, wide), []);
 });
 
-test("SKY130's high-resistance poly withholds the widths Magic flags rpm.1 on: it simulates with a warning, the layout and the checks refuse it, and the default is offered", () => {
+test("SKY130's high-resistance poly offers every modelled width: 0.35 and 0.69 µm are drawn as real devices (Magic reads their drawn RPM, as the prechecks do)", () => {
   for (const id of ["res_high_po", "res_xhigh_po"]) {
     const dev = sky.devices.find((d) => d.id === id)!;
-    assert.deepEqual(paramChoices(sky, id, "w"), [1.41, 2.85, 5.73]);
-    assert.equal(dev.params.w.default, 1.41, "the default width is one the decks pass");
+    assert.deepEqual(paramChoices(sky, id, "w"), [0.35, 0.69, 1.41, 2.85, 5.73]);
+    assert.equal(dev.params.w.withheld, undefined);
     for (const w of [0.35, 0.69]) {
-      assert.match(paramValueProblem(sky, id, "w", w)!, /not offered.*rpm\.1.*Choose one of 1\.41/);
-      assert.match(withheldValueWarning(sky, id, "w", w)!, /simulates.*cannot be laid out as drawn.*rpm\.1/);
+      assert.equal(paramValueProblem(sky, id, "w", w), null);
+      assert.equal(withheldValueWarning(sky, id, "w", w), null);
+      const narrow = generateLayoutFromCell(one(sky, id, { p: "a", n: "0", b: "0" }, { w, l: 5 }), { pdk: sky });
+      assert.ok(narrow.devices.length && narrow.devices.every((d) => !d.placeholder), `${id} at ${w} µm is drawn`);
     }
-    assert.equal(paramValueProblem(sky, id, "w", 1.41), null);
-    assert.equal(withheldValueWarning(sky, id, "w", 1.41), null);
     assert.deepEqual(signoffExceptions(sky, id), [], "no width is left signed off with an exception");
     assert.equal(deviceSignoff(sky, id).note, null);
-    // Drawn at a withheld width, the generator leaves a placeholder that says why.
-    const narrow = generateLayoutFromCell(one(sky, id, { p: "a", n: "0", b: "0" }, { w: 0.35, l: 5 }), { pdk: sky });
-    assert.ok(narrow.devices.every((d) => d.placeholder));
   }
 });
 

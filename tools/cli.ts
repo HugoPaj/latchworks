@@ -27,15 +27,15 @@
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
 import { describeSimFailure, simLogExcerpt } from "./sim-failure.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
 import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
-import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { densityReport, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
@@ -45,7 +45,7 @@ import { buildNetlist } from "../core/netlist.ts";
 import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, observedNets } from "../core/pex.ts";
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
-import { listPdkIds, loadPdk, techDir, type LoadedPdk } from "../core/pdk-node.ts";
+import { listPdkIds, loadPdk, readTechFile, techDir, type LoadedPdk } from "../core/pdk-node.ts";
 import { emToolLaunch, runEmJob, runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { calibrateRfToFastHenry, EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
 import { buildRfCell, emModelIntoCell, rfModelIntoProject, rfRequestFromArgs } from "../core/rf-cell.ts";
@@ -85,7 +85,7 @@ import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
-import { exportXschem } from "../core/model/xschem.ts";
+import { exportXschem, importXschem } from "../core/model/xschem.ts";
 
 // ---------- project folders ----------
 
@@ -283,7 +283,7 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name"]);
+const VALUE_FLAGS = new Set(["lib", "into", "project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name"]);
 const BOOL_FLAGS = new Set(["no-cache", "include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend"]);
 
 function parseArgs(argv: string[]): Args {
@@ -330,6 +330,13 @@ const USAGE = `Latchworks CLI
   export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
+  import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
+          reads a layout onto the package's layers; with --project and --into, as that cell's layout (--save keeps it)
+  import-xschem <projectDir> <file.sch|folder>... [--lib dir,...] [--pdk <pdkId>] [--json]
+          adds xschem schematics (and the .sym files beside them) to the project as cells, with their nets as xschem
+          has them; --lib names xschem library folders to find the other symbols in (a standard cell's), --pdk starts
+          a new project; a netlist an instance includes in place of its schematic (spice_sym_def, an author's
+          extraction) is read from beside the schematics and becomes a view of the cell that instance runs
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
           [--check drc-klayout,lvs-klayout,...] [--out dir] [--save | --remove] [--json]
   harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0]
@@ -468,10 +475,25 @@ export interface PostLayout {
  */
 export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob } = {}): PostLayout {
   const pdk = env.pdk as LoadedPdk;
-  const circuit = layoutCircuit(cell, env).circuit;
+  const saved = cell.layout;
+  // A block the run simulates on an extracted view is after layout already (an author's own
+  // extraction): a generated layout leaves it out, and it keeps its view.
+  const asExtracted = saved
+    ? []
+    : configuredForRun(cell, env).cell.parts.filter((p) => p.kind === "block" && p.view && env.project.cells.find((c) => c.id === p.cell)?.views?.find((v) => v.id === p.view)?.kind === "extracted").map((p) => p.name);
+  const drop = new Set(asExtracted.map((n) => n.toLowerCase()));
+  const full = layoutCircuit(cell, env).circuit;
+  const circuit = drop.size ? { ...full, instances: full.instances.filter((i) => !drop.has(i.id.toLowerCase())) } : full;
+  // Every block on an author's extraction and nothing else to lay out: the run is after layout as it stands.
+  if (drop.size && !circuit.instances.length) {
+    return {
+      layout: generateLayoutFromCell(circuit, { pdk }),
+      transform: (c) => c,
+      summary: { layout: "generated", extraction: opts.pex ?? "builtin", loopBreaks: [], text: `${asExtracted.join(", ")} on ${asExtracted.length > 1 ? "their" : "its"} extracted view, with nothing else to lay out` },
+    };
+  }
   // The pads, the seal ring and a shuttle's frame carry no device of the cell: the core is simulated.
   const coreOf = (l: LayoutCell) => (l.chip ? removePadRing(l) : l.harness ? harnessCore(l) : l);
-  const saved = cell.layout;
   // A cell with no layout of its own (a testbench around a block) is generated with each block's
   // saved layout in place (its core), so the run sees the layout that block is signed off with.
   const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
@@ -479,7 +501,7 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   const from: PostLayout["summary"]["layout"] = saved ? (saved.chip ? "pad ring core" : saved.harness ? "harness core" : "saved") : "generated";
   // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
   const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
-  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}` : from === "saved" ? "the saved layout" : from === "pad ring core" ? "the core of the saved layout (inside its pad ring)" : "the core of the saved layout (in its harness)";
+  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}${asExtracted.length ? `; ${asExtracted.join(", ")} kept on ${asExtracted.length > 1 ? "their" : "its"} extracted view` : ""}` : from === "saved" ? "the saved layout" : from === "pad ring core" ? "the core of the saved layout (inside its pad ring)" : "the core of the saved layout (in its harness)";
   if (opts.pex === "magic") {
     const job = buildMagicPexJob({ pdk, layout });
     const run = (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) });
@@ -638,8 +660,10 @@ async function cmdSignoff(a: Args, io: Io): Promise<number> {
   for (const cell of cells) {
     const { circuit } = layoutCircuit(cell, env);
     const layout = finishLayout(cellLayout(cell, circuit, pdk, a.dir), pdk, a);
-    // Devices in placed sub-cells count: a cell of blocks has none of its own.
-    const devices = flattenLayout(layout).devices.length;
+    // Devices in placed sub-cells count: a cell of blocks has none of its own. A layout read from
+    // GDS has mask shapes only: its devices are the ones extraction finds.
+    const flat = flattenLayout(layout);
+    const devices = flat.devices.length || (flat.shapes.length ? extractLayout(flat, pdk).devices.length : 0);
     if (!devices && !layout.chip && !layout.harness) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
@@ -995,9 +1019,13 @@ function cmdMigrate(a: Args, io: Io): number {
 function cmdImportGds(a: Args, io: Io): number {
   const file = resolve(a.dir);
   if (!existsSync(file)) throw new UsageError(`There is no file ${file}. Give the path of a .gds or .oas file.`);
-  if (typeof a.flags.pdk !== "string") throw new UsageError(`Say which PDK the file is for: --pdk ${listPdkIds().join("|")}.`);
-  if (!listPdkIds().includes(a.flags.pdk)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
-  const pdk = loadPdk(a.flags.pdk);
+  const into = typeof a.flags.project === "string" ? load(a.flags.project) : null;
+  if (!into && (a.flags.into !== undefined || a.flags.save !== undefined)) throw new UsageError("--into and --save read the file into a project's cell: give --project <dir> too.");
+  if (into && typeof a.flags.into !== "string") throw new UsageError(`Say which cell the layout is of: --into ${into.project.cells.map((c) => c.name).join("|")}.`);
+  const target = into ? pickCells(into.project, a.flags.into)[0] : null;
+  if (!into && typeof a.flags.pdk !== "string") throw new UsageError(`Say which PDK the file is for: --pdk ${listPdkIds().join("|")}, or --project <dir> --into <cell> to read it into a project.`);
+  if (!into && !listPdkIds().includes(a.flags.pdk as string)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
+  const pdk = into ? into.pdk : loadPdk(a.flags.pdk as string);
   const map: Record<string, LayerName> = {};
   if (typeof a.flags.map === "string") {
     for (const m of a.flags.map.split(",").map((x) => x.trim()).filter(Boolean)) {
@@ -1012,18 +1040,98 @@ function cmdImportGds(a: Args, io: Io): number {
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
-  const left = r.unmapped.reduce((n, u) => n + u.shapes + u.texts, 0);
+  const left = r.unmapped.reduce((n, u) => n + u.texts, 0);
+  if (into && target && a.flags.save) writeProjectDir(resolve(a.flags.project as string), { ...into.project, cells: into.project.cells.map((c) => (c === target ? { ...c, layout: r.layout } : c)) });
   if (a.flags.json) {
     io.out.push(JSON.stringify({ ok: !left && !r.drc.length, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })) }, null, 2));
   } else {
     io.out.push(r.summary);
-    for (const u of r.unmapped) io.out.push(`  left out  ${u.layer}/${u.datatype}${u.name ? ` (${u.name})` : ""}: ${u.fix}`);
+    if (target) io.out.push(a.flags.save ? `  saved as the layout of ${target.name}` : `  not saved: add --save to keep it as the layout of ${target.name}`);
+    for (const u of r.unmapped) io.out.push(`  unmapped  ${u.layer}/${u.datatype}${u.name ? ` (${u.name})` : ""}: ${u.fix}`);
     for (const u of r.regenerated) io.out.push(`  derived   ${u.layer}/${u.datatype} (${u.name}): ${u.fix}`);
     for (const v of r.drc.slice(0, 50)) io.out.push(`  DRC       ${v.message}
             ${v.fix}`);
     if (r.drc.length > 50) io.out.push(`  … and ${r.drc.length - 50} more DRC violations (use --json for all of them)`);
   }
   return left || r.drc.length ? 1 : 0;
+}
+
+/**
+ * `import-xschem`: xschem schematics into the project as cells. The `.sym` files given (or in a
+ * folder given) place the hierarchical blocks' pins; a symbol a schematic uses that was not
+ * given is looked for under each `--lib` folder (as xschem's library path), so a standard cell's
+ * pins are where xschem draws them. Standard cells become the package's own subcircuits.
+ */
+function cmdImportXschem(a: Args, io: Io): number {
+  const dir = resolve(a.dir);
+  const isNew = !existsSync(join(dir, "project.json"));
+  if (isNew && typeof a.flags.pdk !== "string") throw new UsageError(`${dir} holds no project yet. Start one with --pdk ${listPdkIds().join("|")}.`);
+  if (isNew && !listPdkIds().includes(a.flags.pdk as string)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
+  if (!a.rest.length) throw new UsageError("Name the .sch files to import, or a folder of them.");
+  const { project, pdk } = isNew
+    ? (() => {
+        const pdk = loadPdk(a.flags.pdk as string);
+        const project: Project = { format: "latchworks.project/0", name: dir.split(/[\\/]/).pop() || "design", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+        return { project, pdk };
+      })()
+    : load(dir);
+  const files: Record<string, string> = {};
+  const folders: string[] = [];
+  for (const arg of a.rest) {
+    const path = resolve(arg);
+    if (!existsSync(path)) throw new UsageError(`There is no ${path}. Give .sch files or a folder of them.`);
+    const list = statSync(path).isDirectory() ? readdirSync(path).filter((n) => /\.(sch|sym)$/i.test(n)).map((n) => join(path, n)) : [path];
+    folders.push(statSync(path).isDirectory() ? path : dirname(path));
+    for (const f of list) files[relative(folders[folders.length - 1], f).replace(/\\/g, "/")] = readFileSync(f, "utf8");
+  }
+  if (!Object.keys(files).some((f) => /\.sch$/i.test(f))) throw new UsageError("No .sch file among those given.");
+  // The symbols the schematics use that were not given: from the schematics' folders, then each --lib folder.
+  const libs = typeof a.flags.lib === "string" ? a.flags.lib.split(new RegExp(`[,${delimiter === ";" ? ";" : ":"}]`)).filter(Boolean).map((d) => resolve(d)) : [];
+  const given = new Set(Object.keys(files).map((f) => f.split("/").pop()!.toLowerCase()));
+  for (const text of Object.entries(files).filter(([f]) => /\.sch$/i.test(f)).map(([, t]) => t)) {
+    for (const m of text.matchAll(/^C \{([^}]+\.sym)\}/gm)) {
+      const sym = m[1].trim();
+      const base = sym.split("/").pop()!.toLowerCase();
+      if (given.has(base)) continue;
+      const found = [...folders, ...libs].map((d) => join(d, sym)).find((p) => existsSync(p) && statSync(p).isFile());
+      if (found) {
+        files[sym] = readFileSync(found, "utf8");
+        given.add(base);
+      }
+    }
+  }
+  // A netlist an instance includes in place of its cell's schematic (`spice_sym_def`), from the schematics' folders.
+  for (const text of Object.entries(files).filter(([f]) => /\.sch$/i.test(f)).map(([, t]) => t)) {
+    for (const m of text.matchAll(/spice_sym_def\s*=\s*"[^"]*?\.include\s+(?:\[file\s+normalize\s+)?["']?([^\s\]"')]+)/gi)) {
+      const inc = m[1].replace(/\\/g, "/");
+      // Only beside the schematics: a schematic does not read any file on the computer.
+      if (files[inc] !== undefined || isAbsolute(inc)) continue;
+      const found = folders.map((d) => resolve(d, inc)).find((p) => existsSync(p) && statSync(p).isFile());
+      if (found) files[inc] = readFileSync(found, "utf8");
+    }
+  }
+  const cfg = pdk.layout?.stdCells;
+  const cdl = cfg ? readTechFile(pdk, cfg.cdl) : null;
+  const res = importXschem(files, pdk, cdl ? { stdCellNetlist: new TextDecoder().decode(cdl), stdCellSource: cfg!.libraryName } : {});
+  const clash = res.cells.filter((c) => project.cells.some((o) => o.name.toLowerCase() === c.name.toLowerCase()));
+  if (clash.length) throw new UsageError(`The project already has ${clash.map((c) => `"${c.name}"`).join(", ")}. Rename the schematic, or import into another project.`);
+  const libraries = [...(project.libraries ?? [])];
+  const libId = new Map<string, string>();
+  for (const lib of res.libraries) {
+    const old = libraries.find((l) => l.name.toLowerCase() === lib.name.toLowerCase());
+    if (old) libId.set(lib.id, old.id);
+    else libraries.push(lib);
+  }
+  const cells = res.cells.map((c) => ({ ...c, parts: c.parts.map((p) => (p.kind === "extsubckt" && p.subcktId && libId.has(p.subcktId) ? { ...p, subcktId: libId.get(p.subcktId)! } : p)) }));
+  const next: Project = { ...project, cells: [...project.cells, ...cells], ...(libraries.length ? { libraries } : {}) };
+  mkdirSync(dir, { recursive: true });
+  writeProjectDir(dir, next, { prune: false });
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, cells: cells.map((c) => ({ name: c.name, parts: c.parts.filter((p) => p.kind !== "label" && p.kind !== "gnd").length })), libraries: res.libraries.map((l) => l.name), warnings: res.warnings }, null, 2));
+  else {
+    io.out.push(`Imported ${cells.map((c) => c.name).join(", ")} into ${dir}${res.libraries.length ? `, with ${res.libraries.length} standard cell${res.libraries.length === 1 ? "" : "s"}` : ""}.`);
+    for (const w of res.warnings) io.out.push(`  ${w}`);
+  }
+  return 0;
 }
 
 /** The chip (core, pad ring and seal ring) saved as the cell's layout by `padring --save` or the app's Pad Ring dialog. */
@@ -1997,6 +2105,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "export") code = await cmdExport(a, io);
       else if (a.cmd === "migrate") code = cmdMigrate(a, io);
       else if (a.cmd === "import-gds") code = cmdImportGds(a, io);
+      else if (a.cmd === "import-xschem") code = cmdImportXschem(a, io);
       else if (a.cmd === "padring") code = await cmdPadring(a, io);
       else if (a.cmd === "harness") code = await cmdHarness(a, io);
       else if (a.cmd === "place") code = cmdPlace(a, io);

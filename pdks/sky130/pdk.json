@@ -1025,7 +1025,7 @@
     {
       "id": "res_high_po",
       "kind": "resistor",
-      "noise": {"kind":"resistor","resistance":{"rsh":319.8,"rc":406.4,"dw":-0.0196},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (1064, 3426, 266.1, 846.9 Ω)"},
+      "noise": {"kind":"resistor","resistance":{"rsh":324.6,"rc":387.1,"dw":-0.008883,"widths":[{"w":0.35,"rsh":387.7,"rc":238.1},{"w":0.69,"rsh":338.1,"rc":285.2}]},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.1 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (1072, 3479, 265.7, 858.5 Ω); w 0.35, 0.69 µm fitted on their own"},
       "label": "Poly resistor (high, about 320 ohm/sq)",
       "description": "P+ polysilicon resistor, about 320 ohm per square plus the contact heads. The foundry draws it at fixed widths. B is the well or substrate under it.",
       "supply": "core",
@@ -1049,17 +1049,12 @@
           "unit": "um",
           "default": 1.41,
           "choices": [
+            0.35,
+            0.69,
             1.41,
             2.85,
             5.73
-          ],
-          "withheld": {
-            "values": [
-              0.35,
-              0.69
-            ],
-            "reason": "the models exist at this width, but Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: Magic rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask, so the generated layout fails Magic DRC and Tiny Tapeout's precheck (the foundry's own Magic cell of this width gets the same finding). For a narrower-looking resistor, use 1.41 um with a shorter length, or several in series."
-          }
+          ]
         },
         "l": {
           "label": "Length",
@@ -1079,7 +1074,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_high_po w={w} l={l} mult={m} m={m}",
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_high_po_{w|p2} l={l} mult={m} m={m}",
       "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_high_po_{w|p2} l={l} mult={m} m={m}",
       "ratings": {
         "vMax": 5.5
@@ -1105,7 +1100,7 @@
     {
       "id": "res_xhigh_po",
       "kind": "resistor",
-      "noise": {"kind":"resistor","resistance":{"rsh":2017,"rc":124.5,"dw":0.038},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (5218, 20730, 1266, 4967 Ω)"},
+      "noise": {"kind":"resistor","resistance":{"rsh":2016,"rc":387.2,"dw":-0.01826,"widths":[{"w":0.35,"rsh":2000,"rc":205.6},{"w":0.69,"rsh":2000,"rc":278.2}]},"celsius":27,"measured":"ngspice 47 operating point of the SKY130 2026.11.20-4 models at 27 °C; R within 0.3 % at W/L 1.41/3.5, 1.41/14, 5.73/3.5, 5.73/14 µm (5196, 20090, 1299, 4963 Ω); w 0.35, 0.69 µm fitted on their own"},
       "label": "Poly resistor (extra high, about 2 kohm/sq)",
       "description": "Lightly doped polysilicon resistor, about 2000 ohm per square. The foundry draws it at fixed widths. B is the well or substrate under it.",
       "supply": "core",
@@ -1129,17 +1124,12 @@
           "unit": "um",
           "default": 1.41,
           "choices": [
+            0.35,
+            0.69,
             1.41,
             2.85,
             5.73
-          ],
-          "withheld": {
-            "values": [
-              0.35,
-              0.69
-            ],
-            "reason": "the models exist at this width, but Magic DRC (drc(full)) flags rpm.1 (RPM narrower than 1.27 um) on a lone resistor this narrow: Magic rebuilds RPM from the poly grown by 0.2 um instead of reading the drawn mask, so the generated layout fails Magic DRC and Tiny Tapeout's precheck (the foundry's own Magic cell of this width gets the same finding). For a narrower-looking resistor, use 1.41 um with a shorter length, or several in series."
-          }
+          ]
         },
         "l": {
           "label": "Length",
@@ -1159,7 +1149,7 @@
           "integer": true
         }
       },
-      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po w={w} l={l} mult={m} m={m}",
+      "spice": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po__base w={w} l={l} mult={m} m={m}",
       "lvs": "X{name} {pin.p} {pin.n} {pin.b} sky130_fd_pr__res_xhigh_po_{w|p2} l={l} mult={m} m={m}",
       "ratings": {
         "vMax": 5.5
@@ -3826,6 +3816,7 @@
         {
           "inner": "CONT",
           "where": "DIFF",
+          "except": "tap",
           "outer": [
             "DIFF"
           ],
@@ -5250,6 +5241,23 @@
       "res_high_po": {
         "symbol": "sky130_fd_pr/res_high_po.sym",
         "attrs": "W={w} L={l} mult={m} model=res_high_po spiceprefix=X",
+        "variants": {
+          "sky130_fd_pr/res_high_po_0p35.sym": {
+            "w": 0.35
+          },
+          "sky130_fd_pr/res_high_po_0p69.sym": {
+            "w": 0.69
+          },
+          "sky130_fd_pr/res_high_po_1p41.sym": {
+            "w": 1.41
+          },
+          "sky130_fd_pr/res_high_po_2p85.sym": {
+            "w": 2.85
+          },
+          "sky130_fd_pr/res_high_po_5p73.sym": {
+            "w": 5.73
+          }
+        },
         "pins": {
           "p": [
             0,
@@ -5268,6 +5276,23 @@
       "res_xhigh_po": {
         "symbol": "sky130_fd_pr/res_xhigh_po.sym",
         "attrs": "W={w} L={l} mult={m} model=res_xhigh_po spiceprefix=X",
+        "variants": {
+          "sky130_fd_pr/res_xhigh_po_0p35.sym": {
+            "w": 0.35
+          },
+          "sky130_fd_pr/res_xhigh_po_0p69.sym": {
+            "w": 0.69
+          },
+          "sky130_fd_pr/res_xhigh_po_1p41.sym": {
+            "w": 1.41
+          },
+          "sky130_fd_pr/res_xhigh_po_2p85.sym": {
+            "w": 2.85
+          },
+          "sky130_fd_pr/res_xhigh_po_5p73.sym": {
+            "w": 5.73
+          }
+        },
         "pins": {
           "p": [
             0,

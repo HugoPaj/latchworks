@@ -7,6 +7,7 @@
 // Pure; nothing here names a PDK.
 
 import { exportGds, type LayoutCell } from "./layout.ts";
+import { deviceLineWords, deviceModelNames } from "./netlist.ts";
 import type { Pdk } from "./pdk.ts";
 import { PEX_DEVICES_TAG, parsePexStats, type PexStats } from "./pex.ts";
 import { MAGIC_PEX_OUT, signoffCellName, type SignoffJob, type SignoffReport, type SignoffRun } from "./signoff-checks.ts";
@@ -66,13 +67,17 @@ export function magicPexScript(cell: string, rename: string[] = [], opts: { resi
     "extract do local",
     "extract do capacitance",
     "extract do coupling",
-    resistance ? "extract do resistance" : "extract no resistance",
     "extract do adjust",
     "extract all",
+    // The wire resistance is a network `extresist` builds over the extraction (from the `.sim`
+    // file ext2sim writes), which ext2spice then writes in place of each net's node; `extract do
+    // resistance` alone gives only a lumped value per net, which ext2spice leaves out.
+    ...(resistance ? ["ext2sim labels on", "ext2sim", "extresist tolerance 10", "extresist"] : []),
     "ext2spice lvs",
     "ext2spice format ngspice",
     "ext2spice cthresh 0",
     "ext2spice rthresh 0",
+    ...(resistance ? ["ext2spice extresist on"] : []),
     `ext2spice -o ${opts.out ?? MAGIC_PEX_OUT}`,
     "quit -noprompt",
     "",
@@ -122,13 +127,6 @@ export interface SignoffPex {
   devices: string[];
 }
 
-/** The model a device's SPICE template calls (the first word after its pins). */
-function templateModel(template: string): string | null {
-  const words = template.trim().split(/\s+/);
-  const i = words.findIndex((w, k) => k > 0 && !/^\{pin\./.test(w));
-  return i > 0 && !words[i].includes("=") && !words[i].includes("{") ? words[i] : null;
-}
-
 /**
  * Reads Magic's netlist into a subcircuit Latchworks can simulate: the top cell's `.subckt`
  * renamed `<cell>_signoff_pex`, and a header naming the PDK devices it uses. Null when the
@@ -154,10 +152,8 @@ export function readMagicPexNetlist(text: string, cell: string, pdk: Pdk): Signo
       .replace(new RegExp(`^(\\s*\\.subckt\\s+)${top.replace(/[$]/g, "\\$")}(\\s|$)`, "i"), `$1${name}$2`)
       .replace(new RegExp(`^(\\s*\\.ends\\s+)${top.replace(/[$]/g, "\\$")}\\s*$`, "i"), `$1${name}`),
   );
-  const devices = pdk.devices.filter((d) => {
-    const m = templateModel(d.spice);
-    return m && new RegExp(`(^|\\s)${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "im").test(text);
-  }).map((d) => d.id);
+  const words = deviceLineWords(text);
+  const devices = pdk.devices.filter((d) => deviceModelNames(d).some((m) => words.some((w) => m.test(w)))).map((d) => d.id);
   const spice = [`* Foundry parasitic extraction of ${top} with Magic (${pdk.id} ${pdk.version})`, `${PEX_DEVICES_TAG} ${devices.join(" ")}`, ...body.filter((l) => !/^\s*\.end\s*$/i.test(l))].join("\n").trimEnd() + "\n";
   return { name, ports, spice, stats: parsePexStats(spice), devices };
 }

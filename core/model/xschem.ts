@@ -11,7 +11,7 @@ import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { Pdk, PdkDevice } from "../pdk.ts";
 import { cellPorts, localPins, partBox, partPins, PASSIVE_DEFAULT, supplyNetName, type Box, type Env } from "./symbols.ts";
-import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type Part, type Project, type Wave, type Wire } from "./types.ts";
+import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type CellView, type ExternalSubckt, type Part, type Project, type Wave, type Wire } from "./types.ts";
 
 const HEADER = "v {xschem version=3.4.5 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n";
 const SCALE = 3;
@@ -225,6 +225,8 @@ export function exportXschem(top: Cell, env: Env): Record<string, string> {
 
 export interface XschemImportResult {
   cells: Cell[];
+  /** Standard cells the schematics place, as the project's imported subcircuits. */
+  libraries: ExternalSubckt[];
   /** Non-fatal notes (e.g. unrecognized symbols skipped). */
   warnings: string[];
 }
@@ -421,6 +423,10 @@ export interface BeautifyOptions {
 export interface XschemImportOptions {
   /** Auto-beautify imported schematics (snap grid, merge colinear wires, align floating labels). Default true. */
   beautify?: boolean;
+  /** The package's standard-cell SPICE netlist (`layout.stdCells.cdl`), so a standard cell's symbol becomes that cell's subcircuit. */
+  stdCellNetlist?: string;
+  /** Where that netlist came from, kept on each imported subcircuit. */
+  stdCellSource?: string;
 }
 
 /**
@@ -573,10 +579,230 @@ export function beautifySchematic(cell: Cell, opts: BeautifyOptions = {}): Cell 
   return { ...cell, parts: alignedParts, wires: mergedWires };
 }
 
+/** Each attribute a package's `attrs` text sets straight from a parameter (`MF={m}` → MF: m), lower-cased. */
+function attrParams(attrs: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of attrs.matchAll(/([A-Za-z_]\w*)=\{([A-Za-z_]\w*)\}/g)) out.set(m[1].toLowerCase(), m[2]);
+  return out;
+}
+
+/** Each attribute a package's `attrs` text gives a pin's net through (`body={net.b}` → body: b), lower-cased. */
+function attrNetPins(attrs: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of attrs.matchAll(/([A-Za-z_]\w*)=\{net\.([A-Za-z_]\w*)\}/g)) out.set(m[1].toLowerCase(), m[2]);
+  return out;
+}
+
+/** The `.subckt <name> ... .ends` of a SPICE library (continuation lines joined), with its ports. */
+function spiceSubckt(text: string, name: string): { ports: string[]; raw: string } | null {
+  const lines = text.replace(/\r/g, "").replace(/\n\+/g, " ").split("\n");
+  const at = lines.findIndex((l) => {
+    const t = l.trim().split(/\s+/);
+    return t[0]?.toLowerCase() === ".subckt" && t[1]?.toLowerCase() === name.toLowerCase();
+  });
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && /^\s*\.ends\b/i.test(l));
+  if (end < 0) return null;
+  const ports = lines[at].trim().split(/\s+/).slice(2).filter((w) => !w.includes("="));
+  return { ports, raw: lines.slice(at, end + 1).join("\n") };
+}
+
+/**
+ * The view an instance's `spice_sym_def` gives: its `.subckt` written inline, or read from a file
+ * it includes (`.include ../mag/osc.sim.spice`, also inside `tcleval(… [file normalize …])`), found
+ * in `files` by its path as written or by its name. The subcircuit is the one the instance's
+ * `schematic` attribute names (`osc_parax.sim` is `osc_parax`), else the first. A netlist Magic
+ * extracted is an extracted view, any other a SPICE view.
+ */
+function symDefView(def: string, schematic: string | undefined, files: Record<string, string>): CellView | null {
+  let text = def;
+  const inc = /\.include\s+(?:\[file\s+normalize\s+)?["']?([^\s\]"')]+)/i.exec(def);
+  if (inc) {
+    const path = inc[1].replace(/\\/g, "/");
+    const base = path.split("/").pop()!.toLowerCase();
+    const hit = files[path] ?? Object.entries(files).find(([k]) => k.replace(/\\/g, "/").split("/").pop()!.toLowerCase() === base)?.[1];
+    if (hit === undefined) return null;
+    text = hit;
+  }
+  const names = [...text.replace(/\r/g, "").matchAll(/^\s*\.subckt\s+(\S+)/gim)].map((m) => m[1]);
+  if (!names.length) return null;
+  const want = schematic?.split("/").pop()!.split(".")[0].toLowerCase();
+  const subckt = names.find((n) => n.toLowerCase() === want) ?? names[0];
+  const sub = spiceSubckt(text, subckt);
+  if (!sub) return null;
+  const extracted = /created from \S+\.ext\b/i.test(text);
+  // The rest of the file (its other subcircuits) stays with it, so a subcircuit it places is defined.
+  const code = text.replace(/\r/g, "").trim();
+  return { id: uid("v"), name: subckt, kind: extracted ? "extracted" : "spice", code, subckt };
+}
+
+/** Pin positions of an xschem symbol (`B 5` boxes), by pin name. */
+function symbolPins(content: string): Record<string, [number, number]> {
+  const pins: Record<string, [number, number]> = {};
+  for (const line of content.split(/\r?\n/)) {
+    const m = /^B\s+5\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+\{([^}]*)\}/.exec(line.trim());
+    if (!m) continue;
+    const attrs = parseXschemAttrs(m[5]);
+    if (attrs.name) pins[attrs.name] = [(Number(m[1]) + Number(m[3])) / 2, (Number(m[2]) + Number(m[4])) / 2];
+  }
+  return pins;
+}
+
+/** One electrical pin of an imported part: where xschem has it, and its net by attribute when the symbol takes the net that way. */
+interface XsPin {
+  part: Part;
+  pin: string;
+  x: number;
+  y: number;
+  /** The net an attribute gives this pin (a standard cell's `VGND=VSS`, IHP's `body=sub`). */
+  net?: string;
+}
+
+/** What xschem connects in one schematic, in xschem's own coordinates. */
+interface XsSheet {
+  cell: Cell;
+  wires: { x1: number; y1: number; x2: number; y2: number }[];
+  /** Points that name their net: labels, pins, ground and supply symbols. */
+  named: { x: number; y: number; name: string }[];
+  pins: XsPin[];
+}
+
+const GROUND_NAMES = new Set(["0", "gnd"]);
+const OUR_GROUND_NAMES = new Set(["0", "gnd", "vss"]);
+
+/**
+ * xschem's nets: a wire joins its two ends, a point on a wire (an end, a pin, a label) joins it,
+ * and points with the same name are one net. Returns each pin's net (by `${partId}.${pin}`) and
+ * each net's name (the first label on it, `0` for ground, else `net<k>`).
+ */
+function xschemNets(sheet: XsSheet): { pinNet: Map<string, string>; names: Map<string, string> } {
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    let c = k;
+    while (c !== r) {
+      const n = parent.get(c)!;
+      parent.set(c, r);
+      c = n;
+    }
+    return r;
+  };
+  const add = (k: string) => {
+    if (!parent.has(k)) parent.set(k, k);
+    return k;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(add(a));
+    const rb = find(add(b));
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  const pt = (x: number, y: number) => add(`${x},${y}`);
+  const onWire = (w: XsSheet["wires"][number], x: number, y: number) => {
+    if (x < Math.min(w.x1, w.x2) - 1e-6 || x > Math.max(w.x1, w.x2) + 1e-6) return false;
+    if (y < Math.min(w.y1, w.y2) - 1e-6 || y > Math.max(w.y1, w.y2) + 1e-6) return false;
+    return Math.abs((w.x2 - w.x1) * (y - w.y1) - (w.y2 - w.y1) * (x - w.x1)) < 1e-6;
+  };
+  sheet.wires.forEach((w) => union(pt(w.x1, w.y1), pt(w.x2, w.y2)));
+  const points: [number, number][] = [
+    ...sheet.wires.flatMap((w): [number, number][] => [[w.x1, w.y1], [w.x2, w.y2]]),
+    ...sheet.pins.map((p): [number, number] => [p.x, p.y]),
+    ...sheet.named.map((n): [number, number] => [n.x, n.y]),
+  ];
+  for (const [x, y] of points) {
+    for (const w of sheet.wires) if (onWire(w, x, y)) union(pt(x, y), pt(w.x1, w.y1));
+  }
+  const nameKey = (n: string) => (GROUND_NAMES.has(n.toLowerCase()) ? "name:0" : `name:${n}`);
+  for (const n of sheet.named) union(pt(n.x, n.y), nameKey(n.name));
+  const pinNet = new Map<string, string>();
+  for (const p of sheet.pins) {
+    const k = `${p.part.id}.${p.pin}`;
+    if (p.net) union(k, nameKey(p.net));
+    else union(k, pt(p.x, p.y));
+  }
+  const names = new Map<string, string>();
+  // Ground keeps its name on a net that also carries a label (gnd and VSS on one wire).
+  for (const k of parent.keys()) if (k.startsWith("name:") && names.get(find(k)) !== "0") names.set(find(k), k.slice(5));
+  const taken = new Set(names.values());
+  let unnamed = 0;
+  const autoName = () => {
+    let n = `net${++unnamed}`;
+    while (taken.has(n)) n = `net${++unnamed}`;
+    return n;
+  };
+  for (const p of sheet.pins) {
+    const root = find(`${p.part.id}.${p.pin}`);
+    if (!names.has(root)) names.set(root, autoName());
+    pinNet.set(`${p.part.id}.${p.pin}`, root);
+  }
+  return { pinNet, names };
+}
+
+/** Whether the schematic as imported joins its parts' pins exactly as xschem does (same partition of the pins, same names). */
+function sameNets(sheet: XsSheet, env: Env): boolean {
+  const xs = xschemNets(sheet);
+  let conn;
+  try {
+    conn = connectivity(sheet.cell, env);
+  } catch {
+    return false;
+  }
+  const ourToXs = new Map<object, string>();
+  const xsToOur = new Map<string, object>();
+  for (const p of sheet.pins) {
+    const k = `${p.part.id}.${p.pin}`;
+    const ours = conn.byPin.get(k);
+    const theirs = xs.pinNet.get(k)!;
+    if (!ours) return false;
+    if ((ourToXs.get(ours) ?? theirs) !== theirs || (xsToOur.get(theirs) ?? ours) !== ours) return false;
+    ourToXs.set(ours, theirs);
+    xsToOur.set(theirs, ours);
+    const name = xs.names.get(theirs)!;
+    const named = !/^net\d+$/.test(name);
+    // Our ground takes the names a pin or label means ground by (`vss` too).
+    if (named && (name === "0" ? !ours.isGround : ours.name.toLowerCase() !== name.toLowerCase() && !(ours.isGround && OUR_GROUND_NAMES.has(name.toLowerCase())))) return false;
+  }
+  return true;
+}
+
+/**
+ * The same schematic wired by name: every pin of every part gets a label (or a ground symbol)
+ * with its xschem net, and no wires; the parts' places are spread `spread` times apart, so a
+ * symbol larger than xschem's does not land its pins on a neighbour's. Used when xschem's
+ * drawing cannot be kept with the same nets.
+ */
+function wireByLabels(sheet: XsSheet, env: Env, at0: Map<string, { x: number; y: number }>, spread: number): void {
+  const xs = xschemNets(sheet);
+  const cell = sheet.cell;
+  cell.wires = [];
+  cell.parts = cell.parts
+    .filter((p) => p.kind !== "label" && p.kind !== "gnd" && p.kind !== "vdd")
+    .map((p) => {
+      const o = at0.get(p.id);
+      return o ? { ...p, x: snap(o.x * spread), y: snap(o.y * spread) } : p;
+    });
+  for (const p of sheet.pins) {
+    const part = cell.parts.find((q) => q.id === p.part.id);
+    const at = part && partPins(part, env).find((q) => q.name.toLowerCase() === p.pin.toLowerCase());
+    if (!at) continue;
+    const name = xs.names.get(xs.pinNet.get(`${p.part.id}.${p.pin}`)!)!;
+    cell.parts.push(
+      GROUND_NAMES.has(name.toLowerCase())
+        ? { id: uid("p"), kind: "gnd", x: at.x, y: at.y, rot: 0, flip: false, name: "" }
+        : { id: uid("p"), kind: "label", x: at.x, y: at.y, rot: 0, flip: false, name },
+    );
+  }
+}
+
 /**
  * Imports one or more xschem `.sch` (and optional `.sym`) files into Latchworks cells.
- * Recognizes PDK devices from `pdk.xschem.devices`, ideal passives/sources, pins, net labels,
- * wires, `.param`/simulation commands, and hierarchical sub-schematics.
+ * Recognizes PDK devices from `pdk.xschem.devices` (and each device's fixed-size `variants`),
+ * ideal passives/sources, ammeters, pins, net labels, wires, `.param`/simulation commands,
+ * hierarchical sub-schematics and, given the library's netlist, standard cells.
+ *
+ * Wires are kept as drawn, with a short wire from where xschem's symbol has each pin to where
+ * ours does; when that would not give exactly xschem's nets, the schematic is wired by labels
+ * on every pin instead, with a warning. Either way the nets are xschem's.
  */
 export function importXschem(files: Record<string, string>, pdk: Pdk, opts: XschemImportOptions = {}): XschemImportResult {
   const warnings: string[] = [];
@@ -585,13 +811,18 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
 
   const baseOf = (path: string) => path.replace(/\\/g, "/").split("/").pop()!.replace(/\.(sch|sym)$/i, "");
 
-  // Index PDK xschem symbols -> device id (both exact path and basename).
-  const devBySym = new Map<string, { dev: PdkDevice; pins?: Record<string, [number, number]> }>();
+  // Index PDK xschem symbols -> device id (both exact path and basename), with the fixed sizes of a variant.
+  type SymMatch = { dev: PdkDevice; pins?: Record<string, [number, number]>; attrs: string; fixed?: Record<string, number> };
+  const devBySym = new Map<string, SymMatch>();
   for (const [devId, map] of Object.entries(pdk.xschem?.devices ?? {})) {
     const dev = pdk.devices.find((d) => d.id === devId);
     if (!dev) continue;
-    devBySym.set(map.symbol.toLowerCase(), { dev, pins: map.pins });
-    devBySym.set(baseOf(map.symbol).toLowerCase(), { dev, pins: map.pins });
+    const entries: [string, Record<string, number> | undefined][] = [[map.symbol, undefined], ...Object.entries(map.variants ?? {})];
+    for (const [symbol, fixed] of entries) {
+      const m: SymMatch = { dev, pins: map.pins, attrs: map.attrs, ...(fixed ? { fixed } : {}) };
+      devBySym.set(symbol.toLowerCase(), m);
+      devBySym.set(baseOf(symbol).toLowerCase(), m);
+    }
   }
 
   // First pass: create stub Cell objects so hierarchical blocks can reference child cell ids.
@@ -601,32 +832,25 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     cellByBase.set(name.toLowerCase(), { id: uid("c"), name, parts: [], wires: [], sim: defaultSim() });
   }
 
-  // Second pass: populate each cell's parts, wires, and simulation settings.
+  const libraries: ExternalSubckt[] = [];
   const tempProject: Project = {
     format: "latchworks.project/0",
     name: "imported",
     pdk: { id: pdk.id, version: pdk.version },
     corner: pdk.simulator.ngspice.defaultCorner,
     cells: [...cellByBase.values()],
+    libraries,
   };
   const tempEnv: Env = { pdk, project: tempProject };
 
-  // Parse .sym files to know pin positions of hierarchical blocks when importing label-wired schematics.
+  // Pin positions of the symbols given with the schematics (hierarchical blocks, standard cells).
   const symPinMap = new Map<string, Record<string, [number, number]>>();
   for (const [fname, content] of Object.entries(files)) {
-    if (!fname.toLowerCase().endsWith(".sym")) continue;
-    const pins: Record<string, [number, number]> = {};
-    for (const line of content.split(/\r?\n/)) {
-      const m = /^B\s+5\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s+\{([^}]*)\}/.exec(line.trim());
-      if (!m) continue;
-      const attrs = parseXschemAttrs(m[5]);
-      if (attrs.name) pins[attrs.name] = [(Number(m[1]) + Number(m[3])) / 2, (Number(m[2]) + Number(m[4])) / 2];
-    }
-    symPinMap.set(baseOf(fname).toLowerCase(), pins);
+    if (fname.toLowerCase().endsWith(".sym")) symPinMap.set(baseOf(fname).toLowerCase(), symbolPins(content));
   }
+  const missingSymbols = new Set<string>();
 
-  // Order: parse cells that do NOT instantiate others first (or simply resolve pins after all parts placed).
-  const deferredPinLabels: { cell: Cell; part: Part; xsPinsMap: Record<string, [number, number]>; cx: number; cy: number; rot: number; flip: boolean }[] = [];
+  const sheets: XsSheet[] = [];
   const rawLabelsByCell = new Map<Cell, { x: number; y: number; lab: string; used: boolean }[]>();
 
   for (const [fname, content] of schEntries) {
@@ -636,6 +860,8 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     // When importing a label-only xschem export (SCALE=3), divide by 3; for hand-drawn xschem with wires, scale 1:1 snapped to 10.
     const posScale = hasWires ? 1 : 1 / SCALE;
     const toLw = (v: number) => snap(v * posScale);
+    const sheet: XsSheet = { cell, wires: xsWires.map((w) => ({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })), named: [], pins: [] };
+    sheets.push(sheet);
 
     const labels: { x: number; y: number; lab: string; used: boolean }[] = [];
     rawLabelsByCell.set(cell, labels);
@@ -651,18 +877,29 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
       const rot = (comp.rot % 4) as 0 | 1 | 2 | 3;
       const flip = comp.flip;
       const name = comp.attrs.name ?? "";
+      const pinsAt = (part: Part, map: Record<string, [number, number]>, nets: Record<string, string> = {}) => {
+        for (const [pin, [px, py]] of Object.entries(map)) {
+          const [x, y] = xsPinWorld(comp.x, comp.y, px, py, rot, flip);
+          sheet.pins.push({ part, pin, x, y, ...(nets[pin] ? { net: nets[pin] } : {}) });
+        }
+      };
 
       if (symBase === "lab_pin" || symBase === "lab_wire") {
         const lab = (comp.attrs.lab ?? "").trim();
-        if (lab) labels.push({ x: comp.x, y: comp.y, lab, used: false });
+        if (lab) {
+          labels.push({ x: comp.x, y: comp.y, lab, used: false });
+          sheet.named.push({ x: comp.x, y: comp.y, name: lab });
+        }
         continue;
       }
       if (symBase === "gnd") {
         parts.push({ id: uid("p"), kind: "gnd", x: lx, y: ly, rot, flip, name: "" });
+        sheet.named.push({ x: comp.x, y: comp.y, name: "0" });
         continue;
       }
       if (symBase === "vdd") {
         parts.push({ id: uid("p"), kind: "vdd", x: lx, y: ly, rot, flip, name: "", supply: pdk.defaultSupply });
+        sheet.named.push({ x: comp.x, y: comp.y, name: (comp.attrs.lab ?? "").trim() || supplyNetName(pdk.defaultSupply, pdk) });
         continue;
       }
       if (symBase === "noconn") {
@@ -671,15 +908,20 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
       }
       if (symBase === "ipin" || symBase === "opin" || symBase === "iopin") {
         const lab = (comp.attrs.lab ?? name) || "p";
-        const dir = symBase === "opin" ? "out" : symBase === "iopin" ? "inout" : "in";
+        // A port named as a supply rail is one (so a PMOS bulk on it is on the supply).
+        const dir = /^[ad]?(vdd|vcc|vpwr)[a-z0-9_]*$/i.test(lab) ? "power" : symBase === "opin" ? "out" : symBase === "iopin" ? "inout" : "in";
         parts.push({ id: uid("p"), kind: "pin", x: lx, y: ly, rot, flip, name: lab, dir });
+        sheet.named.push({ x: comp.x, y: comp.y, name: lab });
         continue;
       }
-      if (symBase === "code" || symBase === "code_shown" || symBase === "ngspice_get_value") {
+      // Buttons and titles: nothing to import.
+      if (symBase === "launcher" || symBase === "title" || symBase === "title-2" || symBase === "title-3") continue;
+      if (symBase === "code" || symBase === "code_shown" || symBase === "ngspice_get_value" || symBase === "simulator_commands" || symBase === "simulator_commands_shown") {
         const code = comp.attrs.value ?? "";
         for (const rawLine of code.split(/\r?\n/)) {
           const line = rawLine.trim();
-          const tr = /^\.tran\s+(\S+)\s+(\S+)/i.exec(line);
+          // `.tran` on its own, or `tran` inside a .control block.
+          const tr = /^\.?tran\s+(\S+)\s+(\S+)/i.exec(line);
           if (tr) {
             const step = parseSpiceNum(tr[1]);
             const stop = parseSpiceNum(tr[2]);
@@ -687,6 +929,8 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
               cell.sim.tran = true;
               cell.sim.step = step;
               cell.sim.stop = stop;
+              // Starting from zero instead of the operating point: an oscillator needs it to start.
+              if (/\buic\b/i.test(line)) cell.sim.uic = true;
             }
           }
           if (/^\.op\b/i.test(line)) cell.sim.op = true;
@@ -719,7 +963,14 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
           ...(ac ? { ac } : {}),
         };
         parts.push(part);
-        deferredPinLabels.push({ cell, part, xsPinsMap: TWO_PIN, cx: comp.x, cy: comp.y, rot, flip });
+        pinsAt(part, TWO_PIN);
+        continue;
+      }
+      // An ammeter is a 0 V source, so i(<name>) reads its current as in xschem.
+      if (symBase === "ammeter") {
+        const part: Part = { id: uid("p"), kind: "vsource", x: lx, y: ly, rot, flip, name: name || "Vmeas", wave: { type: "dc", v: 0 } };
+        parts.push(part);
+        pinsAt(part, TWO_PIN);
         continue;
       }
       if (symBase === "res" || symBase === "capa" || symBase === "cap" || symBase === "ind") {
@@ -727,38 +978,92 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
         const val = parseSpiceNum(comp.attrs.value) ?? PASSIVE_DEFAULT[kind];
         const part: Part = { id: uid("p"), kind, x: lx, y: ly, rot, flip, name: name || kind[0].toUpperCase() + "1", value: val };
         parts.push(part);
-        deferredPinLabels.push({ cell, part, xsPinsMap: TWO_PIN, cx: comp.x, cy: comp.y, rot, flip });
+        pinsAt(part, TWO_PIN);
         continue;
       }
       const pdkMatch = devBySym.get(symLow) ?? devBySym.get(symBase);
       if (pdkMatch) {
-        const { dev, pins: xsOverride } = pdkMatch;
+        const { dev, pins: xsOverride, attrs: template, fixed } = pdkMatch;
         const devParams: Record<string, number> = {};
-        // Map common xschem attribute names (W, L, nf, mult, m, Nx, le) onto PDK device params.
         const attrLower: Record<string, string> = {};
         for (const [k, v] of Object.entries(comp.attrs)) attrLower[k.toLowerCase()] = v;
+        // The attribute each parameter is written as (`MF={m}`), then its own name, then xschem's `mult`.
+        const byAttr = attrParams(template);
         for (const [pk, def] of Object.entries(dev.params)) {
-          const rawVal = attrLower[pk.toLowerCase()] ?? (pk === "m" ? attrLower.mult : undefined);
+          const fromTemplate = [...byAttr].filter(([, p]) => p === pk).map(([a]) => attrLower[a]).find((v) => v !== undefined);
+          const rawVal = fromTemplate ?? attrLower[pk.toLowerCase()] ?? (pk === "m" ? attrLower.mult : undefined);
           let num = parseSpiceNum(rawVal);
           if (num !== null) {
-            // Convert metres -> µm when the PDK parameter unit is "um" and value looks like metres (< 1e-3) or came with "u" suffix.
+            // Convert metres -> µm when the PDK parameter unit is "um" and the value came with a metric suffix.
             if (def.unit === "um" && rawVal && /[unpf]$/i.test(rawVal.trim())) num *= 1e6;
             devParams[pk] = num;
           } else {
             devParams[pk] = def.default;
           }
         }
+        Object.assign(devParams, fixed);
+        const nets: Record<string, string> = {};
+        for (const [attr, pin] of attrNetPins(template)) if (attrLower[attr]) nets[pin] = attrLower[attr];
         const part: Part = { id: uid("p"), kind: "device", device: dev.id, x: lx, y: ly, rot, flip, name: name || "M1", params: devParams };
         parts.push(part);
-        deferredPinLabels.push({ cell, part, xsPinsMap: xsPins(dev, xsOverride), cx: comp.x, cy: comp.y, rot, flip });
+        const xsMap = xsPins(dev, xsOverride);
+        for (const pin of Object.keys(nets)) if (!xsMap[pin]) xsMap[pin] = [0, 0];
+        pinsAt(part, xsMap, nets);
         continue;
       }
       const childCell = cellByBase.get(symBase);
       if (childCell && childCell !== cell) {
         const part: Part = { id: uid("p"), kind: "block", cell: childCell.id, x: lx, y: ly, rot, flip, name: name || "X1" };
+        // `spice_sym_def` puts a netlist of its own in place of the cell's schematic for this
+        // instance (an author's extraction, `.include ../mag/osc.sim.spice`): a view of the cell,
+        // chosen by this block.
+        const def = comp.attrs.spice_sym_def;
+        if (def) {
+          const view = symDefView(def, comp.attrs.schematic, files);
+          if (view) {
+            const views = (childCell.views ??= []);
+            const old = views.find((v) => v.code === view.code);
+            if (!old) views.push(view);
+            part.view = (old ?? view).id;
+          } else warnings.push(`${cell.name}: ${name || "a block"} netlists ${symBase} from its own text (spice_sym_def) that the import cannot read, so it runs ${symBase}'s schematic. Give the included file with the schematics, or add it as a view of ${symBase}.`);
+        }
         parts.push(part);
         const symPins = symPinMap.get(symBase);
-        if (symPins) deferredPinLabels.push({ cell, part, xsPinsMap: symPins, cx: comp.x, cy: comp.y, rot, flip });
+        if (symPins) pinsAt(part, symPins);
+        else missingSymbols.add(`${baseOf(comp.sym)}.sym`);
+        continue;
+      }
+      // A standard cell: `<prefix><cell>` in the library's netlist, its supplies given as attributes (VGND=VSS).
+      const prefix = comp.attrs.prefix;
+      const sub = prefix !== undefined && opts.stdCellNetlist ? spiceSubckt(opts.stdCellNetlist, `${prefix}${baseOf(comp.sym)}`) : null;
+      if (sub) {
+        const subName = `${prefix}${baseOf(comp.sym)}`;
+        let lib = libraries.find((l) => l.name.toLowerCase() === subName.toLowerCase());
+        if (!lib) {
+          lib = { id: uid("lib"), name: subName, ports: sub.ports, raw: sub.raw, source: opts.stdCellSource ?? "standard cells" };
+          libraries.push(lib);
+        }
+        const part: Part = { id: uid("p"), kind: "extsubckt", subcktId: lib.id, x: lx, y: ly, rot, flip, name: name || "x1" };
+        parts.push(part);
+        const symPins = symPinMap.get(symBase);
+        const nets: Record<string, string> = {};
+        const map: Record<string, [number, number]> = {};
+        for (const port of sub.ports) {
+          const attr = Object.entries(comp.attrs).find(([k]) => k.toLowerCase() === port.toLowerCase());
+          if (attr) {
+            nets[port] = attr[1];
+            map[port] = [0, 0];
+          } else {
+            const at = symPins?.[port] ?? Object.entries(symPins ?? {}).find(([k]) => k.toLowerCase() === port.toLowerCase())?.[1];
+            if (at) map[port] = at;
+          }
+        }
+        if (!symPins) missingSymbols.add(comp.sym);
+        pinsAt(part, map, nets);
+        continue;
+      }
+      if (prefix !== undefined && !opts.stdCellNetlist) {
+        warnings.push(`${cell.name}: skipped standard cell ${name || "unnamed"} (${comp.sym}): import with the package's standard-cell netlist to keep it.`);
         continue;
       }
       warnings.push(`${cell.name}: skipped unrecognized xschem symbol "${comp.sym}" (${name || "unnamed"})`);
@@ -767,24 +1072,51 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     cell.parts = parts;
     cell.wires = wires;
     if (Object.keys(params).length) cell.params = params;
-  }
 
-  // Third pass: attach xschem lab_pin labels sitting on xschem component pins directly onto the corresponding Latchworks pins!
-  for (const item of deferredPinLabels) {
-    const labels = rawLabelsByCell.get(item.cell) ?? [];
-    const lwPins = partPins(item.part, tempEnv);
-    for (const [pinName, [px, py]] of Object.entries(item.xsPinsMap)) {
-      const [wx, wy] = xsPinWorld(item.cx, item.cy, px, py, item.rot, item.flip);
-      const hit = labels.find((l) => Math.hypot(l.x - wx, l.y - wy) <= 6);
+    // A net named as our ground (`vss`) that xschem keeps apart from its ground (a 0 V source
+    // between them, or no ground on the sheet at all, as in a block whose VSS is a port): a port
+    // keeps its name as a ground pin of its own; labels get another name.
+    const xs = xschemNets(sheet);
+    const ground = sheet.named.find((n) => GROUND_NAMES.has(n.name.toLowerCase()));
+    const groundRoot = ground && [...xs.names].find(([, n]) => n === "0")?.[0];
+    for (const alias of new Set(sheet.named.map((n) => n.name).filter((n) => OUR_GROUND_NAMES.has(n.toLowerCase()) && !GROUND_NAMES.has(n.toLowerCase())))) {
+      const root = [...xs.names].find(([, n]) => n === alias)?.[0];
+      if (!root || (ground && root === groundRoot)) continue;
+      const port = parts.find((p) => p.kind === "pin" && p.name === alias);
+      if (port) {
+        port.dir = "ground";
+        continue;
+      }
+      const renamed = `${alias}_net`;
+      for (const n of sheet.named) if (n.name === alias) n.name = renamed;
+      for (const l of labels) if (l.lab === alias) l.lab = renamed;
+      for (const p of sheet.pins) if (p.net === alias) p.net = renamed;
+      warnings.push(`${cell.name}: net ${alias} renamed ${renamed}: here a net named ${alias} is ground, and xschem keeps this one apart from ground.`);
+    }
+  }
+  for (const sym of missingSymbols) warnings.push(`Add ${sym} to the import: without it, its pins' wires are not connected.`);
+
+  // Third pass: labels sitting on a part's xschem pin go onto that part's own pin.
+  for (const sheet of sheets) {
+    const labels = rawLabelsByCell.get(sheet.cell) ?? [];
+    for (const p of sheet.pins) {
+      const at = partPins(p.part, tempEnv).find((q) => q.name.toLowerCase() === p.pin.toLowerCase());
+      if (!at) continue;
+      if (p.net) {
+        sheet.cell.parts.push(
+          GROUND_NAMES.has(p.net.toLowerCase())
+            ? { id: uid("p"), kind: "gnd", x: at.x, y: at.y, rot: 0, flip: false, name: "" }
+            : { id: uid("p"), kind: "label", x: at.x, y: at.y, rot: 0, flip: false, name: p.net },
+        );
+        continue;
+      }
+      const hit = labels.find((l) => Math.hypot(l.x - p.x, l.y - p.y) <= 6);
       if (!hit) continue;
       hit.used = true;
-      const lwPin = lwPins.find((p) => p.name.toLowerCase() === pinName.toLowerCase());
-      if (!lwPin) continue;
-      const lab = hit.lab;
-      if (lab.toUpperCase() === "GND" || lab === "0") {
-        item.cell.parts.push({ id: uid("p"), kind: "gnd", x: lwPin.x, y: lwPin.y, rot: 0, flip: false, name: "" });
+      if (GROUND_NAMES.has(hit.lab.toLowerCase())) {
+        sheet.cell.parts.push({ id: uid("p"), kind: "gnd", x: at.x, y: at.y, rot: 0, flip: false, name: "" });
       } else {
-        item.cell.parts.push({ id: uid("p"), kind: "label", x: lwPin.x, y: lwPin.y, rot: 0, flip: false, name: lab });
+        sheet.cell.parts.push({ id: uid("p"), kind: "label", x: at.x, y: at.y, rot: 0, flip: false, name: hit.lab });
       }
     }
   }
@@ -797,9 +1129,42 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     }
   }
 
+  // Fourth pass: where xschem's symbol has a pin somewhere else than ours, a wire joins the two.
+  for (const sheet of sheets) {
+    if (sheet.wires.length === 0) continue;
+    for (const p of sheet.pins) {
+      if (p.net) continue;
+      const at = partPins(p.part, tempEnv).find((q) => q.name.toLowerCase() === p.pin.toLowerCase());
+      if (!at) continue;
+      const from = { x: snap(p.x), y: snap(p.y) };
+      if (from.x === at.x && from.y === at.y) continue;
+      const corner = { x: at.x, y: from.y };
+      for (const [a, b] of [[from, corner], [corner, at]] as const) {
+        if (a.x !== b.x || a.y !== b.y) sheet.cell.wires.push({ id: uid("w"), x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      }
+    }
+  }
+
   const shouldBeautify = opts.beautify ?? true;
-  const cells = [...cellByBase.values()].map((cell) => (shouldBeautify ? beautifySchematic(cell, { env: tempEnv }) : cell));
-  return { cells, warnings };
+  for (const sheet of sheets) {
+    const at0 = new Map(sheet.cell.parts.map((p) => [p.id, { x: p.x, y: p.y }]));
+    if (shouldBeautify) Object.assign(sheet.cell, beautifySchematic(sheet.cell, { env: tempEnv }));
+    // The nets must be xschem's: a drawing that does not give them is wired by labels instead,
+    // the parts spread further apart until no pin lands on another net's.
+    if (sheet.pins.length === 0 || sameNets(sheet, tempEnv)) continue;
+    const drawn = { parts: sheet.cell.parts, wires: sheet.cell.wires };
+    const spread = [1, 2, 3, 4].find((k) => {
+      Object.assign(sheet.cell, drawn);
+      wireByLabels(sheet, tempEnv, at0, k);
+      return sameNets(sheet, tempEnv);
+    });
+    if (spread) warnings.push(`${sheet.cell.name}: wired by net labels on every pin, since xschem's drawing does not fit this tool's symbols with the same nets.`);
+    else {
+      Object.assign(sheet.cell, drawn);
+      warnings.push(`${sheet.cell.name}: its nets differ from xschem's; check its wiring before simulating.`);
+    }
+  }
+  return { cells: [...cellByBase.values()], libraries, warnings };
 }
 
 /** Alias for `importXschem` (with auto-beautify enabled by default). */

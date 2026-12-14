@@ -791,7 +791,7 @@ for (const id of ids) {
     const vdd = chip.chip!.pads.find((p) => kindOf(p).role === "core-supply")!, vss = chip.chip!.pads.find((p) => kindOf(p).role === "core-ground")!;
     const missing = chip.chip!.pads.find((p) => kindOf(p).role === "io-ground") ?? vss;
     // Never the reason: a device of another size (the core is untouched), or, where the ring's nets stay whole, a net in pieces or the pins.
-    const sizes = /: [wl] is /, split = /_uq\d|pins do not match/;
+    const sizes = /: [wl] is /, split = /_uq\d|pins do not match|has pins the/;
     const cases: { what: string; layout: LayoutCell; expect: RegExp[]; forbid: RegExp[] }[] = [
       {
         // The schematic puts the input's pad on the output net: as if the layout wired that pad to the wrong net.

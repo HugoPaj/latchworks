@@ -54,6 +54,9 @@ function magicDrcScript(cell: string, style: string | undefined, abstracts = fal
     ...(style ? [`drc style ${style}`] : []),
     // Nothing is marked for checking as the GDS is read: only what is named below is checked.
     "gds drccheck no",
+    // Masks Magic rebuilds from its own layers (a high-resistance poly's implant around its body) are checked
+    // as drawn in the file, as Tiny Tapeout's and Efabless' prechecks read them.
+    "gds maskhints yes",
     // Foundry cells read as abstract views: the same-named (empty) structures of the GDS are not read over them.
     ...(abstracts ? [`lef read ${LVS_ABSTRACTS}`, "gds noduplicates true"] : []),
     // Structures flattened into the cell that places them as the GDS is read.

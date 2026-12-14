@@ -16,6 +16,7 @@ import {
   type Box,
   type LayerName,
   type LayoutCell,
+  type ExtraGdsShape,
   type LayoutLabel,
   type LayoutMarker,
   type LayoutPin,
@@ -385,6 +386,8 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
   }
   if (pl) for (const d of derivedMaskShapes(layout, pl)) boxes.push({ layer: d.layer, datatype: d.datatype, ...d.box });
   for (const e of layout.extraGds ?? []) boxes.push({ layer: e.gds[0], datatype: e.gds[1], x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 });
+  // Device markers read from a GDS (hvtp over a gate, rpm over a resistor) go back where they were.
+  for (const m of layout.markers ?? []) if (m.gds) boxes.push({ layer: m.gds[0], datatype: m.gds[1], x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 });
   for (const p of layout.pins) {
     const m = map(p.layer);
     if (m?.pin) boxes.push({ layer: m.pin[0], datatype: m.pin[1], x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 });
@@ -436,7 +439,7 @@ export function exportOasis(layout: LayoutCell, opts: GdsExportOptions = {}): Ui
 }
 
 /** Reads a GDS (or OASIS) stream back into a layout cell (shapes, paths, rectilinear polygons, device markers, and labels on known layers). */
-export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions & { cell?: string } = {}): LayoutCell {
+export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions & { cell?: string; keepUnmapped?: boolean } = {}): LayoutCell {
   const lib = isOasis(bytes) ? readOasis(bytes) : readGds(bytes);
   const referenced = new Set(lib.cells.flatMap((c) => (c.refs ?? []).map((r) => r.cell)));
   const cell = lib.cells.find((c) => c.name === opts.cell) ?? [...lib.cells].reverse().find((c) => !referenced.has(c.name)) ?? lib.cells[lib.cells.length - 1];
@@ -464,6 +467,13 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       if (!devMarkerTable.has(k)) devMarkerTable.set(k, dl.name);
     }
   }
+  // With `keepUnmapped`, a shape on a layer the layout model has no name for (and that the export
+  // does not make again from the drawn ones) is kept as it is, so the file is written back whole.
+  const derivedPairs = new Set((effPdk.layout?.derived ?? []).map((d) => `${d.gds[0]}/${d.gds[1]}`));
+  const keepAs = (layer: number, datatype: number): string | null => {
+    const k = `${layer}/${datatype}`;
+    return opts.keepUnmapped && !derivedPairs.has(k) ? k : null;
+  };
 
   const find = (layer: number, datatype: number, kind: "shape" | "pin" | "text") => table.get(`${kind}:${layer}/${datatype}`);
   const lookup = (layer: number, datatype: number, kind: "shape" | "pin" | "text"): LayerName | undefined => find(layer, datatype, kind)?.layer;
@@ -477,7 +487,17 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
     const shapes: LayoutRect[] = [];
     const pins: LayoutPin[] = [];
     const markers: LayoutMarker[] = [];
+    const extraGds: ExtraGdsShape[] = [];
     const s = (v: number) => Math.round(v * scale);
+    // A box on no layout layer: a device marker, else (with `keepUnmapped`) kept as drawn.
+    const other = (layer: number, datatype: number, box: Box) => {
+      const mk = devMarkerTable.get(`${layer}/${datatype}`);
+      if (mk) markers.push({ name: mk, gds: [layer, datatype], ...box });
+      else {
+        const k = keepAs(layer, datatype);
+        if (k) extraGds.push({ name: k, gds: [layer, datatype], ...box });
+      }
+    };
 
     for (const b of cell.boxes ?? []) {
       const box = { x1: s(Math.min(b.x1, b.x2)), y1: s(Math.min(b.y1, b.y2)), x2: s(Math.max(b.x1, b.x2)), y2: s(Math.max(b.y1, b.y2)) };
@@ -486,10 +506,7 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       else {
         const pl = lookup(b.layer, b.datatype, "pin");
         if (pl) pins.push({ name: "", net: "", layer: pl, ...box });
-        else {
-          const mk = devMarkerTable.get(`${b.layer}/${b.datatype}`);
-          if (mk) markers.push({ name: mk, gds: [b.layer, b.datatype], ...box });
-        }
+        else other(b.layer, b.datatype, box);
       }
     }
 
@@ -513,10 +530,7 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       } else {
         const pl = lookup(p.layer, p.datatype, "pin");
         if (pl) for (const box of boxes) pins.push({ name: "", net: "", layer: pl, ...box });
-        else {
-          const mk = devMarkerTable.get(`${p.layer}/${p.datatype}`);
-          if (mk) for (const box of boxes) markers.push({ name: mk, gds: [p.layer, p.datatype], ...box });
-        }
+        else for (const box of boxes) other(p.layer, p.datatype, box);
       }
     }
 
@@ -530,6 +544,7 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       } else {
         const pl = lookup(p.layer, p.datatype, "pin");
         if (pl) for (const box of boxes) pins.push({ name: "", net: "", layer: pl, ...box });
+        else for (const box of boxes) other(p.layer, p.datatype, box);
       }
     }
 
@@ -573,6 +588,7 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       rules,
       notes: [],
       ...(markers.length ? { markers } : {}),
+      ...(extraGds.length ? { extraGds } : {}),
       ...(refs.length ? { refs, library } : {}),
     };
     done.set(cell.name, out);

@@ -216,9 +216,8 @@ transistors and GF180MCU's native `nfet_06v0_nvt`, drawn one finger per strip, i
 junction diodes (SKY130's 11 V ones and GF180MCU's N-well diodes `diode_nw2ps_03v3` and
 `_06v0` included), the poly, diffusion and well resistors, the MIM capacitors and the bipolars
 each package marks `signoff: true` (SKY130: `res_generic_po`, `res_generic_nd`,
-`res_generic_pd`, `res_high_po` and `res_xhigh_po` with the foundry's slot contacts (except at
-w = 0.35 and 0.69 µm, where Magic DRC flags rpm.1 on a lone resistor; the app names such an
-instance), `cap_mim_m3_1`, `cap_mim_m3_2`, the 5 V and 11 V junction diodes and the four
+`res_generic_pd`, `res_high_po` and `res_xhigh_po` with the foundry's slot contacts (at every
+width, 0.35 and 0.69 µm included), `cap_mim_m3_1`, `cap_mim_m3_2`, the 5 V and 11 V junction diodes and the four
 `npn_05v5`/`pnp_05v5` cells; GF180MCU: the four `*polyf_s`/`*polyf_u` resistors, the
 high-resistance `ppolyf_u_1k`, `_2k` and `_3k`, `nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`,
 `nwell`, the 2 fF, 1.5 fF and 1 fF MIM capacitors, the 3.3 V / 6 V nd2ps, pd2nw and nw2ps

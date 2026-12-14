@@ -75,12 +75,17 @@ test("unmapped layers are reported with what to do; derived ones are made again 
   assert.deepEqual(Object.keys(u), ["81/4", "125/44"]);
   assert.equal(u["81/4"].shapes, 2, "counted over the cell and the cell it places");
   assert.deepEqual(u["81/4"].cells.sort(), ["sub", "top"]);
-  assert.match(u["81/4"].fix, /81\/4 is not one of the SKY130 layout layers .*left out\. Map it to a layout layer here \(CLI: --map 81\/4=MET2\)/);
+  assert.match(u["81/4"].fix, /81\/4 is not one of the SKY130 layout layers .*its 2 shapes are kept as drawn and exported unchanged, but cannot be edited\. Map it to a layout layer here \(CLI: --map 81\/4=MET2\) to edit it\./);
+  // Kept as drawn: on the cell (and the cell it places) as GDS boxes, written back unchanged.
+  assert.deepEqual(r.layout.extraGds?.map((x) => x.gds), [[81, 4]]);
+  assert.deepEqual(r.layout.library?.sub.extraGds?.map((x) => x.gds), [[81, 4]]);
+  const again = importGds(exportGds(r.layout, { pdk: sky }), sky);
+  assert.equal(again.unmapped.find((x) => x.layer === 81 && x.datatype === 4)?.shapes, 2, "exported and read back");
   assert.equal(u["125/44"].name, "lvtn");
   assert.match(u["125/44"].fix, /only around the devices it generates/);
   assert.deepEqual(r.regenerated.map((x) => x.name), ["npc"]);
   assert.match(r.regenerated[0].fix, /^Nothing to do/);
-  assert.match(r.summary, /^Imported top: \d+ shapes, 1 placed cell; 3 shapes on 2 unmapped layers left out/);
+  assert.match(r.summary, /^Imported top: \d+ shapes, 1 placed cell; 3 shapes on unmapped layers kept as drawn \(not editable\)/);
 });
 
 test("a map reads an unmapped layer as a layout layer; bad maps and cells say what to do", () => {
@@ -130,9 +135,9 @@ test("the CLI reads a GDS as the editor would: unmapped layers with what to do, 
     const file = join(dir, "t.gds");
     writeFileSync(file, writeGds(sample()));
     const r = await runCli(["import-gds", file, "--pdk", "sky130"]);
-    assert.equal(r.code, 1, "left-out shapes and DRC violations fail");
+    assert.equal(r.code, 1, "DRC violations fail");
     assert.match(r.stdout, /^Imported top: /);
-    assert.match(r.stdout, /left out {2}81\/4: 81\/4 is not one of the SKY130 layout layers/);
+    assert.match(r.stdout, /unmapped {2}81\/4: 81\/4 is not one of the SKY130 layout layers/);
     assert.match(r.stdout, /derived {3}95\/20 \(npc\): Nothing to do/);
     assert.match(r.stdout, /DRC {7}Metal 2 is 0\.05 µm wide/);
     const j = JSON.parse((await runCli(["import-gds", file, "--pdk", "sky130", "--map", "81/4=met3,125/44=MET1", "--json"])).stdout);

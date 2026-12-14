@@ -431,6 +431,7 @@ export function runDrc(layout: LayoutCell, rules: DrcRules = layout.rules, opts:
       if (!inRegion(s) || s.role === "fill" || isPin(s)) continue;
       if (rule.only === "pmos" && !isPmosDiff(s, polys, pimps)) continue;
       if (rule.only === "tap" && !isTie(s)) continue;
+      if (rule.except === "tap" && isTie(s)) continue;
       if (rule.where && !idx(rule.where).query(s).some((o) => overlaps(o, s))) continue;
       const ends = rule.ends ?? rule.value;
       const reach = Math.max(rule.value, ends);

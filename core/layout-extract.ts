@@ -208,7 +208,14 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       continue;
     }
     const vertical = vcuts.length >= hcuts.length;
-    const use = (vertical ? vcuts : hcuts).sort((a, b) => a.a - b.a);
+    // Poly pieces that overlap or abut across the diffusion (a GDS polygon cut into rectangles)
+    // are one gate.
+    const use: typeof vcuts = [];
+    for (const c of (vertical ? vcuts : hcuts).sort((a, b) => a.a - b.a)) {
+      const last = use[use.length - 1];
+      if (last && c.a <= last.b) last.b = Math.max(last.b, c.b);
+      else use.push({ ...c });
+    }
     if (!use.length) {
       add(d, d);
       continue;
@@ -346,7 +353,13 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     const parts = roots.map((_, i) => (i === 0 ? label : `${label}#${i + 1}`));
     opens.push({ label, parts });
   }
+  // Automatic names never take a label's name (a schematic's own nets are often net1, net2…).
   let auto = 0;
+  const autoName = () => {
+    let n = `net${++auto}`;
+    while (labelRoots.has(n)) n = `net${++auto}`;
+    return n;
+  };
   for (const r of members.keys()) {
     const set = [...(labelsAt.get(r) ?? [])].sort();
     if (set.length) {
@@ -356,8 +369,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       const name = k <= 0 ? primary : `${primary}#${k + 1}`;
       nameOf.set(r, name);
       if (set.length > 1) shorts.push({ labels: set, net: name });
-    } else if (r === subRoot) nameOf.set(r, hasSubTap ? `net${++auto}` : "SUBSTRATE");
-    else nameOf.set(r, `net${++auto}`);
+    } else if (r === subRoot) nameOf.set(r, hasSubTap ? autoName() : "SUBSTRATE");
+    else nameOf.set(r, autoName());
   }
   const netOf = (p?: Piece) => (p ? nameOf.get(uf.find(p.idx))! : "?");
   const subName = nameOf.get(subRoot)!;
@@ -500,6 +513,26 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   }
   devices.push(...varactors);
 
+  // A resistor read from a GDS has no device behind it: the package device whose own marker
+  // layers (those the export writes and no mask or derived layer stands for: a poly resistor's
+  // body and implant markers) all lie over the body's middle, the one with the most of them.
+  const markedResistor = (b: Box): string | undefined => {
+    if (!markerIdx || !pdk?.layout) return undefined;
+    const here = new Set(markerIdx.query(b).filter((m) => contains(m, cx(b), cy(b))).map((m) => m.name));
+    if (!here.size) return undefined;
+    const drawn = new Set<string>();
+    for (const m of Object.values(pdk.layout.layers ?? {})) if (m) drawn.add(`${m.gds[0]}/${m.gds[1]}`);
+    for (const d of pdk.layout.derived ?? []) drawn.add(`${d.gds[0]}/${d.gds[1]}`);
+    let best: { id: string; n: number } | undefined;
+    for (const d of pdk.devices) {
+      if (d.kind !== "resistor") continue;
+      const own = (pdk.layout.devices?.[d.id]?.layers ?? []).filter((l) => !drawn.has(`${l.gds[0]}/${l.gds[1]}`)).map((l) => l.name);
+      if (!own.length || !own.every((n) => here.has(n))) continue;
+      if (!best || own.length > best.n) best = { id: d.id, n: own.length };
+    }
+    return best?.id;
+  };
+
   // Resistors
   let ri = 0;
   for (const b of bodies) {
@@ -524,7 +557,10 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       terms: { plus: netOf(pa), minus: netOf(pb), substrate: b.layer === "NWELL" ? subName : bodyOf(b) },
       bbox: b,
       ...(b.device ? { tag: b.device } : {}),
-      ...(ld ? { device: ld.device } : {}),
+      ...(ld ? { device: ld.device } : (() => {
+        const marked = markedResistor(b);
+        return marked ? { device: marked } : {};
+      })()),
     });
   }
 

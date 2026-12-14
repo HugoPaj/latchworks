@@ -145,9 +145,11 @@ test("large values go to a multiplier or to segments in series; constraints are 
 });
 
 test("withheld and listed values: a width the package withholds is refused with its reason; only listed widths are used", () => {
-  const sky = PDKS[0];
-  const dev = sky.devices.find((d) => d.kind === "resistor" && d.params.w.withheld && d.noise)!;
-  assert.ok(dev, "a sky130 resistor withholds widths");
+  // A stand-in: SKY130's high-resistance poly with its narrowest width withheld.
+  const base = PDKS[0];
+  const withhold = (d: PdkDevice): PdkDevice => ({ ...d, params: { ...d.params, w: { ...d.params.w, choices: d.params.w.choices!.filter((v) => v !== 0.35), withheld: { values: [0.35], reason: "a deck flags this width (a stand-in reason for this test)" } } } });
+  const sky: Pdk = { ...base, devices: base.devices.map((d) => (d.id === "res_high_po" ? withhold(d) : d)) };
+  const dev = sky.devices.find((d) => d.id === "res_high_po")!;
   const withheld = dev.params.w.withheld!.values[0];
   assert.throws(() => sizePassive(sky, dev.id, 5e3, { w: withheld }), (e: Error) => e instanceof PassiveSizeError && e.message.includes(dev.params.w.withheld!.reason.slice(0, 30)));
   for (const v of [10, 3e3, 1e6]) assert.ok(dev.params.w.choices!.includes(sizePassive(sky, dev.id, v).params.w), `${v} Ω`);

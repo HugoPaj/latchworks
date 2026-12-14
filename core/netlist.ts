@@ -5,7 +5,7 @@ import { parseIteratedName } from "./bus.ts";
 import { withheldValueWarning } from "./device-offer.ts";
 import { evalExpr, fmt } from "./expr.ts";
 import { opPlan } from "./oppoint.ts";
-import { defaultMonteCarloMode, findDevice, modelSetLines, monteCarloMode, statKeepsCorner, statLines, MONTE_CARLO_MODE_LABELS, type MonteCarloMode, type Pdk } from "./pdk.ts";
+import { defaultMonteCarloMode, findDevice, modelSetLines, monteCarloMode, statKeepsCorner, statLines, MONTE_CARLO_MODE_LABELS, type MonteCarloMode, type Pdk, type PdkDevice } from "./pdk.ts";
 import { applyLdeToLine, lengthSuffix } from "./pex-lde.ts";
 import { inductorModel } from "./layout-inductor.ts";
 import { buildHarmonicBalanceDirective } from "./simulators.ts";
@@ -953,6 +953,25 @@ export function withValue(circuit: Circuit, target: string, value: number): Circ
   };
 }
 
+/**
+ * The model or subcircuit names a device's SPICE line instantiates (its plain words after the
+ * instance name, in its simulation and LVS lines), as patterns over a lower-cased word: a name made from a parameter
+ * (`sky130_fd_pr__res_high_po_{w|p2}`) matches any word it can make.
+ */
+/** The words of a netlist's device lines (X, M, R, C, D, Q; not comments or dot lines) after each instance name, lower-cased. */
+export function deviceLineWords(text: string): string[] {
+  return [...new Set(text.split("\n").filter((l) => /^\s*[xmrcdq]/i.test(l)).flatMap((l) => l.trim().split(/\s+/).slice(1).map((w) => w.toLowerCase())))];
+}
+
+export function deviceModelNames(d: PdkDevice): RegExp[] {
+  // The LVS line too: an extraction names the device as the decks do (SKY130's per-width resistor
+  // subcircuits), which may not be the subcircuit the simulation line calls.
+  return [d.spice, d.lvs ?? ""]
+    .flatMap((t) => t.trim().split(/\s+/).slice(1))
+    .filter((w) => /^[a-z_](?:[\w.]|\{[^}=\s]*\})*$/i.test(w))
+    .map((w) => new RegExp(`^${w.toLowerCase().split(/\{[^}]*\}/).map((t) => t.replace(/[.]/g, "\\.")).join("[\\w.]+")}$`));
+}
+
 export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = {}): string {
   const sim = pdk.simulator.ngspice;
   const mcMode = opts.monteCarlo ? (opts.monteCarlo.mode ?? defaultMonteCarloMode(pdk)) : undefined;
@@ -974,6 +993,13 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
         if (id && pdk.devices.some((d) => d.id === id)) used.add(id);
       }
     }
+  }
+  // Any other subcircuit (a standard cell's) by the package models its instances name.
+  const rawModels = (circuit.rawSubckts ?? []).filter((r) => !/^\*\s*latchworks-devices:/m.test(r));
+  if (rawModels.length) {
+    // Device lines of every kind a package template may write (X, M, R, C, D, Q), not comments or dot lines.
+    const words = deviceLineWords(rawModels.join("\n"));
+    for (const d of pdk.devices) if (deviceModelNames(d).some((m) => words.some((w) => m.test(w)))) used.add(d.id);
   }
   for (const l of [...models, ...modelSetLines(pdk, used, cornerId, mcMode)]) lines.push(opts.modelsDir ? l.replaceAll("{models}", opts.modelsDir) : l);
   lines.push(`.temp ${fmt(opts.temperature ?? sim.temperature.default)}`);

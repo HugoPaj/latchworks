@@ -10,7 +10,7 @@
 // m (in parallel) or, for a resistor too long for one instance, segments in series. Pure; nothing
 // here names a PDK.
 
-import { pdkResistance } from "./device-noise.ts";
+import { pdkResistance, resistanceAt } from "./device-noise.ts";
 import { paramChoices, paramValueProblem, sizePairProblem, snapToParamStep } from "./device-offer.ts";
 import { eng } from "./format.ts";
 import type { Pdk, PdkCapacitance, PdkDevice, PdkParam } from "./pdk.ts";
@@ -175,9 +175,12 @@ export function sizePassive(pdk: Pdk, deviceRef: string, target: number, opts: P
   const mList = (lo: number) => (opts.m !== undefined ? [opts.m] : [...new Set([lo, lo + 1].filter((m) => m >= 1 && m <= mMax))]);
 
   if (dev.kind === "resistor") {
-    const r = dev.noise!.kind === "resistor" ? dev.noise!.resistance : null!;
+    const fit = dev.noise!.kind === "resistor" ? dev.noise!.resistance : null!;
     const maxSeg = Math.max(1, Math.floor(opts.maxSegments ?? 100));
-    const lFor = (w: number, unit: number) => (unit * Math.max(w - r.dw, 1e-3 * w) - r.rc) / r.rsh;
+    const lFor = (w: number, unit: number) => {
+      const r = resistanceAt(fit, w);
+      return (unit * Math.max(w - r.dw, 1e-3 * w) - r.rc) / r.rsh;
+    };
     // Widths: the one given, else the default and wider ones (for a value too small at the default width).
     const ws = wFixed !== undefined ? [wFixed] : pairs ? [...new Set(pairs.map((p) => p.w))] : W.list ? W.list : [W.def.default, ...Array.from({ length: 12 }, (_, k) => W.def.default * 2 ** (k + 1)).filter((x) => x <= W.hi), W.hi].map((x) => onOffer(W, x));
     for (const w of [...new Set(ws)]) {
@@ -276,7 +279,7 @@ export function sizePassive(pdk: Pdk, deviceRef: string, target: number, opts: P
   const model =
     dev.kind === "resistor"
       ? (() => {
-          const r = (dev.noise as Extract<NonNullable<PdkDevice["noise"]>, { kind: "resistor" }>).resistance;
+          const r = resistanceAt((dev.noise as Extract<NonNullable<PdkDevice["noise"]>, { kind: "resistor" }>).resistance, best.params.w ?? 0);
           return `R = (${r.rsh} Ω/sq · l + ${r.rc} Ω·µm) / (w ${r.dw < 0 ? `+ ${-r.dw}` : `− ${r.dw}`} µm) / m${best.segments > 1 ? ` × ${best.segments} in series` : ""}`;
         })()
       : `C = (${dev.capacitance!.areaFfPerUm2} fF/µm² · w·l + ${dev.capacitance!.perimFfPerUm} fF/µm · 2(w + l)${dev.capacitance!.fixedFf ? ` + ${dev.capacitance!.fixedFf} fF` : ""})${dev.capacitance!.multiplier === false ? "" : " · m"}`;

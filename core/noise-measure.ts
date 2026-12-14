@@ -16,7 +16,7 @@
 import { buildNetlist, type Circuit, type Instance } from "./netlist.ts";
 import { ELECTRON, mosNoise } from "./device-noise.ts";
 import { opPlan, readOp } from "./oppoint.ts";
-import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable } from "./pdk.ts";
+import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable, type PdkResistance } from "./pdk.ts";
 import type { LoadedPdk } from "./pdk-node.ts";
 
 /** Temperature of the measurement, °C. */
@@ -100,10 +100,17 @@ export function resistorSizes(dev: PdkDevice): { w: number; l: number }[] {
   return [{ w: w.default, l: l.default }, { w: w.default, l: l1 }, { w: w1, l: l.default }, { w: w1, l: l1 }];
 }
 
+/** Each other width the package offers (`choices`), at the two lengths of `resistorSizes`: a width the one fit misses gets its own. */
+export function resistorWidthSizes(dev: PdkDevice): { w: number; l: number }[] {
+  const base = resistorSizes(dev);
+  const ws = (dev.params.w?.choices ?? []).filter((w) => !base.some((s) => s.w === w));
+  return ws.flatMap((w) => [{ w, l: base[0].l }, { w, l: base[1].l }]);
+}
+
 export function resistorCircuit(dev: PdkDevice): Circuit {
   const plus = pin(dev, "plus"), minus = pin(dev, "minus");
   const instances: Instance[] = [];
-  resistorSizes(dev).forEach((s, k) => {
+  [...resistorSizes(dev), ...resistorWidthSizes(dev)].forEach((s, k) => {
     const conn: Record<string, string> = {};
     for (const p of dev.pins) conn[p.name] = "0";
     conn[plus] = `p${k}`;
@@ -316,17 +323,27 @@ export async function measureDeviceNoise(pdk: LoadedPdk, deviceId: string): Prom
   const dev = findDevice(pdk, deviceId);
   const how = `ngspice ${NGSPICE_VERSION} .noise of the ${pdk.manifest.name} ${pdk.version} models at ${NOISE_CELSIUS} °C`;
   if (dev.kind === "resistor") {
-    const sizes = resistorSizes(dev);
+    const sizes = resistorSizes(dev), extra = resistorWidthSizes(dev);
     const r = runNetlist(buildNetlist(resistorCircuit(dev), pdk, { temperature: NOISE_CELSIUS, save: "nets" }), pdk);
     const op = r.plots[0];
-    const ohms = sizes.map((_, k) => {
+    const all = [...sizes, ...extra].map((_, k) => {
       const i = columnOf(op, `i(vv${k})`);
       if (!i || !(Math.abs(i[0]) > 0)) throw new Error(`no current through size ${k + 1}`);
       return 0.1 / Math.abs(i[0]);
     });
+    const ohms = all.slice(0, sizes.length);
     const fit = resistanceFit(sizes, ohms);
-    const quality = `R within ${fit.errPct.toFixed(1)} % at W/L ${sizes.map((s) => `${s.w}/${s.l}`).join(", ")} µm (${ohms.map((o) => sig(o)).join(", ")} Ω)`;
-    const resistance = { rsh: fit.rsh, rc: fit.rc, dw: fit.dw };
+    // A width the fit misses by more than 1 % (models binned by width): R = (rsh·l + rc) / w there.
+    const widths: NonNullable<PdkResistance["widths"]> = [];
+    for (let k = 0; k < extra.length; k += 2) {
+      const [a, b] = [extra[k], extra[k + 1]], [ra, rb] = [all[sizes.length + k], all[sizes.length + k + 1]];
+      const off = Math.max(...[[a, ra], [b, rb]].map(([s, o]) => Math.abs((fit.rsh * (s as typeof a).l + fit.rc) / ((s as typeof a).w - fit.dw) / (o as number) - 1)));
+      if (off <= 0.01) continue;
+      const rsh = ((rb - ra) / (b.l - a.l)) * a.w;
+      widths.push({ w: a.w, rsh: sig(rsh), rc: sig(ra * a.w - rsh * a.l) });
+    }
+    const quality = `R within ${fit.errPct.toFixed(1)} % at W/L ${sizes.map((s) => `${s.w}/${s.l}`).join(", ")} µm (${ohms.map((o) => sig(o)).join(", ")} Ω)${widths.length ? `; w ${widths.map((x) => x.w).join(", ")} µm fitted on their own` : ""}`;
+    const resistance: PdkResistance = { rsh: fit.rsh, rc: fit.rc, dw: fit.dw, ...(widths.length ? { widths } : {}) };
     return { device: dev.id, noise: { kind: "resistor", resistance, celsius: NOISE_CELSIUS, measured: `${how.replace(".noise", "operating point")}; ${quality}` }, points: [], quality };
   }
   if (!["nmos", "pmos", "npn", "pnp"].includes(dev.kind)) throw new Error(`${dev.id} is a ${dev.kind}: only transistors and resistors carry noise data.`);
