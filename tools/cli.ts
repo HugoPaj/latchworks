@@ -2,7 +2,7 @@
 //
 //   node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
-//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
+//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|distributed|magic]] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -318,7 +318,7 @@ const USAGE = `Latchworks CLI
   new     <projectDir> --pdk <pdkId> [--name n]
           starts an empty project (one empty cell, top) in the folder, for harden, the MCP server or the app
   check   <projectDir> [--cell name] [--json]
-  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|magic]] [--json]
+  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex builtin|distributed|magic]] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
   signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -450,7 +450,8 @@ function cmdCheck(a: Args, io: Io): number {
   return errors ? 1 : 0;
 }
 
-export const PEX_KINDS = ["builtin", "magic"] as const;
+/** builtin: one R per net; distributed: each net as an RC network (built-in too); magic: the package's Magic deck. */
+export const PEX_KINDS = ["builtin", "distributed", "magic"] as const;
 export type PexKind = (typeof PEX_KINDS)[number];
 
 export interface PostLayout {
@@ -471,7 +472,8 @@ export interface PostLayout {
  * The extraction a post-layout run simulates in place of the laid-out devices: of the cell's
  * saved layout (the core of one placed in a harness or inside a pad ring), else of
  * a generated one, by the built-in extraction (which keeps a loop-gain analysis's probe as a
- * break) or by the package's Magic deck. Throws with what to do when Magic cannot run.
+ * break; `distributed` draws each net as an RC network instead of one R) or by the package's
+ * Magic deck. Throws with what to do when Magic cannot run.
  */
 export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob } = {}): PostLayout {
   const pdk = env.pdk as LoadedPdk;
@@ -519,12 +521,13 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
       summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${report.note?.startsWith("Magic's resistance extraction crashed") ? "; Magic's resistance extraction crashed on this layout, so it has the wiring capacitance only" : ""}${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with --pex builtin)" : ""}` },
     };
   }
-  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit, { observe: observedNets(cell.specs?.measurements ?? []) }) });
+  const distributed = opts.pex === "distributed";
+  const pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: backAnnotatePorts(circuit, { observe: observedNets(cell.specs?.measurements ?? []) }), ...(distributed ? { mode: "distributed" as const } : {}) });
   const breaks = (pex.loopBreaks ?? []).map((b) => b.probe);
   return {
     layout,
     transform: (c) => backAnnotate(c, pex),
-    summary: { layout: from, extraction: "builtin", loopBreaks: breaks, text: `the built-in extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${breaks.length ? `; loop probe ${breaks.join(", ")} kept as the loop's break` : ""}` },
+    summary: { layout: from, extraction: distributed ? "distributed" : "builtin", loopBreaks: breaks, text: `the built-in ${distributed ? "distributed " : ""}extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${breaks.length ? `; loop probe ${breaks.join(", ")} kept as the loop's break` : ""}` },
   };
 }
 
@@ -546,7 +549,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   if (!SIMULATOR_ENGINES.includes(engine)) throw new UsageError(`Unknown engine "${engine}". Choose ${SIMULATOR_ENGINES.join(", ")}.`);
   const corner = typeof a.flags.corner === "string" ? a.flags.corner : project.corner;
   const pexKind = (typeof a.flags.pex === "string" ? a.flags.pex : "builtin") as PexKind;
-  if (!PEX_KINDS.includes(pexKind)) throw new UsageError(`Unknown extraction "${pexKind}". Choose ${PEX_KINDS.join(" or ")} (with --post-layout).`);
+  if (!PEX_KINDS.includes(pexKind)) throw new UsageError(`Unknown extraction "${pexKind}". Choose ${PEX_KINDS.slice(0, -1).join(", ")} or ${PEX_KINDS[PEX_KINDS.length - 1]} (with --post-layout).`);
   if (a.flags.pex !== undefined && !a.flags["post-layout"]) throw new UsageError("--pex chooses the extraction of a post-layout run: add --post-layout.");
   if (pexKind === "magic") {
     const why = magicPexUnavailableReason(pdk);

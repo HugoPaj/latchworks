@@ -681,7 +681,10 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         pieces: mine.map((p) => ({ id: p.id, shape: p.shape, layer: p.layer, box: p.box })),
         cuts: ex.cuts.filter((c) => c.net === net).map((c) => ({ layer: c.layer, box: c.box, shape: c.shape })),
         pins,
-        terminals: terms.map((t) => ({ name: termNode(net, t.dev.id, t.role), box: t.dev.bbox })),
+        terminals: terms.map((t) => {
+          const mos = t.dev.kind === "nmos" || t.dev.kind === "pmos";
+          return { name: termNode(net, t.dev.id, t.role), box: t.dev.bbox, ...(mos ? (t.role === "gate" ? { at: "gate" as const, ...(t.dev.gates?.length ? { gates: t.dev.gates } : {}) } : { at: "diffusion" as const }) : {}) };
+        }),
         pieceCap: net === ground ? new Map() : pieceCap,
         tech,
         ...(opts.maxSegments !== undefined ? { maxSegments: opts.maxSegments } : {}),

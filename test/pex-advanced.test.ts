@@ -284,6 +284,72 @@ test("distributed: a finely meshed low-resistance wire keeps its whole resistanc
   assert.equal(distributedNet({ ...spec, minR: 5 }).nodes, 1);
 });
 
+test("distributed: a transistor's fingers are in parallel at its terminal", () => {
+  // Two diffusion fingers of one source, each contacted up to a metal strip fed in its middle.
+  const finger = (x: number) => ({ x1: x, y1: 0, x2: x + 500, y2: 500 });
+  const spec = {
+    net: "s",
+    portName: "s",
+    nodePrefix: "s_d",
+    pieces: [
+      { id: "m", shape: "m", layer: "MET1" as const, box: { x1: 0, y1: 0, x2: 10_000, y2: 500 } },
+      { id: "d1", shape: "d1", layer: "DIFF" as const, box: finger(0) },
+      { id: "d2", shape: "d2", layer: "DIFF" as const, box: finger(9500) },
+    ],
+    cuts: [0, 9500].map((x) => ({ layer: "CONT" as const, box: { x1: x + 150, y1: 150, x2: x + 350, y2: 350 } })),
+    pins: [{ x: 5000, y: 250, layer: "MET1" as const }],
+    terminals: [{ name: "s_M1_source", box: { x1: 0, y1: 0, x2: 10_000, y2: 500 }, at: "diffusion" as const }],
+    pieceCap: new Map<string, number>(),
+    tech: { layers: { MET1: { sheetRes: 1 }, CONT: { cutRes: 100 } } },
+    // An odd number of segments puts the port's node in the middle, so both fingers are alike.
+    maxSegments: 15,
+  };
+  const r = (s: typeof spec) => {
+    const net = distributedNet(s);
+    assert.equal(net.resistors.length, 1, JSON.stringify(net.resistors));
+    return net.resistors[0].r;
+  };
+  const one = r({ ...spec, terminals: [{ ...spec.terminals[0], box: finger(0) }] });
+  assert.ok(one > 100, `${one} Ω through one contact`);
+  close(r(spec), one / 2, 1e-9);
+  // Without saying where it meets the net, the terminal lands on one finger only.
+  close(r({ ...spec, terminals: [{ name: "s_M1_source", box: spec.terminals[0].box }] }), one, 1e-9);
+});
+
+test("distributed: a diode-connected transistor's drain stays on its diffusion, its gate on its poly", () => {
+  // Drain diffusion and gate poly of one net, joined above by a metal strip through two contacts.
+  const gate = { x1: 600, y1: 0, x2: 800, y2: 2000 };
+  const spec = {
+    net: "d",
+    portName: "d",
+    nodePrefix: "d_d",
+    pieces: [
+      { id: "diff", shape: "diff", layer: "DIFF" as const, box: { x1: 0, y1: 0, x2: 500, y2: 2000 } },
+      { id: "poly", shape: "poly", layer: "POLY" as const, box: { x1: 600, y1: -500, x2: 800, y2: 3000 } },
+      { id: "m", shape: "m", layer: "MET1" as const, box: { x1: 0, y1: 2600, x2: 800, y2: 3000 } },
+      { id: "mv", shape: "mv", layer: "MET1" as const, box: { x1: 0, y1: 1700, x2: 500, y2: 3000 } },
+    ],
+    cuts: [
+      { layer: "CONT" as const, box: { x1: 150, y1: 1750, x2: 350, y2: 1950 } },
+      { layer: "CONT" as const, box: { x1: 620, y1: 2700, x2: 780, y2: 2900 } },
+    ],
+    pins: [{ x: 250, y: 2800, layer: "MET1" as const }],
+    terminals: [
+      { name: "d_M1_drain", box: { x1: 0, y1: 0, x2: 1400, y2: 2000 }, at: "diffusion" as const },
+      { name: "d_M1_gate", box: { x1: 0, y1: 0, x2: 1400, y2: 2000 }, at: "gate" as const, gates: [gate] },
+    ],
+    pieceCap: new Map<string, number>(),
+    tech: { layers: { MET1: { sheetRes: 0.1 }, POLY: { sheetRes: 50 }, CONT: { cutRes: 100 } } },
+  };
+  const net = distributedNet(spec);
+  const drain = net.alias.get("d_M1_drain"), g = net.alias.get("d_M1_gate");
+  assert.ok(drain && g && drain !== g, `drain ${drain}, gate ${g}`);
+  // The contact and the poly run lie between the gate and the port; one contact, the drain's.
+  const path = (a: string) => net.resistors.filter((x) => x.a === a || x.b === a).reduce((s, x) => s + x.r, 0);
+  assert.ok(path(drain!) >= 100 && path(drain!) < 110, `drain ${path(drain!)} Ω`);
+  assert.ok(path(g!) > 100 + 50 * 2, `gate ${path(g!)} Ω`);
+});
+
 for (const id of listPdkIds()) {
   test(`[${id}] distributed extraction is a valid, connected netlist with the lumped totals`, () => {
     const pdk = loadPdk(id);

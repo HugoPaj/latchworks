@@ -28,8 +28,13 @@ export interface RcNetSpec {
   cuts: MeshCut[];
   /** Pins of the net: the port node sits at the first that lands on it. */
   pins: { x: number; y: number; layer?: LayerName }[];
-  /** Device terminals on the net: the node name the device uses and the device's outline. */
-  terminals: { name: string; box: Box }[];
+  /**
+   * Device terminals on the net: the node name the device uses and the device's outline. A
+   * transistor's terminal says where it meets the net (`at`): "gate" on the poly over each of its
+   * `gates` (its fingers), "diffusion" on its own diffusion of the net; the fingers are in
+   * parallel, so the terminal joins every finger and the current shares out over their contacts.
+   */
+  terminals: { name: string; box: Box; at?: "gate" | "diffusion"; gates?: Box[] }[];
   /** Capacitance to ground of each piece (aF). */
   pieceCap: Map<string, number>;
   tech?: ParasiticTech;
@@ -103,16 +108,40 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
       break;
     }
   }
-  // Terminals: the net's diffusion or poly at the device, else any of its wires there, else the nearest node.
+  // Terminals. A transistor's: every node of its own diffusion of the net, or the poly node of
+  // each gate finger, joined as one (its fingers in parallel); a diode-connected transistor's drain
+  // stays on its diffusion and its gate on its poly. Any other device's: the net's diffusion or poly
+  // at the device, else any of its wires there; in each case the nearest node when nothing is there.
   const termNode = new Map<string, number>();
+  const nodesOf = (segs: typeof mesh.segs) => segs.flatMap((s) => Array.from({ length: s.n }, (_, k) => s.first + k));
+  const grow = (b: Box, d: number) => ({ x1: b.x1 - d, y1: b.y1 - d, x2: b.x2 + d, y2: b.y2 + d });
   for (const t of spec.terminals) {
-    const box = { x1: t.box.x1 - 1, y1: t.box.y1 - 1, x2: t.box.x2 + 1, y2: t.box.y2 + 1 };
+    if (!n) break;
+    const box = grow(t.box, 1);
     const mx = (t.box.x1 + t.box.x2) / 2, my = (t.box.y1 + t.box.y2) / 2;
-    const segsAt = mesh.segs.filter((s) => (s.layer === "DIFF" || s.layer === "POLY") && touch(s.box, box));
-    const any = segsAt.length ? segsAt : mesh.segs.filter((s) => touch(s.box, box));
-    const inSegs = new Set(any.flatMap((s) => Array.from({ length: s.n }, (_, k) => s.first + k)));
-    const k = n ? nearest(mx, my, inSegs.size ? (q) => inSegs.has(q) : () => true) : -1;
-    if (k >= 0) termNode.set(t.name, k);
+    let join: number[] = [];
+    if (t.at === "gate") {
+      for (const g of t.gates?.length ? t.gates : [t.box]) {
+        const segs = mesh.segs.filter((s) => s.layer === "POLY" && touch(s.box, grow(g, 1)));
+        if (!segs.length) continue;
+        const inside = nodesOf(segs).filter((k) => mesh.x[k] >= g.x1 && mesh.x[k] <= g.x2 && mesh.y[k] >= g.y1 && mesh.y[k] <= g.y2);
+        if (inside.length) join.push(...inside);
+        else {
+          const set = new Set(nodesOf(segs));
+          join.push(nearest((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2, (q) => set.has(q)));
+        }
+      }
+    } else if (t.at === "diffusion") join = nodesOf(mesh.segs.filter((s) => s.layer === "DIFF" && touch(s.box, box)));
+    if (!join.length) {
+      const segsAt = mesh.segs.filter((s) => (t.at === "gate" ? s.layer === "POLY" : t.at === "diffusion" ? s.layer === "DIFF" : s.layer === "DIFF" || s.layer === "POLY") && touch(s.box, box));
+      const any = segsAt.length ? segsAt : mesh.segs.filter((s) => touch(s.box, box));
+      const inSegs = new Set(nodesOf(any));
+      join = [nearest(mx, my, inSegs.size ? (q) => inSegs.has(q) : () => true)];
+    }
+    join = join.filter((k) => k >= 0);
+    if (!join.length) continue;
+    for (const k of join.slice(1)) parent[find(k)] = find(join[0]);
+    termNode.set(t.name, join[0]);
   }
   if (port < 0) port = termNode.size ? [...termNode.values()][0] : 0;
 

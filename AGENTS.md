@@ -54,7 +54,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 ```
 node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
-node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|magic]] [--json]
+node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|distributed|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -731,7 +731,11 @@ is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.isl
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness or inside a pad ring, else a generated one, placing the saved layouts
 of the cells its blocks use, `blockLayouts`; a block the run simulates on an extracted view, an
-author's own extraction, is left out of a generated layout and keeps its view; `--pex magic` simulates the
+author's own extraction, is left out of a generated layout and keeps its view; `--pex distributed` simulates
+the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's terminal
+joins every finger of its own diffusion of the net, or the poly over each gate finger, so a many-fingered
+device's current shares out over all its contacts and a diode-connected one keeps drain and gate apart;
+lumped stays the default); `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
 (`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`ext2sim`, `extresist`, `ext2spice
