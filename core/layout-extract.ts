@@ -59,6 +59,11 @@ export interface ExtractedDevice {
   parts?: Box[];
   /** A transistor's own gate fingers (channel boxes): in a modgen its outline holds other devices' too. */
   gates?: Box[];
+  /**
+   * Where a terminal meets its net across the device, by role: a MOS varactor's plate on the poly of
+   * each of its fingers (its capacitance lies under all of them, not at one end of the comb).
+   */
+  plates?: Partial<Record<TermRole, Box[]>>;
   /** Schematic device id(s) the shapes were generated for, when known. */
   tag?: string;
   /** PDK device id recorded on the layout instance (when present). */
@@ -446,6 +451,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
         m: 1,
         terms: { plus: netOf(gt.polyPiece), minus: netOf(well), substrate: subName },
         bbox: { x1: gt.x1, y1: gt.y1, x2: gt.x2, y2: gt.y2 },
+        plates: { plus: [{ x1: gt.x1, y1: gt.y1, x2: gt.x2, y2: gt.y2 }] },
         ...(gt.poly.device ? { tag: gt.poly.device } : {}),
         ...(ld ? { device: ld.device } : {}),
       };
@@ -538,6 +544,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       fingers: Math.max(1, Math.floor(vs.length / 2)),
       terms: { plus, minus: minusGate?.terms.plus ?? "?", bulk: vs[0].terms.minus!, substrate: subName },
       bbox: bboxOf(vs.map((v) => v.bbox)),
+      plates: { plus: vs.filter((v) => v.terms.plus === plus).map((v) => v.bbox), minus: vs.filter((v) => v.terms.plus !== plus).map((v) => v.bbox) },
     };
     varactors.splice(0, varactors.length, ...varactors.filter((v) => !vs.includes(v)), one);
   }
@@ -770,6 +777,10 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       twin.m += 1;
       twin.parts = [...(twin.parts ?? [twin.bbox]), d.bbox];
       twin.bbox = bboxOf([twin.bbox, d.bbox]);
+      if (twin.plates || d.plates) {
+        const roles = new Set([...Object.keys(twin.plates ?? {}), ...Object.keys(d.plates ?? {})] as TermRole[]);
+        twin.plates = Object.fromEntries([...roles].map((r) => [r, [...(twin.plates?.[r] ?? []), ...(d.plates?.[r] ?? [])]]));
+      }
     } else merged.push(d);
   }
 

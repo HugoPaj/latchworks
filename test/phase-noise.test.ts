@@ -292,3 +292,31 @@ test("the result says what was modelled, and warns when the noise bandwidth is b
   const none = transientPhaseNoise(time, wave, { from: 0, injection: { ...injection, mos: 0, flicker: 0, fmaxHz: 1e10, flickerFmaxHz: null } });
   assert.match(none.warnings.join(" "), /Nothing in the circuit had noise/);
 });
+
+test("a package spiral inductor's loss is noise: its model as a block, 4kT/R across each of its resistors, its couplings kept", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const coil = { id: "LT", device: "inductor3", conn: { la: "p", lb: "n", lc: "vdd", sub: "0" }, params: { w: 6, s: 2.1, d: 150, nr: 4 } };
+  const circuit: Circuit = {
+    name: "tank",
+    subcircuits: [{ name: "cell_half", ports: ["a"], instances: [{ id: "L2", device: "inductor2", conn: { la: "a", lb: "0", sub: "0" } }] }],
+    instances: [coil, { id: "X1", block: "cell_half", nets: ["p"] }, { id: "X2", block: "cell_half", nets: ["n"] }, { id: "VDD", source: "voltage", conn: { p: "vdd", n: "0" }, dc: 1.2 }],
+    analyses: [{ type: "tran", step: 1e-12, stop: 1e-8 }],
+  };
+  const { circuit: noisy, injection } = injectPhaseNoise(circuit, pdk, { fmax: 1e11, scale: 1, celsius: 27, stop: 1e-8 });
+  assert.deepEqual([injection.inductors, injection.resistors, injection.pdkResistors], [2, 0, 0], "the coil at the top and the one in the block's definition, not their resistors one by one");
+  assert.deepEqual(injection.skipped, []);
+  const net = buildNetlist(noisy, pdk, { corner: pdk.simulator.ngspice.defaultCorner });
+  const head = /^\.subckt (lw_inductor3_\S+_pn) p n ct sub$/m.exec(net);
+  assert.ok(head, net.slice(0, 2000));
+  const sub = net.slice(head.index, net.indexOf(".ends", head.index));
+  const rs = sub.split("\n").filter((l) => /^R/.test(l));
+  assert.ok(rs.length > 4);
+  for (const r of rs) {
+    const [name, a, b] = r.split(/\s+/);
+    assert.match(sub, new RegExp(`^Ipn_${name.slice(1)} ${a} ${b} dc 0 trnoise\\(`, "m"), `noise across ${name}`);
+  }
+  assert.match(sub, /^K1 LB1 LB2 /m);
+  assert.match(net, new RegExp(`^XLT p n vdd 0 ${head[1]}$`, "m"));
+  // One definition per size, however many placements.
+  assert.equal(net.match(/^\.subckt lw_inductor2_\S+_pn /gm)?.length, 1);
+});

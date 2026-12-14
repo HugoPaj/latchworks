@@ -481,8 +481,10 @@ density, fill, the CLI, the MCP tools and the antenna/density parsers on capture
 the "fill … clean" and "Antenna" tests in `test/signoff-engine.test.ts` run the real decks;
 `app/test/finishing.e2e.ts` drives it in the UI (GF180MCU and IHP SG13G2). MIM capacitors
 are drawn from `layout.devices.<id>.mim`, MOS varactors from `mosVaractor` (one gate across an
-N-well tie) and `varactorPair` (two poly combs; the buried layer written around the well marks
-the core, and extraction measures w inside it), a Schottky diode from `schottky` (an n+ cathode
+N-well tie) and `varactorPair` (two poly combs, each bar contacted along its length and strapped on
+metal 2 with a via 1 over every finger; the buried layer written around the well marks the core,
+and extraction measures w inside it and keeps each plate's fingers, `ExtractedDevice.plates`;
+`test/dogfood-lc-vco.test.ts`), a Schottky diode from `schottky` (an n+ cathode
 and an unimplanted anode under the diode marker, a substrate ring around the deep N-well the
 package writes around that marker; `bareIn` exempts the anode from the implant rule). No device
 of the three packages is a placeholder now. A device a check cannot compare (`uncompared`: IHP's
@@ -776,7 +778,9 @@ author's own extraction, is left out of a generated layout and keeps its view; b
 it simulates the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's
 terminal joins every finger of its own diffusion of the net, or the poly over each gate finger, so a
 many-fingered device's current shares out over all its contacts and a diode-connected one keeps drain and gate
-apart; reduced to within 0.3 % of the unreduced network's figures); `--pex lumped` (`builtin`, its older name)
+apart; a varactor's terminal joins the poly of each of its plate's fingers, any other device the nearest node
+at each copy it was merged from, `parts`; a package inductor's model subcircuit is written before the
+extraction's own, `subcktSpice`; reduced to within 0.3 % of the unreduced network's figures); `--pex lumped` (`builtin`, its older name)
 one R and C per net, as `extractParasiticSubckt` does by default for the fast budget, net ranking and
 scaling built on it; the app's PEX drawer (Distributed RC by default), MCP `generate_and_verify_layout`
 `pexMode`, `layout_experiment`'s compare and the extracted view (`extractView`) take the same default.
@@ -939,8 +943,10 @@ risers and its units' own metal-2 risers widened as far as the neighbours allow
 (`widenColumns`), and cut arrays where its metals overlap (`arrayWideCuts`, `cutArrayIn`), all in
 `core/layout-generate.ts`. Inside the units, `widenDeviceWiring` widens a device's riser on metal 3
 and up (a foundry cell's) and grows each device via landing (the cut on a foundry pin, the
-riser-to-riser cut, a resistor head's via 1) on both metals into a cut array, each edit kept only
-when the built-in DRC around it finds nothing new (an IHP HBT's emitter: 48 Ω to 3.5 Ω at 2 µm).
+riser-to-riser cut, a resistor head's via 1, a MIM plate's way down) on both metals into a cut array,
+its cuts kept at their spacing from the cut layer's other cuts and from every layer the package keeps
+it apart from (`layerSpacing`: IHP's Via4 from the MIM beside a bottom plate's way down), each edit kept
+only when the built-in DRC around it finds nothing new (an IHP HBT's emitter: 48 Ω to 3.5 Ω at 2 µm).
 On every net, a device that already rises on the channel's metal 3 (a foundry cell's riser above its
 keep-out) runs straight up into its metal-3 track (`straightRisers`: diffusion terminals only, where
 no other net's metal 3 is within spacing and the built-in DRC around it finds nothing new), so the
@@ -1443,7 +1449,10 @@ from the steady-state tone, G_T, drain efficiency and PAE from the `supply_*` so
 loads and the Pout / PAE contours. `core/device-noise.ts` (pure): `sim.pnoise` has `planRuns` call `injectPhaseNoise`, which
 adds `trnoise` sources (times `scale`, taken off again) at the top level and inside every
 subcircuit: each resistor's 4kT/R (a package resistor's R from its measured `noise`), each MOSFET's
-white and 1/f drain noise and each bipolar's 2q·Ic, 2q·Ib and base 1/f noise. These are B-sources that follow the
+white and 1/f drain noise and each bipolar's 2q·Ic, 2q·Ib and base 1/f noise; a package spiral inductor
+becomes a block of its own model (`noisyCoil`: `inductorModel`'s R, L, C and K as a `<model>_pn`
+subcircuit, one per size, whose resistors get their 4kT/R, so the coil's and the substrate's loss is
+noise; `injection.inductors`). The device sources are B-sources that follow the
 device's current through the cycle, through a sense source in series with its drain or collector,
 read from the package's `noise` tables (`PdkDevice.noise`, with a MOSFET's oxide capacitance `cox` for the
 induced gate noise, from Cgg in strong inversion; measured with ngspice `.noise` by
@@ -1461,7 +1470,8 @@ Tests: `test/rf-roadmap.test.ts`, and `test/rf-roadmap-engine.test.ts` (the MOSV
 IHP VCO, a through load-pull against 1 − |Γ|², the PA on every PDK, an ideal LC oscillator against
 Leeson), `test/phase-noise.test.ts` and `test/phase-noise-engine.test.ts` (trnoise
 calibration, injected MOS noise against ngspice `.noise` on every PDK, the LC tank with its
-resistor at the top level, in a block and as a package resistor, a CMOS ring's thermal and 1/f
+resistor at the top level, in a block and as a package resistor, an LC oscillator on IHP's spiral
+inductor against kT·Re(Y)/(C²·A²·Δω²) from the coil's own loss, a CMOS ring's thermal and 1/f
 regions, the stored `noise` against a fresh measurement).
 
 ## Harmonic balance and Tauri backend parity

@@ -17,7 +17,8 @@
 //                           1/(π·f) at NAMP = 1, α = 1, whatever NT).
 // A B-source multiplies a unit source (rms 1) by the coefficient that gives the density.
 
-import type { Circuit, DeviceInstance, Instance, SourceInstance, Subcircuit } from "./netlist.ts";
+import type { BlockInstance, Circuit, DeviceInstance, Instance, InductorCoupling, PassiveInstance, SourceInstance, Subcircuit } from "./netlist.ts";
+import { inductorModel } from "./layout-inductor.ts";
 import { findDevice, type Pdk, type PdkDevice, type PdkDeviceNoise, type PdkMosNoiseTable, type PdkResistance } from "./pdk.ts";
 import { fmt } from "./expr.ts";
 
@@ -196,7 +197,9 @@ export interface PhaseNoiseInjection {
   scale: number;
   /** Parts given noise from an estimate, and why. */
   assumed: string[];
-  /** Parts left noiseless, and why (diodes, capacitors and inductors are noiseless by nature). */
+  /** The package's spiral inductors with 4kT/R in every resistor of their model (the coil's series and skin resistance, the substrate under it). */
+  inductors?: number;
+  /** Parts left noiseless, and why (diodes, capacitors and ideal inductors are noiseless by nature). */
   skipped: string[];
 }
 
@@ -216,6 +219,8 @@ interface Ctx {
   assumedDevices: Set<string>;
   /** Devices whose oxide capacitance was assumed (said once each). */
   assumedCox: Set<string>;
+  /** Spiral inductors' models rebuilt as blocks with their resistors' noise, by name. */
+  coils: Map<string, Subcircuit>;
 }
 
 const deviceParams = (dev: PdkDevice, inst: DeviceInstance) => {
@@ -381,6 +386,43 @@ function resistorSource(id: string, p: string, n: string, ohms: number, ctx: Ctx
   return { id: `pn_${safe(id)}`, source: "current", conn: { p, n }, dc: 0, trnoise: trnoiseFromDensity(ctx.o.scale * resistorNoiseDensity(ohms, ctx.o.celsius), ctx.o.fmax) };
 }
 
+/**
+ * A spiral inductor drawn as the package's coil, as a block of its model's own R, L, C and K with
+ * 4kT/R across every resistor: the coil's loss is the noise of an LC tank, which the model written
+ * as text (`{spiral}` in the netlister) would leave out. A string says why it could not be.
+ */
+function noisyCoil(inst: DeviceInstance, dev: PdkDevice, ctx: Ctx): BlockInstance | string {
+  if (!dev.spice.includes("{spiral}")) return "its model is not the package's drawn coil, so its loss has no noise here.";
+  const roles = ["plus", "minus", ...(dev.pins.some((p) => p.role === "centretap") ? ["centretap"] : []), "substrate"];
+  const pins = roles.map((r) => pinOf(dev, r));
+  if (pins.some((p) => !p || !inst.conn[p])) return "its pins could not be read, so its loss has no noise here.";
+  let model: ReturnType<typeof inductorModel>;
+  try {
+    model = inductorModel(ctx.pdk, dev, deviceParams(dev, inst));
+  } catch (e) {
+    return `${(e as Error).message} Its loss has no noise here.`;
+  }
+  const name = `${model.name}_pn`;
+  if (!ctx.coils.has(name)) {
+    const parts: PassiveInstance[] = [];
+    const couplings: InductorCoupling[] = [];
+    for (const line of model.lines.join("\n").split("\n")) {
+      const w = line.trim().split(/\s+/);
+      const kind = w[0]?.[0]?.toLowerCase();
+      if (kind === "r" || kind === "l" || kind === "c") parts.push({ id: w[0].slice(1), passive: kind, conn: { p: w[1], n: w[2] }, value: Number(w[3]) });
+      else if (kind === "k") couplings.push({ id: w[0].slice(1), l1: w[1], l2: w[2], k: Number(w[3]) });
+    }
+    if (!parts.length || parts.some((p) => !(p.value > 0)) || couplings.some((c) => !Number.isFinite(c.k))) return "its model could not be read, so its loss has no noise here.";
+    // Its resistors are the coil's, counted as one inductor, not as resistors of the circuit.
+    const before = ctx.summary.resistors;
+    const instances = injectList(parts, ctx, name) as Subcircuit["instances"];
+    ctx.summary.resistors = before;
+    ctx.coils.set(name, { name, ports: [...(roles.length === 4 ? ["p", "n", "ct"] : ["p", "n"]), "sub"], instances, couplings });
+  }
+  ctx.summary.inductors = (ctx.summary.inductors ?? 0) + 1;
+  return { id: inst.id, block: name, nets: pins.map((p) => inst.conn[p!]) };
+}
+
 function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string): Instance[] {
   const out: Instance[] = [];
   const where = (id: string) => (scope ? `${scope}/${id}` : id);
@@ -415,6 +457,14 @@ function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string)
       } else ctx.summary.skipped.push(`${where(devInst.id)} (${dev.id}): no measured resistance in the package, so no thermal noise. Run node tools/measure-noise.ts ${ctx.pdk.id} --write.`);
       continue;
     }
+    if (dev.kind === "inductor") {
+      const made = noisyCoil(devInst, dev, ctx);
+      if (typeof made === "string") {
+        out.push(inst);
+        ctx.summary.skipped.push(`${where(devInst.id)} (${dev.id}): ${made}`);
+      } else out.push(made);
+      continue;
+    }
     if (!ctx.o.devices || (dev.kind !== "nmos" && dev.kind !== "pmos" && dev.kind !== "npn" && dev.kind !== "pnp")) {
       out.push(inst);
       continue;
@@ -439,7 +489,7 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
   const nt = 1 / (2 * opts.fmax);
   const ntf = Math.max(nt, opts.stop > 0 ? opts.stop / FLICKER_MAX_SAMPLES : nt);
   const summary: PhaseNoiseInjection = { resistors: 0, pdkResistors: 0, mos: 0, bjt: 0, flicker: 0, gateBase: 0, fmaxHz: opts.fmax, flickerFmaxHz: null, extraDensity: null, scale: opts.scale, assumed: [], skipped: [] };
-  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true, gateBaseNoise: opts.gateBaseNoise ?? true }, nt, ntf, summary, assumedDevices: new Set(), assumedCox: new Set() };
+  const ctx: Ctx = { pdk, o: { fmax: opts.fmax, scale: opts.scale, celsius: opts.celsius, stop: opts.stop, devices: opts.devices ?? true, flicker: opts.flicker ?? true, gateBaseNoise: opts.gateBaseNoise ?? true }, nt, ntf, summary, assumedDevices: new Set(), assumedCox: new Set(), coils: new Map() };
   const subcircuits: Subcircuit[] = (circuit.subcircuits ?? []).map((s) => ({ ...s, instances: injectList(s.instances, ctx, s.name) as Subcircuit["instances"] }));
   const instances = injectList(circuit.instances, ctx, "");
   if (opts.extra && opts.extra.density > 0) {
@@ -448,5 +498,6 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
   }
   if (summary.flicker) summary.flickerFmaxHz = 1 / (2 * ntf);
   if (circuit.rawSubckts?.length) summary.skipped.push(`${circuit.rawSubckts.length} SPICE block${circuit.rawSubckts.length > 1 ? "s" : ""} written as text: noiseless (their parts cannot be read).`);
-  return { circuit: { ...circuit, instances, ...(circuit.subcircuits ? { subcircuits } : {}) }, injection: summary };
+  const all = [...subcircuits, ...ctx.coils.values()];
+  return { circuit: { ...circuit, instances, ...(all.length ? { subcircuits: all } : {}) }, injection: summary };
 }

@@ -411,7 +411,7 @@ export function transientPhaseNoise(time: ArrayLike<number>, wave: ArrayLike<num
   const inj = opts.injection;
   if (inj) {
     if (inj.fmaxHz < 2 * fOsc) warnings.push(`The noise bandwidth (${inj.fmaxHz.toPrecision(3)} Hz) is below twice the oscillation frequency: the noise around f0 and its harmonics, which sets the 1/Δf² phase noise, is left out. Raise the bandwidth or leave it empty.`);
-    if (!inj.resistors && !inj.pdkResistors && !inj.mos && !inj.bjt && !inj.extraDensity) warnings.push("Nothing in the circuit had noise: the result is the simulator's numerical noise. Draw the resistors and transistors whose noise counts, or give an extra density.");
+    if (!inj.resistors && !inj.pdkResistors && !inj.inductors && !inj.mos && !inj.bjt && !inj.extraDensity) warnings.push("Nothing in the circuit had noise: the result is the simulator's numerical noise. Draw the resistors and transistors whose noise counts, or give an extra density.");
     if (inj.flickerFmaxHz !== null && inj.flickerFmaxHz < fOsc) warnings.push(`The 1/f sources stop at ${inj.flickerFmaxHz.toPrecision(3)} Hz (their sample count is bounded): enough for the 1/f³ region, not for 1/f noise near f0.`);
   }
   const fom = opts.pdcW !== undefined && opts.pdcW > 0 ? at.map((a) => ({ offset: a.offset, dB: a.dbcHz - 20 * Math.log10(fOsc / a.offset) + 10 * Math.log10(opts.pdcW! / 1e-3) })) : null;

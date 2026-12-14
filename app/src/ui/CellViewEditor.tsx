@@ -86,7 +86,7 @@ export function CellViewEditorBody() {
                   <button className="ghost small" title="Extract the layout again and replace this view" onClick={() => void reextract(view)}>Re-extract</button>
                 )}
                 {view.kind === "spice" && (
-                  <button className="ghost small" title="Write the cell's ports on the .subckt line" onClick={() => save({ code: rewriteSubcktPorts(view.code, cell.name, cellPorts(cell).map((p) => p.name)) })} disabled={!cellPorts(cell).length || !!sync?.ok}>
+                  <button className="ghost small" title="Write the cell's ports on the .subckt line" onClick={() => save({ code: rewriteSubcktPorts(view.code, cell.name, cellPorts(cell).map((p) => p.name), view.subckt) })} disabled={!cellPorts(cell).length || !!sync?.ok}>
                     Use the cell's ports
                   </button>
                 )}

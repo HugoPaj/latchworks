@@ -225,6 +225,42 @@ test("ideal LC oscillator: the resistor's noise at the top level, inside a block
   }
 });
 
+test("an LC oscillator on IHP's spiral inductor: the coil's own loss gives kT·Re(Y)/(C²·A²·Δω²)", { skip: !ids.includes("ihp-sg13g2") ? "IHP SG13G2 not selected" : skipFor(loadPdk("ihp-sg13g2")) }, async (t) => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const coil = findDevice(pdk, "inductor2");
+  const conn = { la: "a", lb: "0", sub: "0" };
+  // The coil's admittance from an AC run of its model; the tank resonates where C cancels its susceptance.
+  const c = 3.9e-12;
+  const ac: Circuit = { name: "coil", instances: [{ id: "LC", device: coil.id, conn }, { id: "IA", source: "current", conn: { p: "0", n: "a" }, dc: 0, ac: { mag: 1 } }], analyses: [{ type: "ac", scale: "lin", points: 2001, start: 1e9, stop: 5e9 }] };
+  const plot = runNetlist(buildNetlist(ac, pdk, { corner: pdk.simulator.ngspice.defaultCorner }), pdk).plots[0];
+  const col = (re: RegExp) => plot.variables.findIndex((v) => re.test(v.name));
+  const fi = col(/^freq/i), ai = col(/^v\(a\)$/i);
+  const f = [...plot.data[fi]];
+  const y = f.map((_, i) => { const re = plot.data[ai][i], im = plot.imag![ai][i], m = re * re + im * im; return { g: re / m, b: -im / m }; });
+  const k = y.findIndex((v, i) => i > 0 && y[i - 1].b + 2 * Math.PI * f[i - 1] * c < 0 && v.b + 2 * Math.PI * f[i] * c >= 0);
+  assert.ok(k > 0, "the coil resonates with C between 1 and 5 GHz");
+  const f0 = f[k], g = y[k].g;
+  // A noiseless cubic negative conductance half again the coil's loss; the coil is the only noise.
+  const amplitude = 0.5, g1 = 1.5 * g, g3 = ((4 / 3) * (g1 - g)) / (amplitude * amplitude);
+  const sim = { tran: true, stop: 1.05e-6, step: 4e-12, op: false, uic: true, ic: [{ net: "out", value: 0.4 }], options: { maxStep: 4e-12 }, pnoise: { on: true, output: "out", settle: 5e-8, scale: 10, offsets: [2e7, 5e7, 1e8] } };
+  const { cell, env } = drawCell(pdk, "coilvdp", sim as never, [
+    { proto: { kind: "device", name: "LC", device: coil.id, params: {} } as never, nets: { la: "out", lb: "0", sub: "0" } },
+    { proto: { kind: "cap", name: "C1", value: c }, nets: { p: "out", n: "0" } },
+    { proto: { kind: "bsource", name: "B1", behavKind: "current", expr: `-${g1}*V(out)+${g3}*V(out)^3` } as never, nets: { p: "out", n: "0" } },
+  ]);
+  const plan = planRuns(cell, env, { corner: pdk.simulator.ngspice.defaultCorner });
+  const inj = plan.runs[0].pnoise!.injection!;
+  assert.deepEqual([inj.inductors, inj.resistors, inj.pdkResistors], [1, 0, 0]);
+  const out = await runPlannedHeadless(plan.runs[0], pdk);
+  const pn = out.phaseNoise;
+  assert.ok(pn, `${out.warnings.join("; ")}${out.log}`);
+  assert.ok(Math.abs(pn.fOsc / f0 - 1) < 0.02, `oscillates at ${pn.fOsc} Hz, the tank resonates at ${f0} Hz`);
+  const err = pn.at.map((a) => a.dbcHz - lcTankPhaseNoise(1 / g, c, pn.amplitude, a.offset));
+  t.diagnostic(`f0 ${(f0 / 1e9).toFixed(3)} GHz, Rp ${(1 / g).toFixed(1)} Ω, A ${pn.amplitude.toFixed(3)} V: L − theory ${err.map((e) => e.toFixed(2)).join(", ")} dB at ${pn.at.map((a) => a.offset).join(", ")} Hz`);
+  const mean = err.reduce((sum, e) => sum + e, 0) / err.length;
+  assert.ok(Math.abs(mean) < 2.5, `L(Δf) − theory ${err.map((e) => e.toFixed(2)).join(", ")} dB`);
+});
+
 /** A five-stage CMOS ring with a load capacitor per stage and no resistor at all. */
 function ring(pdk: LoadedPdk, size: { wn: number; wp: number; l: number }, sim: Record<string, unknown>) {
   const n = findDevice(pdk, "nmos"), p = findDevice(pdk, "pmos");

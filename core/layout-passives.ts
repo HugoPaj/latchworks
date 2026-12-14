@@ -484,20 +484,29 @@ export function pairVaractorUnit(rules: DrcRules, id: string, dev: PdkDevice, ne
   const m1e = g.enc("CONT", "MET1", 0);
   const m1s = ceilGrid(Math.max(0, ((rules.minWidth.MET1 ?? 0) - cut) / 2), grid);
   const pitch = ceilGrid(cut + cs, grid);
-  const bar = (x1: number, x2: number, y1: number, net: string) => {
+  const v = 2 * lam;
+  // A bar is contacted along its length under one metal-1 strap, as the foundry's cell draws it, and
+  // strapped on metal 2 with a via 1 over each of its fingers: a comb of ten 0.8 µm fingers is 20 µm
+  // long, and its minimum-width metal 1 alone, fed from one end, is over 13 Ω (enough to stop an LC
+  // oscillator whose tank the varactor tunes).
+  const bar = (x1: number, x2: number, y1: number, net: string, fingers: number[]) => {
     g.r("POLY", x1, y1, x2, y1 + bh, net, "bar");
     const n = Math.max(1, Math.floor((x2 - x1 - 2 * pe - cut) / pitch) + 1);
     const x0 = snapGrid((x1 + x2 - (n - 1) * pitch - cut) / 2, grid);
     const yc = snapGrid(y1 + (bh - cut) / 2, grid);
     for (let i = 0; i < n; i++) g.r("CONT", x0 + i * pitch, yc, x0 + i * pitch + cut, yc + cut, net, "contact");
     g.r("MET1", x0 - m1e, yc - m1s, x0 + (n - 1) * pitch + cut + m1e, yc + cut + m1s, net, "strap");
-    return snapGrid(y1 + bh / 2, grid);
+    const y = snapGrid(y1 + bh / 2, grid);
+    const xs = fingers.map((x) => snapGrid(x + L / 2, grid));
+    for (const x of xs) g.via1(x, y, net);
+    if (xs.length > 1) g.r("MET2", xs[0] - v, y - v, xs[xs.length - 1] + v, y + v, net, "strap");
+    return y;
   };
   const px = Array.from({ length: nx }, (_, k) => fx(2 * k)), mx = Array.from({ length: nx }, (_, k) => fx(2 * k + 1));
   for (const x of px) g.r("POLY", x, -pa, x + L, m + W, g1, "gate");
   for (const x of mx) g.r("POLY", x, H - m - W, x + L, H + pa, g2, "gate");
-  const by = bar(px[0], px[nx - 1] + L, -pa - bh, g1);
-  const ty = bar(mx[0], mx[nx - 1] + L, H + pa, g2);
+  const by = bar(px[0], px[nx - 1] + L, -pa - bh, g1, px);
+  const ty = bar(mx[0], mx[nx - 1] + L, H + pa, g2, mx);
   // The well contacts on both sides, each with a via 1 at its middle, joined on metal 2.
   const column = (x: number) => {
     const n = Math.max(1, Math.floor((H - 2 * (m + ce) - cut) / pitch) + 1);
@@ -510,7 +519,6 @@ export function pairVaractorUnit(rules: DrcRules, id: string, dev: PdkDevice, ne
   const wx = column(m + ce), wr = column(X - m - ce - cut);
   g.via1(wx, cym, wn);
   g.via1(wr, cym, wn);
-  const v = 2 * lam;
   g.r("MET2", wx - v, cym - v, wr + v, cym + v, wn, "strap");
   // Well contacts in the bands: below each minus finger, above each plus finger, on a metal-1 strip
   // from one side column to the other.
@@ -527,11 +535,9 @@ export function pairVaractorUnit(rules: DrcRules, id: string, dev: PdkDevice, ne
   const m2s = rules.minSpacing.MET2 ?? 3 * lam;
   const gx = snapGrid(wx - v - m2s - lam - v, grid);
   const p1 = snapGrid(px[0] + L / 2, grid);
-  g.via1(p1, by, g1);
   g.r("MET2", gx - v, by - v, p1 + v, by + v, g1, "strap");
   g.column(g1, gx - v, by - v, [{ device: id, pin: plus }]);
   const p2 = snapGrid(mx[nx - 1] + L / 2, grid);
-  g.via1(p2, ty, g2);
   g.column(g2, p2 - v, ty - v, [{ device: id, pin: minus }]);
   const de = ceilGrid(rec.wellEnclosure, grid);
   g.r("NWELL", -de, -de, X + de, H + de, wn, "well");

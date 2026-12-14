@@ -702,7 +702,9 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
         pins,
         terminals: terms.map((t) => {
           const mos = t.dev.kind === "nmos" || t.dev.kind === "pmos";
-          return { name: termNode(net, t.dev.id, t.role), box: t.dev.bbox, ...(mos ? (t.role === "gate" ? { at: "gate" as const, ...(t.dev.gates?.length ? { gates: t.dev.gates } : {}) } : { at: "diffusion" as const }) : {}) };
+          // Any other device: on its plates' poly at each finger (a varactor), else at each copy drawn apart.
+          const plates = mos ? undefined : t.dev.plates?.[t.role];
+          return { name: termNode(net, t.dev.id, t.role), box: t.dev.bbox, ...(mos ? (t.role === "gate" ? { at: "gate" as const, ...(t.dev.gates?.length ? { gates: t.dev.gates } : {}) } : { at: "diffusion" as const }) : plates?.length ? { at: "gate" as const, gates: plates } : t.dev.parts && t.dev.parts.length > 1 ? { parts: t.dev.parts } : {}) };
         }),
         pieceCap: net === ground ? new Map() : pieceCap,
         tech,
@@ -936,12 +938,22 @@ function subcktSpice(subckt: Subcircuit, ground: string, pdk: Pdk, head: string[
   const to = text.findIndex((l, i) => i > from && l.startsWith(`.ends ${name}`));
   // The netlister writes each transistor's measured LDE (`DeviceInstance.lde`) over its template's `sa=…`.
   const body = text.slice(from, to + 1);
+  // The models the netlister writes beside it (a spiral inductor's, one per measured size): the
+  // extraction's devices reference them, so they go with it.
+  const models: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (i === from || !/^\.subckt\s/i.test(text[i])) continue;
+    const end = text.findIndex((l, j) => j > i && /^\.ends\b/i.test(l));
+    if (end < 0) break;
+    models.push(...text.slice(i, end + 1));
+    i = end;
+  }
   const lines = [
     ...head,
     `* ${instances.filter((i) => "passive" in i && i.passive === "r").length} parasitic resistors, ${instances.filter((i) => "passive" in i && i.passive === "c").length} parasitic capacitors`,
     `${PEX_DEVICES_TAG} ${[...new Set(instances.filter((i): i is DeviceInstance => "device" in i).map((i) => i.device))].join(" ")}`,
   ];
-  return [...lines, ...body].join("\n") + "\n";
+  return [...lines, ...models, ...body].join("\n") + "\n";
 }
 
 // ---------- back-annotation ----------

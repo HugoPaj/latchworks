@@ -1524,7 +1524,11 @@ function widenDeviceWiring(rules: DrcRules, cell: LayoutCell, wide: Map<string, 
       const reach = grow(bboxOf(arr), space);
       const hit = (k: Box) => k.x1 < reach.x2 && k.x2 > reach.x1 && k.y1 < reach.y2 && k.y2 > reach.y1;
       const stay = all().filter((k) => k.layer === v.layer && !gone.has(k) && hit(k));
-      const clear = arr.filter((k) => stay.every((o) => gapOf(k, o) >= space));
+      // And from every other layer the package keeps the cut apart from (IHP's Via4 from a MIM
+      // capacitor's plate, beside which a bottom plate's way down stands).
+      const apart = (rules.layerSpacing ?? []).filter((r) => !r.aOn && !r.bType && !r.bOutside && (r.a === v.layer) !== (r.b === v.layer));
+      const kept = apart.flatMap((r) => all().filter((o) => o.layer === (r.a === v.layer ? r.b : r.a)).map((o) => ({ o, d: r.value })));
+      const clear = arr.filter((k) => stay.every((o) => gapOf(k, o) >= space) && kept.every(({ o, d }) => gapOf(k, o) >= d));
       if (clear.length < 2) return changed.length ? bboxOf(changed) : null;
       // The array's cuts belong to the device, like the cut they replace.
       shapes = shapes.filter((k) => !gone.has(k));

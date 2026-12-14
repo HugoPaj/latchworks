@@ -240,11 +240,17 @@ export function freeViewId(cell: Pick<Cell, "views">, base: string): string {
   for (let i = 2; ; i++) if (!taken.has(`${b}${i}`)) return `${b}${i}`;
 }
 
-/** SPICE text with its first `.subckt` line's ports replaced by `ports` (its name and parameters kept); a `.subckt` line is added when there is none. */
-export function rewriteSubcktPorts(code: string, cellName: string, ports: string[]): string {
+/**
+ * SPICE text with the `.subckt` line of `subckt` (else the first one) given `ports` (its name and
+ * parameters kept); a `.subckt` line is added when there is none. An extracted view may define
+ * models before its own subcircuit (a package inductor's), so the view's `subckt` names the line.
+ */
+export function rewriteSubcktPorts(code: string, cellName: string, ports: string[], subckt?: string): string {
   const names = ports.map((n) => n.replace(/\[(\d+)\]$/, "_$1").replace(/[^A-Za-z0-9_]/g, "_"));
   const lines = code.split("\n");
-  const at = lines.findIndex((l) => /^\s*\.subckt\s+/i.test(l));
+  const isSub = (l: string) => /^\s*\.subckt\s+/i.test(l);
+  const named = subckt ? lines.findIndex((l) => isSub(l) && l.trim().split(/\s+/)[1]?.toLowerCase() === subckt.toLowerCase()) : -1;
+  const at = named >= 0 ? named : lines.findIndex(isSub);
   if (at < 0) return [`.subckt ${ident(cellName)} ${names.join(" ")}`, code.trimEnd(), `.ends ${ident(cellName)}`, ""].join("\n");
   const tokens = lines[at].trim().split(/\s+/);
   const params = tokens.slice(2).filter((t, i, all) => t.includes("=") || /^params?:$/i.test(t) || all.slice(0, i).some((x) => x.includes("=") || /^params?:$/i.test(x)));

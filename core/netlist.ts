@@ -351,6 +351,42 @@ export function resolveValue(v: Value, pdk: Pdk): number {
 }
 
 /** The device's line, after a comment for each value the package withholds (it simulates; it cannot be laid out). */
+/**
+ * Raw subcircuit texts with every `.subckt … .ends` block that an earlier text already defines
+ * word for word left out: two blocks' extracted views that place the same package inductor each
+ * carry its model (core/pex.ts), and SPICE takes one definition of a name.
+ */
+function withoutRepeatedSubckts(raws: string[]): string[] {
+  const seen = new Set<string>();
+  return raws.map((raw) => {
+    const lines = raw.split("\n");
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*\.subckt\s/i.test(lines[i])) {
+        out.push(lines[i]);
+        continue;
+      }
+      const end = lines.findIndex((l, j) => j > i && /^\s*\.(ends|subckt)\b/i.test(l));
+      // A block that holds another (nested) is kept as it is, to its own `.ends`.
+      if (end < 0 || !/^\s*\.ends\b/i.test(lines[end])) {
+        let depth = 0, j = i;
+        for (; j < lines.length; j++) {
+          if (/^\s*\.subckt\s/i.test(lines[j])) depth++;
+          else if (/^\s*\.ends\b/i.test(lines[j]) && --depth === 0) break;
+        }
+        out.push(...lines.slice(i, j + 1));
+        i = j;
+        continue;
+      }
+      const block = lines.slice(i, end + 1).map((l) => l.trim()).join("\n");
+      if (!seen.has(block)) out.push(...lines.slice(i, end + 1));
+      seen.add(block);
+      i = end;
+    }
+    return out.join("\n");
+  });
+}
+
 function deviceLines(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string, extraSubckts?: string[]): string[] {
   const dev = findDevice(pdk, inst.device);
   const params: Record<string, number> = {};
@@ -1022,7 +1058,7 @@ export function buildNetlist(circuit: Circuit, pdk: Pdk, opts: NetlistOptions = 
   const globals = (circuit.globals ?? []).filter((g) => g !== circuit.ground);
   if (globals.length) lines.push(`.global ${globals.join(" ")}`);
 
-  const extraSubckts: string[] = [...(circuit.rawSubckts ?? [])];
+  const extraSubckts: string[] = withoutRepeatedSubckts(circuit.rawSubckts ?? []);
   const subLines: string[] = [];
   for (const sub of circuit.subcircuits ?? []) {
     const pStr = sub.params && Object.keys(sub.params).length

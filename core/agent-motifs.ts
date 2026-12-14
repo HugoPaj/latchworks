@@ -13,6 +13,7 @@ import { connectivity, type Connectivity } from "./model/connectivity.ts";
 import { cellPorts, localPins, supplyNetName, type Env } from "./model/symbols.ts";
 import { defaultCellView } from "./model/cell-views.ts";
 import { cleanNetName, type Cell, type Part, type Project, type Volt } from "./model/types.ts";
+import { inductorOffer } from "./layout-inductor.ts";
 
 export interface DigestCompactIssue {
   id: string;
@@ -30,6 +31,8 @@ export interface DigestDevice {
   value?: string;
   /** pin -> net */
   pins: Record<string, string>;
+  /** What the size gives, where the package can say: a spiral inductor's L, R, Q and self-resonance. */
+  about?: string;
 }
 
 export interface AnalogMotif {
@@ -101,6 +104,9 @@ function deviceDigest(part: Part, conn: Connectivity, env: Env): DigestDevice {
     for (const [k, v] of Object.entries(part.params ?? {})) params[k] = sig(v);
     for (const [k, v] of Object.entries(part.paramExprs ?? {})) params[k] = v;
     out.params = params;
+    // Not when a size is an expression: the numbers stored beside it may be stale.
+    const coil = dev?.kind === "inductor" && !Object.keys(part.paramExprs ?? {}).length ? inductorOffer(env.pdk, dev.id, part.params ?? {}) : null;
+    if (coil) out.about = coil.text;
   } else if (part.kind === "res" || part.kind === "cap" || part.kind === "ind") {
     const unit = { res: "Ω", cap: "F", ind: "H" }[part.kind];
     out.value = part.valueExpr ?? (part.value !== undefined ? engNum(part.value, unit) : "default");
@@ -405,9 +411,11 @@ export function formatDigestText(d: CircuitDigest): string {
   if (d.views?.length) L.push(`Views: ${d.views.map((v) => `${v.id} (${v.kind}${v.subckt ? `, .subckt ${v.subckt}` : ""})${v.default ? ": a block of this cell netlists it, the cell having no schematic" : ""}`).join("; ")}`);
   L.push(`## Devices (${d.devices.length}) · ${d.nets.count} nets`);
   for (const dv of d.devices) {
-    const params = dv.params ? Object.entries(dv.params).filter(([k]) => ["w", "l", "nf", "m"].includes(k) || dv.kind === "block").map(([k, v]) => `${k}=${fmtParam(v)}`).join(" ") : "";
+    // Every size the device has (an inductor's s, d and nr, a varactor's nx), the usual four first.
+    const first = ["w", "l", "nf", "m"], rank = (k: string) => (first.includes(k) ? first.indexOf(k) : first.length);
+    const params = dv.params ? Object.entries(dv.params).sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${fmtParam(v)}`).join(" ") : "";
     const pins = Object.entries(dv.pins).map(([k, v]) => `${k}:${v}`).join(" ");
-    L.push(`- ${dv.name} ${dv.device ?? dv.kind}${params ? ` ${params}` : ""}${dv.value ? ` ${dv.value}` : ""} [${pins}]`);
+    L.push(`- ${dv.name} ${dv.device ?? dv.kind}${params ? ` ${params}` : ""}${dv.value ? ` ${dv.value}` : ""} [${pins}]${dv.about ? ` (${dv.about})` : ""}`);
   }
   if (d.motifs.length) {
     L.push(`## Motifs`);

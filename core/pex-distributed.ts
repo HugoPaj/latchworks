@@ -34,7 +34,7 @@ export interface RcNetSpec {
    * `gates` (its fingers), "diffusion" on its own diffusion of the net; the fingers are in
    * parallel, so the terminal joins every finger and the current shares out over their contacts.
    */
-  terminals: { name: string; box: Box; at?: "gate" | "diffusion"; gates?: Box[] }[];
+  terminals: { name: string; box: Box; at?: "gate" | "diffusion"; gates?: Box[]; parts?: Box[] }[];
   /** Capacitance to ground of each piece (aF). */
   pieceCap: Map<string, number>;
   tech?: ParasiticTech;
@@ -118,7 +118,6 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
   for (const t of spec.terminals) {
     if (!n) break;
     const box = grow(t.box, 1);
-    const mx = (t.box.x1 + t.box.x2) / 2, my = (t.box.y1 + t.box.y2) / 2;
     let join: number[] = [];
     if (t.at === "gate") {
       for (const g of t.gates?.length ? t.gates : [t.box]) {
@@ -132,11 +131,15 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
         }
       }
     } else if (t.at === "diffusion") join = nodesOf(mesh.segs.filter((s) => s.layer === "DIFF" && touch(s.box, box)));
+    // Else the node nearest the middle of each copy drawn apart (`parts`), or of the device.
     if (!join.length) {
-      const segsAt = mesh.segs.filter((s) => (t.at === "gate" ? s.layer === "POLY" : t.at === "diffusion" ? s.layer === "DIFF" : s.layer === "DIFF" || s.layer === "POLY") && touch(s.box, box));
-      const any = segsAt.length ? segsAt : mesh.segs.filter((s) => touch(s.box, box));
-      const inSegs = new Set(nodesOf(any));
-      join = [nearest(mx, my, inSegs.size ? (q) => inSegs.has(q) : () => true)];
+      for (const part of t.parts?.length && !t.at ? t.parts : [t.box]) {
+        const pb = part === t.box ? box : grow(part, 1);
+        const segsAt = mesh.segs.filter((s) => (t.at === "gate" ? s.layer === "POLY" : t.at === "diffusion" ? s.layer === "DIFF" : s.layer === "DIFF" || s.layer === "POLY") && touch(s.box, pb));
+        const any = segsAt.length ? segsAt : mesh.segs.filter((s) => touch(s.box, pb));
+        const inSegs = new Set(nodesOf(any));
+        join.push(nearest((part.x1 + part.x2) / 2, (part.y1 + part.y2) / 2, inSegs.size ? (q) => inSegs.has(q) : () => true));
+      }
     }
     join = join.filter((k) => k >= 0);
     if (!join.length) continue;
