@@ -15,7 +15,6 @@ import { comparePrePostCorners, type MultiCornerPrePost } from "../../../core/pe
 import { buildMagicPexJob, magicPexUnavailableReason, readMagicPexRun, signoffCellName, SIGNOFF_PEX_VIEW, type SignoffPex, type SignoffReport } from "../../../core/signoff.ts";
 import { applyViewConfig, isEmptyViewConfig, type ViewChoice } from "../../../core/model/view-config.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
-import { cellPorts } from "../../../core/model/symbols.ts";
 import { layoutGeometryHash } from "../../../core/model/cell-views.ts";
 import type { Cell, CellView } from "../../../core/model/types.ts";
 import type { Circuit } from "../../../core/netlist.ts";
@@ -56,7 +55,7 @@ export interface PexToolsState {
 export const usePexTools = create<PexToolsState>(() => ({
   overlay: "none",
   pexTab: "extract",
-  mode: "lumped",
+  mode: "distributed",
   heat: null,
   heatBusy: false,
   signoffPex: null,
@@ -101,27 +100,9 @@ export const pexTools = {
     set({ pexTab });
   },
 
-  /** Extracts with the chosen mode into the cell's "extracted" view (as the layout store's Extract does, lumped). */
-  async extract(): Promise<void> {
-    const layout = currentLayout();
-    if (!layout) {
-      actions.toast("Generate or draw this cell's layout first (Layout, Generate), then extract.");
-      return;
-    }
-    try {
-      const d = derived();
-      if (!d) throw new Error("Open a schematic first.");
-      const { circuit } = toCircuit(d.cell, d.env);
-      const ports = cellPorts(d.cell).map((p) => p.name);
-      const pex = await extractPex(circuit, layout, d.env.pdk, { ports: ports.length ? ports : undefined, name: pexName(d.cell), mode: get().mode });
-      if (useApp.getState().cellId !== d.cell.id) return;
-      const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name, layoutHash: layoutGeometryHash(layout) };
-      actions.setCellViews([...(d.cell.views ?? []).filter((v) => v.id !== "extracted"), view]);
-      useLayout.setState({ pex, drawer: "pex", drawerOpen: true });
-      actions.toast(`Extracted ${pex.stats.resistors} R and ${pex.stats.capacitors} C (${pex.mode === "distributed" ? "distributed RC" : "lumped"}) into the "${view.name}" view.`);
-    } catch (e) {
-      fail(e);
-    }
+  /** Extracts with the chosen mode into the cell's "extracted" view: the layout store's Extract, of the circuit as laid out. */
+  extract(): Promise<void> {
+    return layoutActions.extractPexToCellView(get().mode);
   },
 
   /**

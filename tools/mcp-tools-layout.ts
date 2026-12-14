@@ -176,7 +176,7 @@ export const layoutTools: ToolDef[] = [
     if (a.pex ?? true) {
       const pexPorts = pexPortsOf(circuit, layout);
       if (a.pexMode !== undefined && a.pexMode !== "lumped" && a.pexMode !== "distributed") throw new ToolError('pexMode must be "lumped" or "distributed".');
-      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, ...(a.pexMode ? { mode: a.pexMode } : {}), ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
+      const pex = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: pexPorts, mode: a.pexMode ?? "distributed", ...(a.includeLde !== undefined ? { includeLde: !!a.includeLde } : {}) });
       // Nets that should load alike (diff pairs, symmetric devices, a placed block's mirrored pins), from this extraction.
       const cc: Record<string, number> = {};
       const coupling: Record<string, number> = {};

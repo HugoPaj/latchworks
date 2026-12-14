@@ -54,7 +54,7 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 ```
 node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
-node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex builtin|distributed|magic]] [--json]
+node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -742,11 +742,17 @@ is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.isl
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness or inside a pad ring, else a generated one, placing the saved layouts
 of the cells its blocks use, `blockLayouts`; a block the run simulates on an extracted view, an
-author's own extraction, is left out of a generated layout and keeps its view; `--pex distributed` simulates
-the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's terminal
-joins every finger of its own diffusion of the net, or the poly over each gate finger, so a many-fingered
-device's current shares out over all its contacts and a diode-connected one keeps drain and gate apart;
-lumped stays the default); `--pex magic` simulates the
+author's own extraction, is left out of a generated layout and keeps its view; by default (`--pex distributed`)
+it simulates the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's
+terminal joins every finger of its own diffusion of the net, or the poly over each gate finger, so a
+many-fingered device's current shares out over all its contacts and a diode-connected one keeps drain and gate
+apart; reduced to within 0.3 % of the unreduced network's figures); `--pex lumped` (`builtin`, its older name)
+one R and C per net, as `extractParasiticSubckt` does by default for the fast budget, net ranking and
+scaling built on it; the app's PEX drawer (Distributed RC by default), MCP `generate_and_verify_layout`
+`pexMode`, `layout_experiment`'s compare and the extracted view (`extractView`) take the same default.
+The capacitances are reckoned on each net's geometry with no area counted twice (`disjointPieces` in
+`core/pex-overlap.ts`: a via pad on its riser, a strap over a rail), as Magic's merged geometry is;
+`--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
 (`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`ext2sim`, `extresist`, `ext2spice
@@ -783,7 +789,10 @@ of several devices holds the same number of fingers (two when every run is even,
 each device's fingers see the same stress, and the dummies stand on islands of their own. A strip
 takes any number of drain nets: one bus across the diffusion, or buses above and below it in turn,
 the odd ones leaving left and the even ones right (a mirror with four outputs). Devices on different
-sources (a folded cascode's pair) share no source rail: each source is a bus like a drain. `split` (the generator's
+sources (a folded cascode's pair) share no source rail: each source is a bus like a drain. A shared
+source rail with more than one (non-dummy) finger on it has a metal-2 strap over it with a via 1 at
+every finger, so a far finger is not hundreds of ohms down a resistive metal 1 (SKY130's li1) from
+the riser; a one-finger rail leaves metal 2 free for a route under the strip. `split` (the generator's
 `diffusion: "per-device" | "per-finger"`) breaks the diffusion between devices or between every
 finger, dummies then on islands of their own. The generator's `wiring` (`route: false` is
 "no-channel") "devices-only" draws no channel and no risers (`bareUnit` in `layout-generate.ts`):

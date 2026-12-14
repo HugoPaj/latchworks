@@ -28,15 +28,15 @@ const num = (x: number, p = 3) => Number(x.toPrecision(p)).toString();
 export function PexModeSelect({ fromFile, onFromFile }: { fromFile?: boolean; onFromFile?: (on: boolean) => void } = {}) {
   const mode = usePexTools((s) => s.mode);
   return (
-    <div className="si-prow" title="Lumped: one R and C per net. Distributed: an RC network along the wires and vias, reduced to the nodes that matter. From a SPICE file: parasitics extracted by another tool.">
+    <div className="si-prow" title="Distributed: an RC network along the wires and vias, reduced to the nodes that matter. Lumped: one R and C per net. From a SPICE file: parasitics extracted by another tool.">
       <span>Parasitics</span>
       <Select value={fromFile ? "file" : mode} data-layout="pex-mode" aria-label="Parasitics" onChange={(e) => {
         if (e.target.value === "file") return onFromFile?.(true);
         onFromFile?.(false);
         pexTools.setMode(e.target.value as PexMode);
       }}>
-        <option value="lumped">Lumped per net</option>
         <option value="distributed">Distributed RC</option>
+        <option value="lumped">Lumped per net</option>
         {onFromFile && <option value="file">From a SPICE file…</option>}
       </Select>
     </div>

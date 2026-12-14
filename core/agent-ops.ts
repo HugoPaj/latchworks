@@ -762,7 +762,7 @@ function extractView(d: Draft, op: Extract<PatchOp, { op: "set_view" }>) {
   const name = `${d.cell.name.replace(/[^A-Za-z0-9_]/g, "_")}_pex`;
   let pex: ReturnType<typeof extractParasiticSubckt>;
   try {
-    pex = extractParasiticSubckt(circuit, layout, { pdk: d.env.pdk }, { ...(ports.length ? { ports } : {}), name });
+    pex = extractParasiticSubckt(circuit, layout, { pdk: d.env.pdk }, { ...(ports.length ? { ports } : {}), name, mode: "distributed" });
   } catch (e) {
     throw new PatchError(`${d.cell.name}: its layout could not be extracted (${(e as Error).message}).`);
   }

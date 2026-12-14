@@ -98,7 +98,7 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
   const cell = signoffCellName(layout);
   const unextracted = magicPexUnextracted(pdk, layout);
   if (unextracted.length)
-    throw new Error(`Magic's extraction of the ${pdk.manifest.name} package leaves a terminal of ${unextracted.join(", ")} unconnected inside the foundry's cell (its sign-off compares ${unextracted.length === 1 ? "it" : "them"} as closed boxes), so a netlist from it would not simulate ${unextracted.length === 1 ? "that device" : "those devices"}. Use the built-in extraction for this cell (--pex builtin), or extract the blocks without it with Magic.`);
+    throw new Error(`Magic's extraction of the ${pdk.manifest.name} package leaves a terminal of ${unextracted.join(", ")} unconnected inside the foundry's cell (its sign-off compares ${unextracted.length === 1 ? "it" : "them"} as closed boxes), so a netlist from it would not simulate ${unextracted.length === 1 ? "that device" : "those devices"}. Use the built-in extraction for this cell (leave out --pex), or extract the blocks without it with Magic.`);
   const rename = [...new Set(foundryCellsOf(layout).filter((f) => !f.drawn && f.device).map((f) => f.structure))];
   const cells = signoffFoundryCells(layout);
   return {
@@ -174,7 +174,7 @@ export function readMagicPexRun(job: SignoffJob, run: SignoffRun, pdk: Pdk, cell
         status: "ran",
         clean: true,
         summary: `${job.title}: ${pex.stats.devices} devices, ${pex.stats.capacitors} capacitors (${pex.stats.couplingCaps} coupling); no wire resistance.`,
-        note: `Magic's resistance extraction ${fullPass.code === null ? "crashed on this layout (a fault in Magic, not in the layout)" : `stopped with exit code ${fullPass.code} (its output, given with this result, says why)`}, so this netlist has the wiring capacitance only. Use the built-in extraction (--pex builtin) for the wire resistance, or adopt this one as the cell's "Extracted (sign-off)" view.`,
+        note: `Magic's resistance extraction ${fullPass.code === null ? "crashed on this layout (a fault in Magic, not in the layout)" : `stopped with exit code ${fullPass.code} (its output, given with this result, says why)`}, so this netlist has the wiring capacitance only. Use the built-in extraction (leave out --pex) for the wire resistance, or adopt this one as the cell's "Extracted (sign-off)" view.`,
       },
       pex,
     };

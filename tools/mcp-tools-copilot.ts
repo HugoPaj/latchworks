@@ -555,7 +555,7 @@ async function variantMetrics(name: string, project: Project, cellName: string, 
   };
   let pex;
   if (a.pex ?? true) {
-    pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: pexPortsOf(circuit, layout), ...(a.pexMode ? { mode: a.pexMode } : {}) });
+    pex = extractParasiticSubckt(circuit, layout, { pdk }, { ports: pexPortsOf(circuit, layout), mode: a.pexMode ?? "distributed" });
     m.totalC_F = sig(pex.stats.totalC) as number;
     m.totalR_ohm = sig(pex.stats.totalR) as number;
     m.couplingC_F = sig(pex.stats.totalCouplingC) as number;

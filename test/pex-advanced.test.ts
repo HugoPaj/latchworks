@@ -666,7 +666,7 @@ test("Magic's extraction renames a foundry device cell before it extracts, and r
   assert.deepEqual(magicPexUnextracted(ihp, placed("pnpMPA")), []);
   // The npn13G2, which the package boxes for Netgen because Magic leaves its emitter open: refused, with what to do.
   assert.deepEqual(magicPexUnextracted(ihp, placed("npn13G2")), ["npn13G2"]);
-  assert.throws(() => buildMagicPexJob({ pdk: ihp, layout: placed("npn13G2") }), /leaves a terminal of npn13G2 unconnected.*--pex builtin/);
+  assert.throws(() => buildMagicPexJob({ pdk: ihp, layout: placed("npn13G2") }), /leaves a terminal of npn13G2 unconnected.*leave out --pex/);
 });
 
 test("Magic's netlist is read back as a subcircuit to simulate, renamed, with its models listed", () => {

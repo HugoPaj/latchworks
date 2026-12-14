@@ -6,7 +6,7 @@ import { markNet, type MarkedNet, generateLayoutFromCell, LAYERS, type Box, type
 import { selectionItems, type EditResult, type LayoutItem } from "../../../../core/layout-edit.ts";
 import { updateSubcell } from "../../../../core/layout-hierarchy.ts";
 import { pushLayoutHistory } from "../layout-history.ts";
-import { backAnnotatePorts, observedNets, type PexResult } from "../../../../core/pex.ts";
+import { backAnnotatePorts, observedNets, type PexOptions, type PexResult } from "../../../../core/pex.ts";
 import type { Circuit } from "../../../../core/netlist.ts";
 import { runAnalyses } from "../run.ts";
 import { contextOf, measureAll, sourcesOf } from "../specs.ts";
@@ -23,7 +23,7 @@ import { projectMacroLayouts } from "../macros.ts";
 export const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
 
 /** What a post-layout spec run needs: the cell, its circuit, the extraction and a measuring run. */
-export async function postLayoutPrep() {
+export async function postLayoutPrep(mode: PexOptions["mode"] = "lumped") {
   const layout = currentLayout();
   if (!layout) {
     actions.toast("Generate or draw this cell's layout first (Layout, Generate), then run the specs with its parasitics.");
@@ -49,7 +49,7 @@ export async function postLayoutPrep() {
   let pex: PexResult;
   try {
     // The cell's ports and every net the test bench drives or loads.
-    pex = await extractPex(drawn, layout, env.pdk, { ports: backAnnotatePorts(circuit, { observe: observedNets(ms) }), name: pexName(cell) });
+    pex = await extractPex(drawn, layout, env.pdk, { ports: backAnnotatePorts(circuit, { observe: observedNets(ms) }), name: pexName(cell), mode });
     useLayout.setState({ pex });
   } catch (e) {
     fail(e);

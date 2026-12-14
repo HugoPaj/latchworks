@@ -253,7 +253,7 @@ export function PexPanel() {
       </div>
       {pexTab === "extract" && (
         <div className="si-foot">
-          <button className="ghost small" data-layout="simulate-parasitics" disabled={!hasParasitics || busy} title={hasParasitics ? "Run the specs on the netlist with these parasitics" : "Extract or import the parasitics first"} onClick={() => (pexTools.setPexTab("impact"), void layoutActions.runSpecsPostLayout())}>{busy ? "Running…" : "Run specs with parasitics"}</button>
+          <button className="ghost small" data-layout="simulate-parasitics" disabled={!hasParasitics || busy} title={hasParasitics ? "Run the specs on the netlist with these parasitics" : "Extract or import the parasitics first"} onClick={() => (pexTools.setPexTab("impact"), void layoutActions.runSpecsPostLayout(usePexTools.getState().mode))}>{busy ? "Running…" : "Run specs with parasitics"}</button>
           <span className="spacer" />
           {fromFile ? (
             <button className="primary small" data-layout="import-pex" onClick={() => void layoutActions.importPexSpice()}>Import…</button>

@@ -20,7 +20,7 @@ import { runScriptFromFile } from "./ui/tcl-console-run.ts";
 import { togglePanel } from "./ui/PanelToggles.tsx";
 import { layoutXlActions } from "./model/layout-xl-store.ts";
 import { constraintActions } from "./model/schematic-constraints-actions.ts";
-import { pexTools } from "./model/pex-tools.ts";
+import { pexTools, usePexTools } from "./model/pex-tools.ts";
 import { tuneActions } from "./tuning-store.ts";
 import { toggleSplitLayout } from "./model/crossprobe.ts";
 import { useDigitalFlow } from "./ui/digital-bridge.ts";
@@ -571,11 +571,11 @@ export const commands: Command[] = [
   { id: "lay-unfill", group: "Layout", label: "Remove dummy fill", short: "Remove fill", icon: "unfill", hint: "Delete all generated dummy fill shapes from this layout", run: () => inLayout(() => layoutActions.removeFill()) },
   { id: "lay-signoff-finish", group: "Layout", label: "Antenna & density sign-off", short: "Antenna & Density", icon: "antenna", run: () => inLayout(() => void layoutActions.runSignoff("finish")) },
   { id: "lay-lvs", group: "Layout", label: "Run LVS", short: "Run LVS", icon: "compare", hint: "Compare extracted layout connectivity and device sizes against the schematic", run: () => inLayout(() => (layoutActions.runLvsNow(), layoutActions.openDrawer("lvs"))) },
-  { id: "lay-pex", group: "Layout", label: "Extract parasitics (PEX)", short: "Extract PEX", icon: "pex", hint: "Extract parasitic wire resistance and capacitance into a post-layout view", run: () => inLayout(() => (pexTools.setPexTab("extract"), layoutActions.extractPexToCellView(), layoutActions.openDrawer("pex"))) },
+  { id: "lay-pex", group: "Layout", label: "Extract parasitics (PEX)", short: "Extract PEX", icon: "pex", hint: "Extract parasitic wire resistance and capacitance into a post-layout view", run: () => inLayout(() => (pexTools.setPexTab("extract"), void pexTools.extract(), layoutActions.openDrawer("pex"))) },
   { id: "lay-pex-import", group: "Layout", label: "Import PEX SPICE netlist", short: "Import PEX", icon: "netlist", run: () => inLayout(() => (pexTools.setPexTab("extract"), void layoutActions.importPexSpice(), layoutActions.openDrawer("pex"))) },
   { id: "lay-pre", group: "Layout", label: "Capture pre-layout metrics", short: "Pre-layout", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.captureMetrics("pre"), layoutActions.openDrawer("pex"))) },
   { id: "lay-post", group: "Layout", label: "Capture post-layout metrics", short: "Post-layout", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.captureMetrics("post"), layoutActions.openDrawer("pex"))) },
-  { id: "lay-post-specs", group: "Layout", label: "Run post-layout specs", short: "Post-layout specs", icon: "play", hint: "Re-run saved spec measurements with extracted layout parasitics", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout())) },
+  { id: "lay-post-specs", group: "Layout", label: "Run post-layout specs", short: "Post-layout specs", icon: "play", hint: "Re-run saved spec measurements with extracted layout parasitics", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), void layoutActions.runSpecsPostLayout(usePexTools.getState().mode))) },
   { id: "lay-pex-signoff", group: "Layout", label: "Sign-off PEX (Magic)", short: "Sign-off PEX", icon: "pex", run: () => inLayout(() => (pexTools.setPexTab("extract"), layoutActions.openDrawer("pex"), void pexTools.runSignoffPex())) },
   { id: "lay-heatmaps", group: "Layout", label: "IR-drop & EM heatmaps", short: "IR / EM", icon: "heatmap", hint: "Compute supply voltage drop and electromigration current-density overlays", run: () => inLayout(() => (pexTools.setPexTab("power"), layoutActions.openDrawer("pex"), void pexTools.computeHeatmaps())) },
   { id: "lay-post-corners", group: "Layout", label: "Pre vs. post-layout corners", short: "Pre vs post corners", icon: "table", run: () => inLayout(() => (pexTools.setPexTab("impact"), layoutActions.openDrawer("pex"), pexTools.setAllCorners(true), void pexTools.runSpecsPostLayoutCorners())) },

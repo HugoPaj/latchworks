@@ -1,7 +1,8 @@
 // Layout parasitics back in the schematic, through the real UI in headless Chromium: the
 // starter inverter with a delay spec is laid out; "Run specs with parasitics" measures it on
 // the schematic and with the extracted layout in place of its transistors (the delay grows);
-// "Rank nets" lists the nets by how much their parasitics alone move the spec; the output
+// (each net an RC network by default); "Rank nets" lists the nets by how much their parasitics
+// alone move the spec; with the drawer's Lumped mode, Extract and the run take one R and C per net; the output
 // wire's properties show its R, C and coupling; the analog lint shows the supply nets'
 // static IR drop; and the layout exports as OASIS with the same cells as the GDSII.
 // Needs `npm run dev` and `npm run backend`.
@@ -53,6 +54,7 @@ await page.waitForFunction("!!window.latchworks.useLayout.getState().prePost && 
 const pp = await L<{ pre: Record<string, number>; post: Record<string, number> }>("(s) => ({ pre: s.preMetrics, post: s.postMetrics })");
 assert.ok(pp.pre.tpd > 0, JSON.stringify(pp));
 assert.ok(pp.post.tpd > pp.pre.tpd, `the delay grows with the parasitics: ${pp.pre.tpd} -> ${pp.post.tpd}`);
+assert.equal(await L<string>("(s) => s.pex.mode"), "distributed", "each net is an RC network by default");
 await page.locator('[data-layout="pex"]').waitFor();
 
 // ---------- which nets matter ----------
@@ -63,6 +65,23 @@ const rank = await L<{ rows: { net: string; worstPct: number; worstSpec: string 
 assert.ok(rank.rows.some((r) => r.net === "out" && r.worstPct > 0 && r.worstSpec === "tpd"), JSON.stringify(rank.rows));
 await page.locator('[data-net-impact="out"]').waitFor();
 await shot("1-ranked");
+
+// ---------- one R and C per net ----------
+
+await page.locator('[data-pex-tab="extract"]').click();
+await page.locator('[data-layout="pex-mode"]').click();
+await page.locator(".select-menu [role=option]", { hasText: "Lumped per net" }).click();
+await page.evaluate("window.latchworks.useLayout.setState({ pex: null })");
+await page.locator('[data-layout="extract"]').click();
+await page.waitForFunction("window.latchworks.useLayout.getState().pex?.mode === 'lumped'", undefined, { timeout: 60_000 });
+const views = await page.evaluate(`window.latchworks.useApp.getState().project.cells.find((c) => c.id === ${JSON.stringify(cell.id)}).views ?? []`) as { id: string; code: string }[];
+assert.match(views.find((v) => v.id === "extracted")?.code ?? "", /^\.subckt /m, "Extract writes the lumped nets into the extracted view");
+await page.evaluate("window.latchworks.useLayout.setState({ prePost: null })");
+await page.locator('[data-layout="simulate-parasitics"]').click();
+await page.waitForFunction("!!window.latchworks.useLayout.getState().prePost && !window.latchworks.useLayout.getState().postLayoutBusy", undefined, { timeout: 120_000 });
+const lumped = await L<{ pre: Record<string, number>; post: Record<string, number> }>("(s) => ({ pre: s.preMetrics, post: s.postMetrics })");
+assert.equal(await L<string>("(s) => s.pex.mode"), "lumped", "the post-layout run extracts in the drawer's mode");
+assert.ok(lumped.post.tpd > lumped.pre.tpd, `the delay grows with the lumped parasitics: ${lumped.pre.tpd} -> ${lumped.post.tpd}`);
 
 // ---------- back in the schematic: the output wire's parasitics ----------
 

@@ -7,7 +7,7 @@ import { hasLayoutWorker, NoWorker, runInWorker } from "../layout-worker.ts";
 import { finishJob, patchJob, queueJobs, cancelJob, wasCancelled } from "../../jobs-store.ts";
 import { uid } from "../../../../core/model/types.ts";
 import { buildSignoffJob, readSignoffRun, signoffAbstractLef, signoffChecks, signoffGdsShare, type SignoffCheck } from "../../../../core/signoff.ts";
-import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections, specLimits, specScales } from "../../../../core/pex.ts";
+import { backAnnotate, comparePrePost, parsePexStats, rankParasiticNets, specDirections, specLimits, specScales, type PexOptions } from "../../../../core/pex.ts";
 import { backend } from "../../bridge.ts";
 import { padNetlistFiles } from "../../../../core/pad-ring.ts";
 import { actions, currentCell, derived, useApp } from "../../store.ts";
@@ -171,20 +171,26 @@ export const signoffPexActions = {
     set({ signoff: {} });
   },
 
-  /** Extracts parasitics and stores the result as the cell's "extracted" view. */
-  async extractPexToCellView(): Promise<void> {
+  /**
+   * Extracts parasitics, lumped or as an RC network per net (the PEX drawer's mode), and stores
+   * the result as the cell's "extracted" view.
+   */
+  async extractPexToCellView(mode: PexOptions["mode"] = "lumped"): Promise<void> {
     const layout = currentLayout();
-    if (!layout) return;
+    if (!layout) {
+      actions.toast("Generate or draw this cell's layout first (Layout, Generate), then extract.");
+      return;
+    }
     try {
       const { circuit, cell, env } = schematicCircuit();
       const ports = cellPorts(cell).map((p) => p.name);
-      const pex = await extractPex(circuit, layout, env.pdk, { ports: ports.length ? ports : undefined, name: pexName(cell) });
+      const pex = await extractPex(circuit, layout, env.pdk, { ports: ports.length ? ports : undefined, name: pexName(cell), mode });
       if (useApp.getState().cellId !== cell.id) return;
       const view: CellView = { id: "extracted", name: "Extracted (PEX)", kind: "extracted", code: pex.spice, subckt: pex.name, layoutHash: layoutGeometryHash(layout) };
       const views = [...(cell.views ?? []).filter((v) => v.id !== "extracted"), view];
       actions.setCellViews(views);
       set({ pex, drawer: "pex", drawerOpen: true });
-      actions.toast(`Extracted ${pex.stats.resistors} R and ${pex.stats.capacitors} C into the "${view.name}" view.`);
+      actions.toast(`Extracted ${pex.stats.resistors} R and ${pex.stats.capacitors} C (${pex.mode === "distributed" ? "distributed RC" : "lumped"}) into the "${view.name}" view.`);
     } catch (e) {
       fail(e);
     }
@@ -194,8 +200,8 @@ export const signoffPexActions = {
    * Runs the cell's specs on the schematic and again with the extracted layout in place of its
    * devices (back-annotated), and shows the two side by side.
    */
-  async runSpecsPostLayout() {
-    const prep = await postLayoutPrep();
+  async runSpecsPostLayout(mode: PexOptions["mode"] = "lumped") {
+    const prep = await postLayoutPrep(mode);
     if (!prep) return;
     set({ postLayoutBusy: true });
     try {
