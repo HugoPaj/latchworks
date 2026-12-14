@@ -85,6 +85,12 @@ export interface Extraction {
   pieces: { id: string; shape: string; layer: LayerName; box: Box; net: string; channel?: boolean }[];
   cuts: { shape: string; layer: LayerName; box: Box; net: string }[];
   substrate: string;
+  /**
+   * Each MIM capacitor's body over its bottom plate's layer (`below`): the top plate lies just
+   * above that layer there, so nothing higher sees the bottom plate through it, and the plates'
+   * own capacitance is the device's, not the wiring's.
+   */
+  dielectrics?: { box: Box; below: LayerName }[];
 }
 
 interface Piece extends Box {
@@ -591,11 +597,13 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
 
   // MIM capacitors
   let ci = 0;
+  const dielectrics: { box: Box; below: LayerName }[] = [];
   for (const m of of("MIM")) {
     // The plates are the two highest metals over the MIM layer: the upper one reaches the top
     // plate through its cuts, the lower one is the bottom plate.
     const stack = (["TOPMETAL2", "TOPMETAL1", "MET5", "MET4", "MET3", "MET2"] as LayerName[]).map((l) => byLayer.get(l)!.query(m).find((p) => overlaps(p, m))).filter((p): p is Piece => !!p);
     const [top, bot] = stack;
+    if (bot) dielectrics.push({ box: { x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 }, below: bot.layer });
     const ld = m.device ? devById.get(m.device) : undefined;
     devices.push({
       id: m.device ?? `C${++ci}`,
@@ -751,6 +759,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     pieces: pieces.map((p) => ({ id: `p${p.idx}`, shape: p.shape.id, layer: p.layer, box: { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 }, net: netOf(p), ...(p.channel ? { channel: true } : {}) })),
     cuts: cutList.map((c) => ({ shape: c.shape.id, layer: c.layer, box: c.shape, net: netOf(c.piece) })),
     substrate: subName,
+    ...(dielectrics.length ? { dielectrics } : {}),
   };
 }
 

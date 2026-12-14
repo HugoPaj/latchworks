@@ -117,7 +117,7 @@ export type PatchOp =
       y?: number;
     }
   | { op: "remove_part"; name: string }
-  | { op: "set_params"; name: string; params?: Record<string, number | string | Record<string, unknown>>; /** A package resistor's or capacitor's value: resized to it in place. */ value?: number | string }
+  | { op: "set_params"; name: string; params?: Record<string, number | string | Record<string, unknown>>; /** A package resistor's or capacitor's value: resized to it in place. */ value?: number | string; /** Another package device of the same kind and pins (as `params.device`). */ device?: string }
   | { op: "set_vars"; vars: Record<string, string | number>; scope?: "cell" | "project" }
   | { op: "connect"; net: string; pins: string[] }
   | { op: "rename_net"; from: string; to: string }
@@ -1334,9 +1334,9 @@ function applyOp(d: Draft, op: PatchOp) {
       d.applied.push(`removed ${op.name}`);
       return;
     case "set_params": {
-      // A value given beside params (as add_device takes it) is the value parameter.
-      const value = (op as { value?: unknown }).value;
-      const params = { ...((op.params ?? {}) as Record<string, unknown>), ...(value !== undefined ? { value } : {}) };
+      // A value or device given beside params (as add_device takes them) is that parameter.
+      const { value, device } = op as { value?: unknown; device?: unknown };
+      const params = { ...((op.params ?? {}) as Record<string, unknown>), ...(value !== undefined ? { value } : {}), ...(device !== undefined ? { device } : {}) };
       if (!op.name) throw new PatchError("set_params needs name: the part to change.");
       if (!Object.keys(params).length) throw new PatchError(`set_params on ${op.name} has nothing to set. Give params, for example {"w": 2}.`);
       const resized = setParams(d, op.name, params);

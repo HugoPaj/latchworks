@@ -4,7 +4,7 @@
 // Everything here is pure, so the engine tests use the same code as the Specs panel.
 
 import { evalExpr } from "../../../core/expr.ts";
-import { acMeasures, bode, integrateNoise, range, stats, stbMeasures, valueAt, valueAtLog } from "../../../core/measure.ts";
+import { acMeasures, bode, integrateNoise, range, stats, stbMeasures, swings, valueAt, valueAtLog } from "../../../core/measure.ts";
 import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { MonteCarloMode, Pdk } from "../../../core/pdk.ts";
 import { maxOscillationFrequency, peakVoltageToDbm, returnLossDb, transitionFrequency, twoPortMetrics, twoPortNoiseParams, vswr } from "../../../core/rf.ts";
@@ -737,7 +737,11 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
   }
   const st = stats(x, re, lo, hi);
   if (!st) return none("The window holds no points.");
-  const wave = (v: number | null, what: string): Measured => (v === null ? none(`${sig(m.signal)} has no ${what} in the window.`) : { value: v, marks: window });
+  const wave = (v: number | null, what: string): Measured =>
+    v !== null
+      ? { value: v, marks: window }
+      : // A flat signal (a stuck node, an oscillator that never started) has no edges at all.
+        none(swings(st.min, st.max) ? `${sig(m.signal)} has no ${what} in the window.` : `${sig(m.signal)} stays at ${eng(st.mean, variableUnit(traceVariable(m.signal ?? "")) ?? "", 4)} over the window, so it has no ${what}: check that it switches (an oscillator may need a kick to start).`);
   switch (m.kind) {
     case "min":
       return { value: st.min, marks: window };

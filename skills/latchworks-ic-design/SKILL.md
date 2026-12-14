@@ -43,7 +43,9 @@ Make risky changes in an experiment (below), not on the live design.
    Xyce), `pz` (pole-zero on ngspice), and `tranNoise` (transient noise on a DC source in
    ngspice). `mc.mode` picks what Monte Carlo varies: `both` (process and mismatch),
    `mismatch` (matching, at the selected corner) or `process`; `list_pdks` lists the modes a
-   PDK offers (`monteCarloModes`). Check the OP table. Every amplifying device should be `sat`, and nothing
+   PDK offers (`monteCarloModes`). An oscillator with no time-varying source needs a kick:
+   `ic: [{net, value}]` starts the transient there (`nodeset` guides the operating point),
+   and the run after layout keeps it. Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
    defines multiple testbenches; `set_analyses` and `set_specs` with a new `testbench` name
    add one (a copy of the analyses, no specs) and edit it without changing which one later
@@ -200,7 +202,7 @@ Make risky changes in an experiment (below), not on the live design.
   `realize` on a package resistor or capacitor sizes it again (`value`, `device`, or
   `sizing: {maxL: 50}` to split a long resistor into segments in series, which the layout
   stands side by side). `M` is milli, as in SPICE: write `2Meg` for 2 MΩ.
-- `set_params` with `device` swaps a device for another of the same kind and pins (a low-Vt
+- `set_params` with `device` (beside `params` or in it) swaps a device for another of the same kind and pins (a low-Vt
   for a standard PMOS), keeping its nets and the sizes the new one takes.
 - `set_view` adds a view to the patched cell (a SPICE, extracted or Verilog text, or with
   `macro` a hardened macro's XSPICE model); a cell with no schematic netlists its view.

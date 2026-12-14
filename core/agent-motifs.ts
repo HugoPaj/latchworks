@@ -182,6 +182,9 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
       const a = mos[i], b = mos[j];
       if (a.kind !== b.kind || a.s !== b.s || isRail(a.s) || a.g === b.g || a.d === b.d) continue;
       if (a.d === a.g || b.d === b.g) continue;
+      // One's gate on the other's drain is positive feedback (a latch, a Schmitt trigger's
+      // hysteresis device), not a pair amplifying a difference of two inputs.
+      if (a.g === b.d || b.g === a.d) continue;
       const key = [a.name, b.name].sort().join("|");
       if (seenPair.has(key)) continue;
       seenPair.add(key);

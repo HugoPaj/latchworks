@@ -2,7 +2,7 @@
 // shows in its side panel. As in measure.ts, a waveform is taken as piecewise linear
 // between the simulator's points, so every figure is exact for the data as drawn.
 
-import { crossings, range, valueAt, type Crossing } from "./measure.ts";
+import { crossings, range, swings, valueAt, type Crossing } from "./measure.ts";
 
 type Num = ArrayLike<number>;
 
@@ -35,7 +35,7 @@ export function delayBetween(time: Num, a: Num, b: Num, o: DelayOptions = {}): {
   const to = o.to ?? Infinity;
   const mid = (v: Num) => {
     const r = range(time, v, from, to);
-    return r.max > r.min ? (r.min + r.max) / 2 : null;
+    return swings(r.min, r.max) ? (r.min + r.max) / 2 : null;
   };
   const la = o.fromLevel ?? mid(a);
   const lb = o.toLevel ?? mid(b);
@@ -77,7 +77,7 @@ export function settlingTime(time: Num, v: Num, tolerance = 0.01, from = -Infini
   const { t, y } = w;
   const final = y[y.length - 1];
   const band = Math.abs(final - y[0]) * tolerance;
-  if (!(band > 0)) return null;
+  if (!(band > 0) || !swings(Math.min(y[0], final), Math.max(y[0], final))) return null;
   // The last point outside the band, then where the line from it enters the band.
   let last = -1;
   for (let i = y.length - 1; i >= 0; i--) {
@@ -104,7 +104,7 @@ export function overshoot(time: Num, v: Num, from = -Infinity, to = Infinity): {
   const { t, y } = w;
   const final = y[y.length - 1];
   const step = final - y[0];
-  if (step === 0) return null;
+  if (!swings(Math.min(y[0], final), Math.max(y[0], final))) return null;
   let worst = 0;
   let at = t[t.length - 1];
   for (let i = 0; i < y.length; i++) {
@@ -133,7 +133,7 @@ export function slewRate(time: Num, v: Num, edge: Edge = "either", from = -Infin
     if (x > max) max = x;
   }
   const swing = max - min;
-  if (!(swing > 0)) return null;
+  if (!swings(min, max)) return null;
   const low = crossings(t, y, min + swing * lo);
   const high = crossings(t, y, min + swing * hi);
   const tryEdge = (dir: "rise" | "fall") => {

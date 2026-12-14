@@ -12,7 +12,8 @@ import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
 import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
-import { uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
+import { cleanNetName, uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
+import { connectivity } from "../core/model/connectivity.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, cellOnTestbench, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
 
@@ -241,6 +242,20 @@ export const schematicTools: ToolDef[] = [
       sim.engine = a.engine;
     }
     if (a.temp !== undefined) sim.temperature = num(a.temp, "temp");
+    // Initial conditions and node hints, as Simulate → Advanced sets them: the list given replaces
+    // the cell's, an empty one clears it. Each net must be one of the drawing's.
+    for (const key of ["ic", "nodeset"] as const) {
+      const list = a[key] as { net: string; value: unknown }[] | undefined;
+      if (list === undefined) continue;
+      const conn = connectivity(cell, t.env);
+      const hints = list.map((x, k) => {
+        const net = cleanNetName(String(x.net ?? ""));
+        if (!conn.byName.has(net)) throw new ToolError(`${key}[${k}]: no net called "${x.net}". Nets: ${conn.nets.map((n) => n.name).slice(0, 40).join(", ")}.`);
+        return { net, value: num(x.value, `${key}[${k}].value`) };
+      });
+      if (hints.length) sim[key] = hints;
+      else delete sim[key];
+    }
     // A source named as the drawing shows it: the supply by its net ("vdd") or label ("CORE supply").
     const named = (choices: ReturnType<typeof sourceChoices>, raw: string | undefined) => (raw && raw !== "temp" ? (resolveSourceChoice(choices, t.pdk, raw) ?? raw) : raw);
     const sources = sourceChoices(cell, t.pdk), inputs = inputChoices(cell, t.pdk);

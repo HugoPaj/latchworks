@@ -747,6 +747,7 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
   const options: string[] = [];
   let title = "";
   let inControl = false;
+  let inSubckt: string | null = null;
   for (const raw of joinContinuations(netlist)) {
     const line = raw.trim();
     const low = line.toLowerCase();
@@ -800,6 +801,7 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
     }
     if (low.startsWith(".subckt")) {
       const p = line.split(/\s+/);
+      inSubckt = p[1] ?? "?";
       const at = p.findIndex((x) => x.toLowerCase() === "params:");
       const ports = (at >= 0 ? p.slice(2, at) : p.slice(2)).filter((x) => !x.includes("="));
       const params = (at >= 0 ? p.slice(at + 1) : p.slice(2).filter((x) => x.includes("="))).join(" ");
@@ -808,7 +810,13 @@ export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): Adapte
       continue;
     }
     if (low.startsWith(".ends")) {
+      inSubckt = null;
       out.push("ends");
+      continue;
+    }
+    if ((low.startsWith(".ic") || low.startsWith(".nodeset")) && inSubckt) {
+      // VACASK takes them at the top level only, where these names are another subcircuit's.
+      warnings.push(`VACASK takes ${low.startsWith(".ic") ? "initial conditions" : "node sets"} at the top level only, so "${line}" inside subcircuit ${inSubckt} was left out. Give it on a top-level net, or run on ngspice.`);
       continue;
     }
     if (low.startsWith(".ic") || low.startsWith(".nodeset")) {

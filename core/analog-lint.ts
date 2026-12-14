@@ -374,7 +374,40 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // An analog transistor out of saturation (a tail or mirror in triode) loses its output
   // resistance and gain; one barely in it has no room for the signal or the corners.
   const headroomMin = o.headroomMin ?? 0.05;
+  // A transistor whose gate swings across most of the rails in the transient is a switch (an
+  // inverter's, a Schmitt trigger's, a latch's, an oscillator's): its region at the operating
+  // point, often the unstable balance point of a loop, says nothing about it.
+  const tranSwing = (net: string | null): number => {
+    const w = net && input.transient ? (input.transient.nets[net] ?? input.transient.nets[lc(net)]) : undefined;
+    if (!w || !w.length) return 0;
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] < mn) mn = w[i];
+      if (w[i] > mx) mx = w[i];
+    }
+    return mx - mn;
+  };
+  // A circuit that swings across the rails with no time-varying source runs by itself (an
+  // oscillator): its operating point is the loop's balance point, so a device whose drain swings
+  // across the rails there is switching too (a Schmitt trigger's current-limiting device).
+  const span = highest - lowest;
+  const driven = flat.some(({ inst: x }) => {
+    const w = x as { pulse?: unknown; sine?: unknown; pwl?: unknown };
+    return !!(w.pulse || w.sine || w.pwl);
+  });
+  const autonomous = !driven && span > 0 && !!input.transient && Object.values(input.transient.nets).some((w) => {
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] < mn) mn = w[i];
+      if (w[i] > mx) mx = w[i];
+    }
+    return mx - mn >= 0.8 * span;
+  });
+  // The drain alone counts only when the gate moves too (a Schmitt trigger's limiter follows its
+  // input): a current source on a fixed bias in an oscillator is still held to saturation.
+  const switches = (t: Mos) => span > 0 && (tranSwing(t.g) >= 0.8 * span || (autonomous && tranSwing(t.d) >= 0.8 * span && tranSwing(t.g) >= 0.1 * span));
   for (const t of mos) {
+    if (switches(t)) continue;
     const op = opBy.get(lc(t.path));
     if (!op || op.vds === undefined || op.vdsat === undefined || op.vgs === undefined || op.vth === undefined) continue;
     const region = mosRegion(op);

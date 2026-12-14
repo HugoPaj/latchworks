@@ -242,6 +242,8 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
     if (gates.length === 0 || (net.pins.length === 1 && net.wires.length === 0)) continue;
     if (net.pins.length === 1) continue; // already reported as not connected
     const input = net.pins.find((p) => p.part.kind === "pin");
+    // A power pin gets its own message below (the pins loop), with a supply's fix.
+    if (input && (input.part as { dir?: string }).dir === "power") continue;
     push({
       id: `undriven-${net.name}`,
       // An input pin without a source is normal for a drawing that is only used as a block.
@@ -276,6 +278,12 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
     });
   }
 
+  // A rail a source of this cell holds, or its automatic supply when no power pin of this cell
+  // takes the supply's name (a power pin named as the supply makes the rail the cell's port).
+  const sourcedRail = (net: Net, pinName: string) =>
+    net.pins.some((p) => isSource(p.part.kind) || isControlled(p.part.kind) || ["bsource", "block", "extsubckt", "verilog", "opamp", "port", "sparam"].includes(p.part.kind)) ||
+    (net.supply !== null && supplyNetName(net.supply, pdk).toLowerCase() !== pinName.toLowerCase());
+
   // Pins: duplicates, unconnected, outputs nobody drives.
   const pins = cell.parts.filter((p) => p.kind === "pin");
   const seen = new Map<string, Part>();
@@ -299,6 +307,16 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
       push({ id: `pin-open-${pin.id}`, severity: "warning", title: `Pin ${pin.name.toUpperCase()} is not connected to anything`, fix: "Draw a wire from it, or delete it.", parts: [pin.id] });
     } else if (pin.dir === "out" && !drives(net)) {
       push({ id: `out-undriven-${pin.id}`, severity: "warning", title: `Nothing drives output ${pin.name.toUpperCase()}`, fix: "Connect it to a transistor drain or source.", parts: [pin.id] });
+    } else if (pin.dir === "power" && !net.isGround && !sourcedRail(net, pin.name)) {
+      // A power pin named as a supply makes the rail this cell's own port, so the netlist leaves
+      // out the automatic supply (core/model/circuit.ts): simulated by itself, nothing drives it.
+      push({
+        id: `undriven-${net.name}`,
+        severity: "warning",
+        title: `Power pin ${pin.name.toUpperCase()} has no source yet`,
+        fix: `To simulate this drawing by itself, connect a voltage source from ${pin.name.toUpperCase()} to ground${net.supply !== null ? ", or delete the power pin so the supply symbols drive it" : ""}. If you only use it as a block inside another drawing, its parent's supply drives it and you can leave it.`,
+        parts: [pin.id],
+      });
     }
   }
 

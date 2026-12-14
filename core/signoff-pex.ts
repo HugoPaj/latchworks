@@ -158,6 +158,57 @@ export function readMagicPexNetlist(text: string, cell: string, pdk: Pdk): Signo
   return { name, ports, spice, stats: parsePexStats(spice), devices };
 }
 
+/**
+ * Magic's resistance pass (`extresist`, then `ext2spice extresist on`) writes a terminal it cannot
+ * name as the node `error`: every device's substrate terminal (an NMOS bulk, a resistor's
+ * substrate), which would float in the simulation. The capacitance-only netlist Magic writes
+ * first has the same devices under the same names with those terminals on their nets, so each
+ * `error` is given the node there. `lost` names the devices it could not repair that way.
+ */
+export function withLostTerminals(full: string, capOnly: string): { text: string; lost: string[] } {
+  const joinLines = (t: string) => {
+    const out: string[] = [];
+    for (const l of t.replace(/\r\n?/g, "\n").split("\n")) {
+      if (/^\+/.test(l) && out.length) out[out.length - 1] += " " + l.slice(1).trim();
+      else out.push(l);
+    }
+    return out;
+  };
+  const lines = joinLines(full);
+  if (!lines.some((l) => /\serror(\s|$)/i.test(l))) return { text: full, lost: [] };
+  // Devices by subcircuit and name: two subcircuits may each have an `X0` or `M1000`.
+  const capDevices = new Map<string, string[]>();
+  let sub = "";
+  const scope = (w: string[]) => {
+    const d = w[0]?.toLowerCase() ?? "";
+    if (d === ".subckt") sub = w[1]?.toLowerCase() ?? "";
+    else if (d === ".ends") sub = "";
+    return /^[a-z]/i.test(w[0] ?? "") && !/^[rc]\d/i.test(w[0]) ? `${sub}\0${d}` : null;
+  };
+  for (const l of joinLines(capOnly)) {
+    const w = l.trim().split(/\s+/);
+    const key = scope(w);
+    if (key) capDevices.set(key, w);
+  }
+  sub = "";
+  const lost: string[] = [];
+  const text = lines
+    .map((l) => {
+      const w = l.trim().split(/\s+/);
+      const key = scope(w);
+      // Device lines only: a comment or a directive that mentions `error` is left as it is.
+      if (!key || !w.slice(1).some((t) => t.toLowerCase() === "error")) return l;
+      const was = capDevices.get(key);
+      if (!was || was.length !== w.length || w.some((t, i) => i > 0 && t.toLowerCase() === "error" && was[i].toLowerCase() === "error")) {
+        lost.push(w[0]);
+        return l;
+      }
+      return w.map((t, i) => (i > 0 && t.toLowerCase() === "error" && !t.includes("=") ? was[i] : t)).join(" ");
+    })
+    .join("\n");
+  return { text, lost };
+}
+
 /** A finished Magic extraction: the report for the panel and, when it ran, the netlist to adopt. */
 export function readMagicPexRun(job: SignoffJob, run: SignoffRun, pdk: Pdk, cell: string): { report: SignoffReport; pex: SignoffPex | null } {
   const report = readSignoffRun(job, run);
@@ -179,7 +230,13 @@ export function readMagicPexRun(job: SignoffJob, run: SignoffRun, pdk: Pdk, cell
       pex,
     };
   }
-  const pex = readMagicPexNetlist(run.outputs[MAGIC_PEX_OUT] ?? "", cell, pdk);
+  const { text, lost } = withLostTerminals(run.outputs[MAGIC_PEX_OUT] ?? "", run.outputs[MAGIC_PEX_CAP_OUT] ?? "");
+  const pex = readMagicPexNetlist(text, cell, pdk);
+  if (pex && lost.length)
+    return {
+      report: { ...report, clean: false, summary: `${job.title}: ${lost.join(", ")} ${lost.length === 1 ? "has" : "have"} a terminal Magic's resistance pass left unconnected.`, fix: "Use the built-in extraction for this cell (leave out --pex), or adopt the capacitance-only netlist Magic wrote first." },
+      pex: null,
+    };
   if (!pex) return { report: { ...report, status: "failed", clean: false, summary: `${job.title}: Magic's netlist has no subcircuit for ${cell}.`, fix: "Magic's output, given with this result, says why it extracted nothing; check that the layout's top cell is the one you meant, then run the extraction again." }, pex: null };
   return { report: { ...report, note: `Adopt it as the cell's "Extracted (sign-off)" view to simulate with the foundry's parasitics (${pex.stats.resistors} R, ${pex.stats.capacitors} C).` }, pex };
 }

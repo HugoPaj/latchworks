@@ -527,8 +527,10 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const of = (id: string) => ofPiece.get(id) ?? id;
   // Overlap capacitance between layers, and the area of each wire it shields from the substrate.
   const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : WIRES.length;
-  const ov = overlapLevels > 0 ? overlapCapacitance(capWires, tech, { levels: overlapLevels }) : null;
-  const ef = overlapLevels > 0 ? edgeFringe(capWires, tech, { levels: overlapLevels }) : null;
+  // A MIM capacitor's plates are the device's own capacitance, not the wiring's (`dielectrics`).
+  const dielectrics = ex.dielectrics;
+  const ov = overlapLevels > 0 ? overlapCapacitance(capWires, tech, { levels: overlapLevels, dielectrics }) : null;
+  const ef = overlapLevels > 0 ? edgeFringe(capWires, tech, { levels: overlapLevels, dielectrics }) : null;
   // The edge model drops where a net's boxes meet; without it they are left out here (`seam`).
   const seamsInEdges = !(ef && edgeFringeModel(tech));
 
@@ -1070,7 +1072,7 @@ export function observedNets(measurements: { signal?: string; reference?: string
   return [...out];
 }
 
-export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[]; observe?: string[] } = {}): string[] {
+export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[]; observe?: string[]; start?: boolean } = {}): string[] {
   // A loop probe is a wire on the chip: the layout has its two nets as one, except where a
   // loop-gain analysis breaks the loop at it (its other side is then a port of its own).
   const breaks = (opts.loopBreaks ?? loopBreaks(circuit)).filter((b) => b.terminals.length);
@@ -1083,7 +1085,11 @@ export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBre
   const skip = new Set([circuit.ground, "0", ...(circuit.globals ?? [])].map((n) => n.toLowerCase()));
   const out: string[] = [];
   // A net the measurements read (a testbench's output nothing loads) is brought out too, so the run after layout still has it.
-  const observe = new Set((opts.observe ?? []).map((n) => n.toLowerCase()));
+  // So are the nets the run starts from (.ic) or is guided by (.nodeset): inside the extraction
+  // they would name no node, and an oscillator kicked by one would start differently after layout.
+  // (`start: false` leaves them out: `backAnnotate` brings out a net an extraction keeps inside itself.)
+  const start = opts.start === false ? [] : [...(circuit.ic ?? []), ...(circuit.nodeset ?? [])].map((x) => x.net);
+  const observe = new Set([...(opts.observe ?? []), ...start].map((n) => n.toLowerCase()));
   for (const n of [...(circuit.ports ?? []), ...[...inner].filter((n) => outer.has(n) || observe.has(n.toLowerCase()))]) if (inner.has(n) && !skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
   // A kept probe sits between the wiring's net and its side: both are brought out.
   for (const b of breaks) if (b.terminals.length) for (const n of [b.net, b.side]) if (!skip.has(n.toLowerCase()) && !out.includes(n)) out.push(n);
@@ -1130,7 +1136,7 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
     if (!n) throw new Error(`The extracted cell has a port ${p} that the schematic does not have. Make the layout's pins match the schematic's ports (run LVS), then extract again.`);
     return n;
   });
-  const missing = backAnnotatePorts(circuit, { loopBreaks: kept }).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
+  const missing = backAnnotatePorts(circuit, { loopBreaks: kept, start: false }).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
   if (missing.length) throw new Error(`The extraction does not bring out ${missing.join(", ")}, which the rest of the circuit drives or loads. Extract with those nets as ports (and pins on them in the layout), then run again.`);
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
   // A probe now on one net is the wire it stands for (a source shorted on itself stops the
@@ -1141,7 +1147,89 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
   const instances = circuit.instances.filter((i) => !("device" in i) && !("block" in i && (defined.has(i.block) || inPex.has(i.id.toLowerCase()))) && !shorted.has(i.id));
   const analyses = circuit.analyses.filter((a) => !(a.type === "stb" && shorted.has(a.probe)));
   const loads = blockLoads(circuit);
-  return { ...circuit, analyses, rawSubckts: [...(circuit.rawSubckts ?? []), pex.spice], instances: [...instances, ...loads, { id: "PEX", block: pex.name, nets: portNets }] };
+  // A schematic net the extraction keeps inside (Magic's brings out the layout's pins only) is
+  // brought out as a port of its own, on the net of that name: a spec, a plot, an .ic or a
+  // .nodeset on it reads the laid-out node as it read the schematic's. Nothing else connects
+  // there, so the circuit is unchanged.
+  const netsOf = (i: Circuit["instances"][number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
+  const top = new Set([circuit.ground, "0", ...(circuit.globals ?? []), ...portNets, ...[...instances, ...loads].flatMap(netsOf)].map((n) => n.toLowerCase()));
+  const inner = innerNodes(pex.spice, pex.name);
+  const taken = new Set(pex.ports.map((p) => p.toLowerCase()));
+  const brought = [...nets].flatMap((n) => {
+    const node = inner.get(sanitize(n).toLowerCase());
+    if (!node || top.has(n.toLowerCase()) || taken.has(node.toLowerCase())) return [];
+    taken.add(node.toLowerCase());
+    return [{ net: n, node }];
+  });
+  let spice = pex.spice;
+  if (brought.length) {
+    // The header with its `+` lines as one line, the new ports after the others (before any parameters).
+    const lines = spice.split("\n");
+    const at = lines.findIndex((l) => {
+      const w = l.trim().split(/\s+/);
+      return w[0]?.toLowerCase() === ".subckt" && w[1]?.toLowerCase() === pex.name.toLowerCase();
+    });
+    let to = at + 1;
+    while (to < lines.length && /^\s*\+/.test(lines[to])) to++;
+    const w = lines.slice(at, to).map((l, i) => (i ? l.replace(/^\s*\+/, "") : l)).join(" ").trim().split(/\s+/);
+    const p = w.findIndex((t, i) => i > 1 && (t.includes("=") || t.toLowerCase() === "params:"));
+    const cut = p < 0 ? w.length : p;
+    lines.splice(at, to - at, [...w.slice(0, cut), ...brought.map((b) => b.node), ...w.slice(cut)].join(" "));
+    spice = lines.join("\n");
+  }
+  return {
+    ...circuit,
+    analyses,
+    rawSubckts: [...(circuit.rawSubckts ?? []), spice],
+    instances: [...instances, ...loads, { id: "PEX", block: pex.name, nets: [...portNets, ...brought.map((b) => b.net)] }],
+  };
+}
+
+/**
+ * The nodes of subcircuit `name` in `spice`, by lower-case name (as written). A net Magic's
+ * resistance pass split into `y.t0`, `y.n1`, … (no node `y` left) is also listed as `y`, on the
+ * node of its network with the most connections: a few ohms of wire from any of them.
+ */
+function innerNodes(spice: string, name: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const uses = new Map<string, number>();
+  let inSub = false;
+  // A device line continued on `+` lines: its nodes may be on any of them.
+  const lines: string[] = [];
+  for (const raw of spice.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*\+/.test(raw) && lines.length) lines[lines.length - 1] += " " + raw.replace(/^\s*\+/, "").trim();
+    else lines.push(raw.trim());
+  }
+  for (const line of lines) {
+    if (/^\.subckt\s/i.test(line)) {
+      inSub = line.split(/\s+/)[1]?.toLowerCase() === name.toLowerCase();
+      continue;
+    }
+    if (/^\.ends\b/i.test(line)) {
+      inSub = false;
+      continue;
+    }
+    if (!inSub || !line || line.startsWith("*") || line.startsWith(".")) continue;
+    // The element's nodes: a subcircuit call's tokens up to its subcircuit name, a transistor's
+    // four, a bipolar's three, any other element's two (never its value or model).
+    const w = line.split(/\s+/);
+    const pos = w.slice(1).filter((t) => !t.includes("="));
+    const kind = w[0][0].toLowerCase();
+    const nodes = kind === "x" ? pos.slice(0, -1) : pos.slice(0, kind === "m" ? 4 : kind === "q" ? 3 : 2);
+    for (const t of nodes) {
+      out.set(t.toLowerCase(), t);
+      uses.set(t, (uses.get(t) ?? 0) + 1);
+    }
+  }
+  const hubs = new Map<string, string>();
+  for (const [node, n] of uses) {
+    const base = /^(.+)\.[tn]\d+$/.exec(node)?.[1]?.toLowerCase();
+    if (!base || out.has(base)) continue;
+    const was = hubs.get(base);
+    if (!was || n > uses.get(was)! || (n === uses.get(was)! && node < was)) hubs.set(base, node);
+  }
+  for (const [base, node] of hubs) out.set(base, node);
+  return out;
 }
 
 export interface NetImpactRow extends NetParasitic {

@@ -694,7 +694,11 @@ the schematic has on its other side to a port of their own, so the probe and its
 layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
 parent's nets, so a block is loaded after layout as before; with `observe`, from `observedNets` of
 the cell's measurements, a net the specs read is brought out even when nothing on the bench loads
-it; a placed hardened macro is written into the extraction as an instance of its block's model on
+it, and so is a net of the run's `.ic` or `.nodeset` (MCP `set_analyses` `ic`, `nodeset`); an
+extraction that keeps a schematic net inside (Magic's brings out the layout's pins only) has
+`backAnnotate` add that node to its ports, on the net of that name (`innerNodes`: a net Magic's
+resistance pass split into `y.t0`, `y.n1`, … on its most-connected node), so specs, plots, `.ic` and
+`.nodeset` read it after layout; a placed hardened macro is written into the extraction as an instance of its block's model on
 the nets at its pins, `PexResult.macros`, and `backAnnotate` drops that block from the parent),
 `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
@@ -725,7 +729,9 @@ when LVS is not clean). Layout, LVS, PEX, sign-off and export take the cell's ci
 block on its schematic (`layoutCircuit` in `core/model/circuit.ts`), whatever view a block's part
 or the bench simulates, so an extracted view of a block does not hide its devices from LVS. A cell
 whose input pins have no source runs them undriven: `cli sim`, MCP `simulate` and the pre/post
-comparison warn and name the test benches that drive it (`undrivenInputsNote` in `core/model/checks.ts`). A block on an extracted or SPICE view is wired to the
+comparison warn and name the test benches that drive it (`undrivenInputsNote` in `core/model/checks.ts`);
+a power pin no source drives (one named like the supply takes the supply symbols' net away from
+them) is the check `undriven-<net>`. A block on an extracted or SPICE view is wired to the
 subcircuit's ports by name (`buildInstances` in `core/model/circuit.ts`; the view's names as the
 netlister writes them, `d[0]` as `d_0`), also when the view has more ports than the cell's pins: a
 supply port goes to its rail (a standard cell's `VPWR` to the default supply's; the global one
@@ -752,11 +758,17 @@ scaling built on it; the app's PEX drawer (Distributed RC by default), MCP `gene
 `pexMode`, `layout_experiment`'s compare and the extracted view (`extractView`) take the same default.
 The capacitances are reckoned on each net's geometry with no area counted twice (`disjointPieces` in
 `core/pex-overlap.ts`: a via pad on its riser, a strap over a rail), as Magic's merged geometry is;
+a MIM capacitor's plates are the device's own capacitance, so no conductor above its bottom plate
+couples to it inside the body (`Extraction.dielectrics`, taken by `overlapCapacitance`, `edgeFringe`
+and the fast budget; Magic's SKY130 deck orders the MIM plane after the metals and counts the top
+plate's strap over the bottom plate again, about 46 fF on a 22 µm capacitor).
 `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
 leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
 (`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`ext2sim`, `extresist`, `ext2spice
-extresist on`; `extract do resistance` alone writes none), and `readMagicPexRun` adopts the first netlist,
+extresist on`; `extract do resistance` alone writes none; that pass writes every device's substrate
+terminal as the node `error`, which `withLostTerminals` takes from the first netlist's same device,
+refusing the run when it cannot), and `readMagicPexRun` adopts the first netlist,
 saying it has no wire resistance, when Magic's resistance pass crashes, as Magic 8.3.709 does on a
 layout with a foundry bipolar beside resistors and a MIM capacitor) with the Miller op-amp's loop gain after layout, and
 `app/test/parasitics.e2e.ts` drives it, the wire properties, the IR-drop table and the OASIS

@@ -175,6 +175,30 @@ function sweptUnionArea(boxes: Box[]): number {
   return total;
 }
 
+/**
+ * A device's dielectric over a layer (a MIM capacitor's body over its bottom plate): its top
+ * plate lies just above `below` inside `box`, so no conductor higher up couples to `below`
+ * there; the plates' own capacitance is the device's.
+ */
+export interface Dielectric {
+  box: Box;
+  below: LayerName;
+}
+
+/** The parts of `o` on `layer` that a dielectric covers (none when there are no dielectrics). */
+function dielectricShields(list: Dielectric[] | undefined): (layer: LayerName, o: Box) => Box[] {
+  if (!list?.length) return () => [];
+  return (layer, o) => {
+    const out: Box[] = [];
+    for (const d of list) {
+      if (d.below !== layer) continue;
+      const x = intersect(o, d.box);
+      if (x) out.push(x);
+    }
+    return out;
+  };
+}
+
 /** Below this many pieces under one wire the rectangle differences are taken directly. */
 const MANY_BELOW = 24;
 
@@ -183,8 +207,9 @@ const MANY_BELOW = 24;
  * two layers may be and still couple (default: the whole stack); conductors on the layers
  * between a pair shield it, and only the open part of their overlap couples directly.
  */
-export function overlapCapacitance(pieces: OverlapPiece[], tech: ParasiticTech | undefined, opts: { levels?: number } = {}): OverlapResult {
+export function overlapCapacitance(pieces: OverlapPiece[], tech: ParasiticTech | undefined, opts: { levels?: number; dielectrics?: Dielectric[] } = {}): OverlapResult {
   const levels = Math.max(1, Math.floor(opts.levels ?? ROUTING.length));
+  const shieldsOf = dielectricShields(opts.dielectrics);
   const level = new Map(ROUTING.map((l, i) => [l, i]));
   const stack = pieces.filter((p) => level.has(p.layer));
   const pairs = new Map<string, number>();
@@ -248,9 +273,10 @@ export function overlapCapacitance(pieces: OverlapPiece[], tech: ParasiticTech |
           const x = intersect(o, b.o);
           if (x) cutters.push(x);
         }
+        cutters.push(...shieldsOf(l.layer, o));
         area = (boxArea(o) - sweptUnionArea(cutters)) / 1e6;
       } else {
-        const cutters: Box[] = [];
+        const cutters: Box[] = shieldsOf(l.layer, o);
         for (let m = 0; m < below.length; m++) {
           const b = below[m];
           if (b.i > i || (b.i === i && m < k)) cutters.push(b.o);
@@ -358,7 +384,7 @@ const SIDES: Side[] = ["N", "S", "E", "W"];
  * package declares no side-overlap model (`edgeFringeModel`). `levels` as in
  * `overlapCapacitance`.
  */
-export function edgeFringe(pieces: OverlapPiece[], tech: ParasiticTech | undefined, opts: { levels?: number; sources?: Iterable<OverlapPiece> } = {}): EdgeFringeResult {
+export function edgeFringe(pieces: OverlapPiece[], tech: ParasiticTech | undefined, opts: { levels?: number; sources?: Iterable<OverlapPiece>; dielectrics?: Dielectric[] } = {}): EdgeFringeResult {
   const out: EdgeFringeResult = { pairs: new Map(), substrate: new Map(), couplings: [] };
   const model = edgeFringeModel(tech);
   if (!model) return out;
@@ -471,6 +497,21 @@ export function edgeFringe(pieces: OverlapPiece[], tech: ParasiticTech | undefin
         open = next;
       }
       for (const [u, v] of open) segs.push({ s: u, e: v, d: null });
+      // A dielectric over a plate layer below this edge, in the edge's frame: the field there
+      // ends on the device's top plate, so it couples nothing to that layer.
+      const veiled = new Map<LayerName, Box[]>();
+      for (const d of opts.dielectrics ?? []) {
+        if ((level.get(d.below) ?? Infinity) >= la) continue;
+        const qb = d.box;
+        const a1 = horiz ? qb.x1 : qb.y1, a2 = horiz ? qb.x2 : qb.y2;
+        const f = s === "N" ? qb.y2 - b.y2 : s === "S" ? b.y1 - qb.y1 : s === "E" ? qb.x2 - b.x2 : b.x1 - qb.x1;
+        const n = s === "N" ? qb.y1 - b.y2 : s === "S" ? b.y1 - qb.y2 : s === "E" ? qb.x1 - b.x2 : b.x1 - qb.x2;
+        if (a2 <= lo || a1 >= hi || f <= 0 || n >= reach) continue;
+        const list = veiled.get(d.below);
+        const r: Box = { x1: a1, x2: a2, y1: n, y2: f };
+        if (list) list.push(r);
+        else veiled.set(d.below, [r]);
+      }
       for (const g of segs) {
         const len = (g.e - g.s) / 1000;
         if (g.d === 0) {
@@ -489,18 +530,24 @@ export function edgeFringe(pieces: OverlapPiece[], tech: ParasiticTech | undefin
               const c = intersect(o, w.r);
               if (c) shields.push(c);
             }
-            for (const r of shields.length ? subtractBoxes(o, shields) : [o]) {
-              const rl = (r.x2 - r.x1) / 1000;
-              if (rl <= 0) continue;
-              const dn = r.y1 / 1000, df = r.y2 / 1000;
-              const cfrac = halo === null ? 1 : spread(m * df) - spread(m * dn);
-              if (below) taken += fringe * (halo === null ? 1 : spread(mSub * df) - spread(mSub * dn)) * rl;
-              if (!couples || q.net === p.net || cfrac <= 0) continue;
-              const aF = sideCap[key] * cfrac * rl;
-              const k = p.net < q.net ? `${p.net}\u0000${q.net}` : `${q.net}\u0000${p.net}`;
-              out.pairs.set(k, (out.pairs.get(k) ?? 0) + aF);
-              const at = global((r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2);
-              out.couplings.push({ edge: p.id, plate: q.id, aF, x: at.x, y: at.y });
+            const veil = below ? veiled.get(l) : undefined;
+            for (const r0 of shields.length ? subtractBoxes(o, shields) : [o]) {
+              const rl0 = (r0.x2 - r0.x1) / 1000;
+              if (rl0 <= 0) continue;
+              if (below) taken += fringe * (halo === null ? 1 : spread((mSub * r0.y2) / 1000) - spread((mSub * r0.y1) / 1000)) * rl0;
+              if (!couples || q.net === p.net) continue;
+              for (const r of veil ? subtractBoxes(r0, veil) : [r0]) {
+                const rl = (r.x2 - r.x1) / 1000;
+                if (rl <= 0) continue;
+                const dn = r.y1 / 1000, df = r.y2 / 1000;
+                const cfrac = halo === null ? 1 : spread(m * df) - spread(m * dn);
+                if (cfrac <= 0) continue;
+                const aF = sideCap[key] * cfrac * rl;
+                const k = p.net < q.net ? `${p.net}\u0000${q.net}` : `${q.net}\u0000${p.net}`;
+                out.pairs.set(k, (out.pairs.get(k) ?? 0) + aF);
+                const at = global((r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2);
+                out.couplings.push({ edge: p.id, plate: q.id, aF, x: at.x, y: at.y });
+              }
             }
           }
         }

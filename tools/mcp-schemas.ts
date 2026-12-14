@@ -275,7 +275,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_analyses: {
     title: "Set analyses",
-    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,reference?,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur',inputRef?,outputRef?,find?:'pz'|'pol'|'zer'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · pnoise:{output,ref?,settle?,scale?,extraDensity?,offsets?,devices?,flicker?,filter?} (oscillator phase noise from transient noise, ngspice: every resistor's 4kT/R and every transistor's own thermal/shot and 1/f noise following its current, at any depth; turns tran on; result: phaseNoise with f_osc, jitter, L(Δf), FoM, what was modelled and warnings) · loadPull:{port,input?,f0,grid:'polar'|'list',magMax?,rings?,spokes?,center?:{mag,angleDeg},points?:[{mag,angleDeg}]} (one transient per load Γ; result: loadPull with Γopt for Pout and PAE, contours) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale,second?:{on,target,start,stop,count,scale}} (second: an outer sweep, count × second.count runs, at most 500) · mc:{runs,seed,mode?:'both'|'mismatch'|'process'} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
+    description: "Configures simulation of a cell. Give an object to turn an analysis on (merged with defaults), or pass {on:false} / false to turn it off. tran:{stop,step,uic?} · ic:[{net,value}] (.ic: the voltage a transient starts from; with uic, instead of the operating point; an oscillator that settles at its balance point needs one) · nodeset:[{net,value}] (.nodeset: a starting guess for the operating point) · op:true · dc:{source,start,stop,step} · ac:{input,start,stop,points} · noise:{output,reference?,input,start,stop} · stb:{probe} · sp:{start,stop} · hb:{f1,f2?,harmonics} (harmonic balance, Xyce) · pz:{input,output,transfer:'vol'|'cur',inputRef?,outputRef?,find?:'pz'|'pol'|'zer'} (poles and zeros, ngspice; runs alone) · tranNoise:{source,density,fmax} (white noise on a DC source during tran, ngspice) · pnoise:{output,ref?,settle?,scale?,extraDensity?,offsets?,devices?,flicker?,filter?} (oscillator phase noise from transient noise, ngspice: every resistor's 4kT/R and every transistor's own thermal/shot and 1/f noise following its current, at any depth; turns tran on; result: phaseNoise with f_osc, jitter, L(Δf), FoM, what was modelled and warnings) · loadPull:{port,input?,f0,grid:'polar'|'list',magMax?,rings?,spokes?,center?:{mag,angleDeg},points?:[{mag,angleDeg}]} (one transient per load Γ; result: loadPull with Γopt for Pout and PAE, contours) · sweep:{target:'temp'|'V1'|'M1.w'|'var:x',start,stop,count,scale,second?:{on,target,start,stop,count,scale}} (second: an outer sweep, count × second.count runs, at most 500) · mc:{runs,seed,mode?:'both'|'mismatch'|'process'} · engine:ngspice|xyce|vacask · temp (°C) · corner (project-wide).",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
@@ -296,6 +296,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       mc: S.obj({ on: S.bool("Set false to disable (default true)."), runs: S.num("Monte Carlo runs."), seed: S.num("Random seed."), mode: S.str("What varies: both (process and device mismatch, default), mismatch (device mismatch only, at the corner), process (global process only).", { enum: ["both", "mismatch", "process"] }) }, [], "Monte Carlo settings."),
       engine: S.str("Simulator engine.", { enum: [...SIMULATOR_ENGINES] }),
       temp: S.num("Temperature in °C."),
+      ic: S.arr(S.obj({ net: S.str("Net name."), value: S.num("Voltage (V).") }, ["net", "value"], "An initial condition."), "Initial conditions (.ic), replacing the cell's; [] clears them."),
+      nodeset: S.arr(S.obj({ net: S.str("Net name."), value: S.num("Voltage (V).") }, ["net", "value"], "A node hint."), "Operating-point hints (.nodeset), replacing the cell's; [] clears them."),
       corner: S.str("Process corner for the whole project."),
     }),
   },
@@ -902,14 +904,18 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
   if (typeof value !== "object" || schema.type !== "object") return [];
   const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const out: string[] = [];
+  // Keys with no near match, listed together and followed once by the keys this level takes.
+  const plain: string[] = [];
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     const at = path ? `${path}.${k}` : k;
     if (props[k]) out.push(...unknownArgKeys(props[k], v, at));
     else if (schema.additionalProperties === false) {
       const near = Object.keys(props).map((n) => ({ n, d: editDistance(k, n) })).filter((x) => x.d <= Math.max(2, Math.floor(k.length / 3)) || x.n.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(x.n.toLowerCase())).sort((a, b) => a.d - b.d).slice(0, 2);
-      out.push(`${at}${near.length ? ` (did you mean ${near.map((x) => (path ? `${path}.${x.n}` : x.n)).join(" or ")}?)` : Object.keys(props).length ? ` (known: ${Object.keys(props).join(", ")})` : ""}`);
+      if (near.length) out.push(`${at} (did you mean ${near.map((x) => (path ? `${path}.${x.n}` : x.n)).join(" or ")}?)`);
+      else plain.push(at);
     } else if (typeof schema.additionalProperties === "object") out.push(...unknownArgKeys(schema.additionalProperties as Record<string, unknown>, v, at));
   }
+  if (plain.length) out.push(`${plain.join(", ")}${Object.keys(props).length ? ` (known: ${Object.keys(props).join(", ")})` : ""}`);
   return out;
 }
 

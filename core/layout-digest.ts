@@ -168,9 +168,12 @@ export function unmatchedMotifs(circuit: Circuit, pdk: Pdk, constraints: readonl
   const covered = new Set(constraints.filter((c) => c.kind === "matched-group").flatMap((c) => (c as { devices: string[] }).devices.map((d) => d.toLowerCase())));
   const out: { what: string; devices: string[]; pattern: string }[] = [];
   for (const m of detectAnalogMotifs(devices, { ground: [circuit.ground, "0"], supplies: supplies.length ? supplies : ["vdd"] })) {
-    const ds = m.type === "diff_pair" ? m.devices.slice(0, 2) : m.type === "current_mirror" ? m.devices : [];
+    // A latch's cross-coupled pair sets its offset as much as an input pair does.
+    const kindOf = (d: string) => devices.find((x) => x.name === d)?.kind;
+    const pair = m.type === "diff_pair" || (m.type === "cross_coupled" && kindOf(m.devices[0]) === kindOf(m.devices[1]));
+    const ds = pair ? m.devices.slice(0, 2) : m.type === "current_mirror" ? m.devices : [];
     if (ds.length < 2 || ds.some((d) => covered.has(d.toLowerCase()))) continue;
-    out.push({ what: m.type === "diff_pair" ? "The differential pair" : "The current mirror", devices: ds, pattern: m.type === "diff_pair" ? "common-centroid-1d" : "interdigitated" });
+    out.push({ what: m.type === "diff_pair" ? "The differential pair" : m.type === "cross_coupled" ? "The cross-coupled pair" : "The current mirror", devices: ds, pattern: pair ? "common-centroid-1d" : "interdigitated" });
   }
   return out;
 }

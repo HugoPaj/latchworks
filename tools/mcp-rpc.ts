@@ -199,7 +199,7 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
       try {
         if (signal?.aborted) throw new ToolError("Request cancelled.");
         const unknown = unknownArgKeys(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
-        if (unknown.length) throw new ToolError(`${tool.name} does not take ${unknown.length === 1 ? "the argument" : "the arguments"} ${unknown.join(", ")}. Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
+        if (unknown.length) throw new ToolError(`${tool.name} does not take ${unknown.length === 1 && !unknown[0].split(" (")[0].includes(", ") ? "the argument" : "the arguments"} ${unknown.join(", ")}. Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
         const shape = badShapeArgs(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
         if (shape.length) throw new ToolError(`${tool.name}: ${shape.join("; ")}. Nothing was changed: call it again with each argument in the shape its input schema gives (tools/list).`);
         const bad = badEnumArgs(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});

@@ -34,6 +34,15 @@ export function valueAt(time: Num, v: Num, t: number): number {
   return v[lo] + ((v[hi] - v[lo]) * (t - time[lo])) / (time[hi] - time[lo]);
 }
 
+/**
+ * Whether a signal from `min` to `max` moves at all: more than a millionth of its level (and
+ * 1e-12 near zero). A simulator holds a flat node only to its tolerances (reltol 1e-3), so a
+ * swing under that is the solver's noise, whose crossings are no edges.
+ */
+export function swings(min: number, max: number): boolean {
+  return max - min > Math.max(1e-12, 1e-6 * Math.max(Math.abs(max), Math.abs(min)));
+}
+
 export function range(time: Num, v: Num, from = -Infinity, to = Infinity): { min: number; max: number } {
   let min = Infinity;
   let max = -Infinity;
@@ -115,7 +124,7 @@ export function stats(time: Num, v: Num, from = -Infinity, to = Infinity): Stats
   const span = to - from;
   const out: Stats = { min, max, mean: area / span, rms: Math.sqrt(sq / span), period: null, duty: null, rise: null, fall: null };
   const swing = max - min;
-  if (!(swing > 1e-12 * Math.max(1, Math.abs(max), Math.abs(min)))) return out;
+  if (!swings(min, max)) return out;
 
   const mid = crossings(t, y, min + swing * 0.5);
   const rises = mid.filter((c) => c.direction === "rise");
@@ -166,7 +175,7 @@ export interface Delay {
 export function delays(time: Num, a: Num, b: Num, from = -Infinity, to = Infinity): Delay[] {
   const ra = range(time, a, from, to);
   const rb = range(time, b, from, to);
-  if (!(ra.max > ra.min) || !(rb.max > rb.min)) return [];
+  if (!swings(ra.min, ra.max) || !swings(rb.min, rb.max)) return [];
   const inside = (c: Crossing) => c.time >= from && c.time <= to;
   const ca = crossings(time, a, (ra.min + ra.max) / 2).filter(inside);
   const cb = crossings(time, b, (rb.min + rb.max) / 2).filter(inside);

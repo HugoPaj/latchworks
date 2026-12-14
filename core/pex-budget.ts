@@ -19,7 +19,7 @@ import { eng } from "./format.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
 import { extractLayout, flattenLayout, rectilinearView, LAYER, METAL_STACK, ROUTING, type Box, type Extraction, type LayerName, type LayoutCell, type LayoutConstraint, type LayoutEnv } from "./layout.ts";
 import type { Circuit } from "./netlist.ts";
-import { corridorOf, couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "./pex-overlap.ts";
+import { type Dielectric, corridorOf, couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "./pex-overlap.ts";
 import { backAnnotate, deviceAnchors, effectiveNetResistance, netParasitics, scaleNetParasitics, type ParasiticTech, type PexResult } from "./pex.ts";
 import type { Pdk } from "./pdk.ts";
 
@@ -58,6 +58,8 @@ export interface FastPexState {
   netOfShape: Record<string, string>;
   /** Drawn active diffusion (not taps or guard rings): poly over it is a gate. */
   active: Box[];
+  /** MIM capacitor bodies over their bottom plate's layer (`Extraction.dielectrics`). */
+  dielectrics?: Dielectric[];
   /** Device terminal, pin and label anchors per net for effective resistance. */
   anchors?: Record<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>;
   /** Minimum spacings side-by-side coupling reaches (the package's `couplingHalo`, or 3, when left out). */
@@ -143,7 +145,7 @@ interface ScopeResult {
  * between them shields) within `couplingRange`
  * minimum spacings, and overlap coupling between layers.
  */
-function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels">, scope: Set<string> | null, anchorsByNet?: Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>, rScope?: Set<string> | null): ScopeResult {
+function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layout: Pick<LayoutCell, "rules" | "lambda">, tech: ParasiticTech | undefined, st: Pick<FastPexState, "couplingRange" | "overlapLevels" | "dielectrics">, scope: Set<string> | null, anchorsByNet?: Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>, rScope?: Set<string> | null): ScopeResult {
   const inScope = (n: string) => !scope || scope.has(n);
   const lam = layout.lambda;
   const r = new Map<string, number>();
@@ -193,7 +195,7 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
     }
     ctx = [...set];
   }
-  const ov = st.overlapLevels > 0 ? overlapCapacitance(ctx, tech, { levels: st.overlapLevels }) : null;
+  const ov = st.overlapLevels > 0 ? overlapCapacitance(ctx, tech, { levels: st.overlapLevels, dielectrics: st.dielectrics }) : null;
   // Side overlap: the edges of the scope's pieces, and of every piece near enough to one to
   // reach it with its fringe.
   const efModel = st.overlapLevels > 0 ? edgeFringeModel(tech) : null;
@@ -210,7 +212,7 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
       }
       sources = [...set];
     }
-    ef = edgeFringe(wires, tech, { levels: st.overlapLevels, sources });
+    ef = edgeFringe(wires, tech, { levels: st.overlapLevels, sources, dielectrics: st.dielectrics });
   }
 
   // Capacitance to ground.
@@ -339,7 +341,7 @@ export function computeFastNetParasitics(layout: LayoutCell, tech?: ParasiticTec
   const pieces: FastPiece[] = ex.pieces.map((p) => ({ id: p.id, shape: p.shape, layer: p.layer, box: p.box, net: p.net, ...(p.channel ? { channel: true } : {}) }));
   const cuts: FastCut[] = ex.cuts.map((k) => ({ shape: k.shape, layer: k.layer, box: boxOf(k.box), net: k.net }));
   const active = activeOf(flat);
-  const st = { couplingRange: opts.couplingRange, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : ROUTING.length, minCap: opts.minCap ?? 1e-18 };
+  const st = { couplingRange: opts.couplingRange, overlapLevels: opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : ROUTING.length, minCap: opts.minCap ?? 1e-18, ...(ex.dielectrics ? { dielectrics: ex.dielectrics } : {}) };
   const anchorsByNet = new Map<string, { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }[]>();
   const addAnchor = (net: string, pt: { x: number; y: number; layer?: LayerName; metal?: boolean; box?: Box; group?: string }) => {
     const list = anchorsByNet.get(net);
@@ -390,10 +392,12 @@ export function updateFastNetParasitics(prev: FastPexSnapshot | null | undefined
   const removed = Object.keys(st.sigs).filter((id) => !present.has(id));
   const gone = new Set([...removed, ...changed.map((s) => s.id)]);
   for (const s of changed) {
-    if (!METALS.has(s.layer) && !CUT_LAYERS.has(s.layer) && LAYER[s.layer]?.kind !== "marker") return full(`${LAYER[s.layer]?.label ?? s.layer} changed`);
+    if (s.layer === "MIM" || (!METALS.has(s.layer) && !CUT_LAYERS.has(s.layer) && LAYER[s.layer]?.kind !== "marker")) return full(`${LAYER[s.layer]?.label ?? s.layer} changed`);
     if (s.device && s.role !== "route" && s.role !== "via" && s.role !== "user") return full(`device ${s.device} changed`);
   }
   for (const id of removed) {
+    // A MIM body is a marker, in no piece: its dielectric goes with it.
+    if (st.sigs[id]?.startsWith("MIM:")) return full("MIM removed");
     const p = st.pieces.find((x) => x.shape === id) ?? st.cuts.find((x) => x.shape === id);
     if (p && !METALS.has(p.layer) && !CUT_LAYERS.has(p.layer)) return full(`${LAYER[p.layer].label} removed`);
   }
