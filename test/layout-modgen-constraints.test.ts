@@ -260,8 +260,10 @@ test("symmetric floorplan: a matched pair of the symmetry is split about the axi
     const near = (a: number, b: number, rel: number, abs: number) => Math.abs(a - b) <= abs + rel * Math.max(a, b);
     for (const [a, b] of [["inp", "inn"], ["outp", "outn"], ["n1", "n2"]]) {
       const x = P.get(a)!, y = P.get(b)!;
-      // The crossover is the one thing drawn differently (a metal-4 jumper and its via 3s against a metal-3 jog).
-      assert.ok(near(x.r, y.r, 0.12, 1), `${pdk.id} ${a}/${b}: R ${x.r} vs ${y.r} Ω`);
+      // The crossover is the one thing drawn differently (a metal-4 jumper and its via 3s against a
+      // metal-3 jog); the jog's net hops through two via 3s of its own where it fits, so the pair
+      // stays inside the parasitic mismatch check's 5 % (it was 9 % on IHP without the hop).
+      assert.ok(near(x.r, y.r, 0.05, 1), `${pdk.id} ${a}/${b}: R ${x.r} vs ${y.r} Ω`);
       assert.ok(near(x.c + x.cc, y.c + y.cc, 0.03, 0), `${pdk.id} ${a}/${b}: C ${x.c + x.cc} vs ${y.c + y.cc} F`);
       for (const n of ["clk", "vdd", "0", "n3"]) {
         const cx = x.couplings.find((k) => k.net === n)?.c ?? 0, cy = y.couplings.find((k) => k.net === n)?.c ?? 0;
@@ -304,8 +306,11 @@ test("symmetric floorplan: two crossing pairs stacked in the channel both cross 
     ], ["a", "b", "c", "e", "clk", "0"]);
     const sym: LayoutConstraint = { id: "S1", kind: "symmetry", axis: "vertical", pairs: [["M1", "M2"], ["M3", "M4"], ["M5", "M6"]], selfSymmetric: ["M7"] };
     const layout = clean(pdk, circuit, { name: "xx2", floorplan: "symmetric", layoutConstraints: [sym] }, `${pdk.id} two crossing pairs`);
+    // Each crossover puts metal 4 on its pair: one net's jumper, and the other's matching hop where it fits.
     const jumpers = new Set(layout.shapes.filter((s) => s.layer === "MET4").map((s) => s.net));
-    assert.equal(jumpers.size, 2, `${pdk.id}: both pairs cross over (${[...jumpers]}; ${layout.notes.filter((n) => n.startsWith("Symmetry:")).join(" ")})`);
+    const why = `${pdk.id}: both pairs cross over (${[...jumpers]}; ${layout.notes.filter((n) => n.startsWith("Symmetry:")).join(" ")})`;
+    assert.ok([["a", "b"], ["c", "e"]].every(([x, y]) => jumpers.has(x) || jumpers.has(y)) && [...jumpers].every((n) => "abce".includes(n!)), why);
+    assert.ok(!layout.notes.some((n) => /could not cross over/.test(n)), why);
   }
 });
 

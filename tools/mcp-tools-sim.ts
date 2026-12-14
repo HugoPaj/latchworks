@@ -42,19 +42,24 @@ export function worstOfRuns(ms: Measurement[], runs: { label: string; meas: Retu
   const values: Record<string, number | null> = {};
   const why: Record<string, string> = {};
   const worstRun: Record<string, string> = {};
+  const notes: Record<string, string> = {};
   const score = (m: Measurement, v: number) => (m.min === undefined && m.max === undefined ? 0 : Math.max(m.min === undefined ? -Infinity : m.min - v, m.max === undefined ? -Infinity : v - m.max));
   for (const m of ms) {
-    let best: { v: number | null; label: string; s: number } | null = null;
+    let best: { v: number | null; label: string; s: number; note?: string } | null = null;
     for (const r of runs) {
       const v = r.meas.values[m.name] ?? null;
       const s = v === null ? Infinity : score(m, v);
-      if (!best || s > best.s) best = { v, label: r.label, s };
+      if (!best || s > best.s) best = { v, label: r.label, s, note: r.meas.notes?.[m.name] };
       if (v === null && r.meas.why[m.name] && !why[m.name]) why[m.name] = `${r.label}: ${r.meas.why[m.name]}`;
     }
     values[m.name] = best?.v ?? null;
+    // The worst run's caveat, else the first run's that has one: a value without limits keeps the
+    // first run's, and another run's may answer a later edge (`perRun` shows its value).
+    const noted = best?.note ? { label: best.label, note: best.note } : runs.map((r) => ({ label: r.label, note: r.meas.notes?.[m.name] })).find((r) => r.note);
+    if (noted?.note) notes[m.name] = noted.label ? `${noted.label}: ${noted.note}` : noted.note;
     if (best && (m.min !== undefined || m.max !== undefined || best.v === null)) worstRun[m.name] = best.label;
   }
-  return { values, why, worstRun };
+  return { values, why, notes, worstRun };
 }
 
 function specRows(cell: Cell, runs: RunResult[]) {
@@ -64,7 +69,7 @@ function specRows(cell: Cell, runs: RunResult[]) {
   const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => passes(m, r.values[m.id] ?? null))).length;
   const rows = s.rows.map((row) => {
     const m = ms.find((x) => x.id === row.id)!;
-    return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? (row.worst.value === null ? `${row.worst.label} (no value: ${row.worst.why ?? "the measurement could not be read from this run"})` : `${row.worst.label} (${sig(row.worst.value)})`) : null, cpk: sig(row.cpk, 3) };
+    return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? (row.worst.value === null ? `${row.worst.label} (no value: ${row.worst.why ?? "the measurement could not be read from this run"})` : `${row.worst.label} (${sig(row.worst.value)})`) : null, cpk: sig(row.cpk, 3), ...(row.note ? { note: `${row.note.label}: ${row.note.text}` } : {}) };
   });
   return { verdict: s.verdict, tone: s.tone, yieldPct: runs.length ? sig((100 * ok) / runs.length, 4) : 0, rows };
 }
@@ -283,6 +288,8 @@ export const simTools: ToolDef[] = [
         meas.values[m.name] = whole.values[m.name] ?? null;
         if (whole.why[m.name]) meas.why[m.name] = whole.why[m.name];
         else delete meas.why[m.name];
+        if (whole.notes[m.name]) meas.notes[m.name] = whole.notes[m.name];
+        else delete meas.notes[m.name];
         delete meas.worstRun[m.name];
       }
     const passOf = (m: Measurement) => (byRun.length > 1 && !SWEEP_WIDE.has(m.kind) ? perRun.every((x) => passes(m, x.meas.values[m.name] ?? null)) : passes(m, meas.values[m.name] ?? null));
@@ -300,7 +307,7 @@ export const simTools: ToolDef[] = [
       ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passOf(m) } : {}),
       ...("worstRun" in meas && meas.worstRun[m.name] ? { run: meas.worstRun[m.name] } : {}),
       ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}),
-      ...(measurementNote(m, meas.values[m.name] ?? null) ? { note: measurementNote(m, meas.values[m.name] ?? null) } : {}),
+      ...((meas.notes?.[m.name] ?? measurementNote(m, meas.values[m.name] ?? null)) ? { note: meas.notes?.[m.name] ?? measurementNote(m, meas.values[m.name] ?? null) } : {}),
     }));
     presence(server, cell, [], "probe");
     const lp = sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(r.plots, cell, t.env, sim)) : null;

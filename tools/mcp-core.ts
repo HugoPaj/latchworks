@@ -288,15 +288,17 @@ export async function withDeviceOp(cell: Cell, env: Env, plots: PlotData[], o: {
 /** Spec (and extra) measurements of one run, keyed by measurement name. */
 export function measureByName(cell: Cell, env: Env, plots: PlotData[], extra: Measurement[] = [], sim: SimSettings = cell.sim) {
   const ms = [...(cell.specs?.measurements ?? []), ...extra];
-  if (!ms.length) return { values: {} as Record<string, number | null>, why: {} as Record<string, string> };
+  if (!ms.length) return { values: {} as Record<string, number | null>, why: {} as Record<string, string>, notes: {} as Record<string, string> };
   const got = measureAll(ms, contextOf(plots, sim, sourcesOf(cell, env)));
   const values: Record<string, number | null> = {};
   const why: Record<string, string> = {};
+  const notes: Record<string, string> = {};
   for (const m of ms) {
     values[m.name] = got[m.id]?.value ?? null;
     if (got[m.id]?.value === null && got[m.id]?.why) why[m.name] = got[m.id].why!;
+    if (got[m.id]?.note) notes[m.name] = got[m.id].note!;
   }
-  return { values, why };
+  return { values, why, notes };
 }
 
 export function quickFigures(plots: PlotData[]): Record<string, number | null> {

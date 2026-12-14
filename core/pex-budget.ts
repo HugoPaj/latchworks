@@ -986,7 +986,10 @@ export function matchedNetPairs(constraints: LayoutConstraint[] | undefined, lay
     if (!child) continue;
     const nets = new Map(Object.entries(r.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
     const named = (n: string) => nets.get(lcKey(n)) ?? `${r.id}/${n}`;
-    for (const p of matchedNetPairs(child.layoutConstraints, child)) if (p.source !== "diff-pair") add(named(p.a), named(p.b), "block", r.id);
+    // Only the pairs its symmetry mirrors (its pins mirror images): a diff-pair rule of the child's
+    // on the same nets must not hide them, as it would when listed first.
+    const mirrored = child.layoutConstraints?.filter((c) => !(c.kind === "net" && c.role === "diff-pair"));
+    for (const p of matchedNetPairs(mirrored, child)) add(named(p.a), named(p.b), "block", r.id);
   }
   return out;
 }

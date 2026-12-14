@@ -433,7 +433,8 @@ point, since a macro's own pins are not the cell's) (`composeBlockRows` in
 (every order up to four rows, else reversed: `rowOrders`), and so are rows that route a connection
 round a block; the one with the fewest open nets, then the fewest detours, then the shortest wiring,
 is kept with a note naming both orders; `blockRows` is kept as given, and a net that has to go round
-a block there is routed round it with a note (`Routing <net>: it goes round a block, …`).
+a block there is routed round it with a note (`Routing <net>: it goes round a block, …`). Each row
+is centred on the widest, so a lone block under a row of two sits between them.
 The port pins' own routes do not go round (a pin moves along the edge instead: `maxDetour: 0`). A saved layout's pin the block
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
 `blockUnit`), and the built-in LVS takes a modgen inside a placed cell as drawn in more fingers.
@@ -884,13 +885,18 @@ overrides), edits and validates the list, and checks a layout against it
 Automatic), the MCP tools and the CLI, which passes each cell's constraints, `constraintsOf`) and `pinEdges`.
 `symmetric` mirrors the first vertical symmetry constraint's pairs about its axis and draws the
 channel mirrored too (`mirrorNets`, `symmetricTracks`): two nets whose columns mirror share a track
-when apart, cross over at the axis on two tracks when they overlap (one on a metal-3 jog, the other
-on a metal-4 jumper, `twistShapes`, alternating along the lower and upper track when stacked; a
-pair whose crossover comes within spacing of another net's metal 3, metal 4 or via 3, or that the
-built-in DRC flags on it, is drawn side by side instead, with a note: `twistConflicts`), and a net
+when apart, cross over at the axis on two tracks a free track apart when they overlap (`TWIST_STEP`: the row
+between them is used only at the crossover and may hold another pair's, which halves the pair's
+coupling to each other; one on a metal-3 jog, the other
+on a metal-4 jumper, `twistShapes`, alternating along the lower and upper track when stacked; the
+jog's net hops its own track through two via 3s on a short metal 4 between the crossover and its
+columns, `twistHop`, so the pair's resistances stay within the mismatch check's 5 % (IHP's split
+input pair: 9 % without it); a pair whose crossover comes within spacing of another net's metal 3,
+metal 4 or via 3, or that the built-in DRC flags on it, is drawn again without the hops beside it,
+then side by side, with a note: `twistConflicts`), and a net
 that is its own mirror gets a track of its own, so each net of a
 pair sees the same wiring around it (a StrongARM's offset after layout: 0.6 mV against 74 mV,
-`test/layout-modgen-constraints.test.ts`). A net width rule over several track rows, or an edge pin
+`test/layout-modgen-constraints.test.ts`; its outputs' coupling, `test/dogfood-strongarm-latch.test.ts`). A net width rule over several track rows, or an edge pin
 on a mirrored net, leaves those tracks unmirrored with a note; any other floorplan with a vertical
 symmetry constraint says in a note that the pairs are not mirrored. With PMOS and other devices it
 draws two rows, PMOS over the channel and the rest under it, each mirrored about one axis
@@ -1066,7 +1072,8 @@ Live spec budget (edit → live PEX → spec risk):
   net's remaining fF / Ω budget, anchored to `schematicHashOf` and `specsHashOf`);
   `predictSpecRisk` (linear estimate, ok / tight / risk, top drivers, a HUD line for a wire being
   drawn); `checkParasiticMismatch` (diff pairs, symmetric devices, and a placed block's pairs under
-  the parent's names, `matchedNetPairs` source `block`: total C and R, and coupling to a net the
+  the parent's names, `matchedNetPairs` source `block`, also behind the block's own diff-pair rule
+  on the same nets: total C and R, and coupling to a net the
   symmetry maps onto itself, `selfMirroredNets`, so a clock wire by one output only is flagged;
   MCP `generate_and_verify_layout` lists them as `pex.unbalanced`, no simulation);
   `estimateSupplyRisk` (IR drop / EM from cached operating-point currents).
@@ -1382,7 +1389,11 @@ source's current as drawn, `i(VL)` or `i(core)` (`sourceCurrentNames`: `i(vvl)` 
 "Supply current" or power counts what a source delivers, so a load reads negative; when only the
 sign fails, MCP `run_sim` gives the measurement a `note` (`sourceSignNote`), as it does a per-cent
 measurement (duty, overshoot) whose limits read as fractions (`percentScaleNote`; `measurementNote` gives
-either). A matrix's typical value
+either). A delay whose signal edge came only after more reference edges (a latch's output already
+past mid-swing at the start has no edge at the first clock) is given with a note naming the edge to
+measure from (`delayBetween`'s `later`, `Measured.note`, `RunResult.notes`: the spec table's
+tooltip, `cli sim`, MCP `run_sim`'s `note`; over a matrix, `Summary.note`, the worst run's, else the
+first run's that has one, in `cli verify` and MCP `run_specs_matrix`). A matrix's typical value
 is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). Tests:
 `test/dogfood-bandgap.test.ts`, `test/dogfood-bandgap-engine.test.ts` (a GF180MCU bandgap powering
 up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and

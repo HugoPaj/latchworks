@@ -348,7 +348,7 @@ export function Specs() {
                   <td className={`num click${cls(s.typ)}`} title="Open the typical run" onClick={() => open(m, nominal)}>{formatValue(s.typ, u)}</td>
                   <td className={`num click${cls(s.min)}`} title="Open the run with the lowest value" onClick={() => open(m, runWith(m, s.min))}>{formatValue(s.min, u)}</td>
                   <td className={`num click${cls(s.max)}`} title="Open the run with the highest value" onClick={() => open(m, runWith(m, s.max))}>{formatValue(s.max, u)}</td>
-                  <td className={s.worst ? `click${s.status === "fail" ? " fail" : ""}` : ""} title={s.worst ? "Open the worst-case run" : undefined} onClick={() => open(m, s.worst?.key)}>
+                  <td className={s.worst ? `click${s.status === "fail" ? " fail" : ""}` : ""} title={s.worst ? `Open the worst-case run${s.note ? `\n${s.note.label}: ${s.note.text}` : ""}` : undefined} onClick={() => open(m, s.worst?.key)}>
                     {s.worst ? <>{s.worst.value === null ? "No value" : formatValue(s.worst.value, u)} <span className="muted">at {s.worst.label}</span></> : s.n > 0 && !hasLimits(m) ? <span className="muted">no limits</span> : ""}
                   </td>
                   <td className="num">{hasLimits(m) && s.passed + s.failed > 0 ? `${s.passed}/${s.passed + s.failed}` : ""}</td>
@@ -406,7 +406,7 @@ export function Specs() {
                     const v = known ? r.values[m.id] : null;
                     const ok = known && hasLimits(m) ? passes(m, v) : null;
                     return (
-                      <td key={m.id} className={`num click${ok === null ? "" : ok ? " pass" : " fail"}`} title={v === null ? (known ? r.why?.[m.id] ?? "No value" : "Added since this run: run again") : "Open this run with the measured points marked"} onClick={() => void openRun(r.key, m.id)}>
+                      <td key={m.id} className={`num click${ok === null ? "" : ok ? " pass" : " fail"}`} title={v === null ? (known ? r.why?.[m.id] ?? "No value" : "Added since this run: run again") : (r.notes?.[m.id] ?? "Open this run with the measured points marked")} onClick={() => void openRun(r.key, m.id)}>
                         {known ? (v === null ? "no value" : formatValue(v, unitOf(m))) : "…"}
                       </td>
                     );

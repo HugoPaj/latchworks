@@ -837,7 +837,15 @@ function rowSpans(rules: DrcRules, units: Unit[], gaps?: number[]): { x1: number
 interface TrackSpan { net: string; x1: number; x2: number; track: number; w: number; rows: number; below: number; space: number; edge?: PinEdge; cols?: [number, number] }
 
 /**
- * A mirrored pair crossing over at the axis on tracks `track` and `track + 1`: `p` runs left on
+ * How many track rows apart a crossing pair's two tracks are: one row between them, so the pair
+ * (a latch's outputs, which swing apart, their coupling counted twice) is not side by side over
+ * the channel's whole width. A net in that row stands as near one net of the pair as the other on
+ * each side of the axis, so other nets use it everywhere but at the crossover.
+ */
+const TWIST_STEP = 2;
+
+/**
+ * A mirrored pair crossing over at the axis on tracks `track` and `track + TWIST_STEP`: `p` runs left on
  * the lower and right on the upper, joined by a metal-4 jumper between via 3s at `cx1` and `cx2`
  * (along the upper track, or with `low` along the lower, so two twists stacked one over the other
  * keep their jumpers apart); `q` runs left on the upper and right on the lower, joined by a
@@ -922,7 +930,7 @@ function symmetricTracks(
   ch: { trackW: number; trackGap: number },
   noTwist: Set<string>,
   note: (text: string) => void,
-): { items: { spans: TrackSpan[]; rows: number; segs: { x1: number; x2: number; space: number }[]; twist?: Omit<Twist, "track"> }[] } {
+): { items: { spans: TrackSpan[]; rows: number; segs: { x1: number; x2: number; space: number }[]; mid?: { x1: number; x2: number; space: number }[]; twist?: Omit<Twist, "track"> }[] } {
   const lam = rules.lambda;
   const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
   const A = mirror.axis;
@@ -969,12 +977,14 @@ function symmetricTracks(
     const half = (net: TrackSpan, x1: number, x2: number, track: number, left: boolean): TrackSpan => ({ ...net, x1, x2, track, cols: left ? [-Infinity, A] : [A, Infinity] });
     const parts = [
       half(P, Math.min(P.x1, cx1 - h3), e1, 0, true),
-      half(P, e2, Math.max(P.x2, cx2 + h3), 1, false),
-      half(Q, Math.min(Q.x1, xa), xb, 1, true),
+      half(P, e2, Math.max(P.x2, cx2 + h3), TWIST_STEP, false),
+      half(Q, Math.min(Q.x1, xa), xb, TWIST_STEP, true),
       half(Q, xa, Math.max(Q.x2, xb), 0, false),
     ];
     const lo = Math.min(...parts.map((x) => x.x1)), hi = Math.max(...parts.map((x) => x.x2));
-    mirrored.push({ spans: parts, rows: 2, segs: [{ x1: lo, x2: hi, space: Math.max(P.space, Q.space) }], twist: { p: P.net, q: Q.net, xa, xb, cx1, cx2 } });
+    // The rows between the pair's tracks are free to other nets but at the crossover (the jog and the jumper's riser).
+    const space = Math.max(P.space, Q.space);
+    mirrored.push({ spans: parts, rows: TWIST_STEP + 1, segs: [{ x1: lo, x2: hi, space }], mid: [{ x1: cx1 - h3, x2: cx2 + h3, space }], twist: { p: P.net, q: Q.net, xa, xb, cx1, cx2 } });
   }
   const order = (a: { segs: { x1: number }[] }, b: { segs: { x1: number }[] }) => Math.min(...a.segs.map((x) => x.x1)) - Math.min(...b.segs.map((x) => x.x1));
   return { items: [...mirrored.sort((a, b) => b.rows - a.rows || order(a, b)), ...rest.sort(order)] };
@@ -984,13 +994,13 @@ function symmetricTracks(
 function twistShapes(rules: DrcRules, tw: Twist, ty: (track: number) => number, trackW: number): LayoutRect[] {
   const lam = rules.lambda;
   const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
-  const lo = snapGrid(ty(tw.track) + trackW / 2, g), hi = snapGrid(ty(tw.track + 1) + trackW / 2, g);
+  const lo = snapGrid(ty(tw.track) + trackW / 2, g), hi = snapGrid(ty(tw.track + TWIST_STEP) + trackW / 2, g);
   const a4 = ceilGrid(Math.max(2 * lam, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET4"), (rules.minWidth.MET4 ?? 0) / 2), g);
   const cut = (x: number, y: number): LayoutRect => ({ id: newShapeId(), layer: "VIA3", ...cutBox(rules, "VIA3", { x1: x - lam, y1: y - lam, x2: x + lam, y2: y + lam }), net: tw.p, role: "via" });
   // The jumper: up at `cx1` and along the upper track, or (`low`) along the lower track and up at `cx2`.
   const along = tw.low ? lo : hi, upAt = tw.low ? tw.cx2 : tw.cx1;
   return [
-    { id: newShapeId(), layer: "MET3", x1: tw.xa, y1: ty(tw.track), x2: tw.xb, y2: ty(tw.track + 1) + trackW, net: tw.q, role: "route" },
+    { id: newShapeId(), layer: "MET3", x1: tw.xa, y1: ty(tw.track), x2: tw.xb, y2: ty(tw.track + TWIST_STEP) + trackW, net: tw.q, role: "route" },
     cut(tw.cx1, lo),
     { id: newShapeId(), layer: "MET4", x1: upAt - a4, y1: lo - a4, x2: upAt + a4, y2: hi + a4, net: tw.p, role: "route" },
     { id: newShapeId(), layer: "MET4", x1: tw.cx1 - a4, y1: along - a4, x2: tw.cx2 + a4, y2: along + a4, net: tw.p, role: "route" },
@@ -999,16 +1009,57 @@ function twistShapes(rules: DrcRules, tw: Twist, ty: (track: number) => number, 
 }
 
 /**
+ * A metal-4 hop for `q` to match `p`'s jumper: two via 3s and a short metal 4 across a cut in
+ * `q`'s track, on the side `p`'s jumper does not run along and between the crossover and every
+ * column of `q` on that side, so every path of either net across the axis passes two via 3s and a
+ * twisted pair's resistances match (without it, `p`'s two cuts alone part them by up to 10 %).
+ * `track`: `q`'s metal 3 there, which the caller replaces with `pieces`. Undefined when the
+ * columns leave no room before them.
+ */
+function twistHop(rules: DrcRules, tw: Twist, ty: (track: number) => number, trackW: number, track: LayoutRect, cols: { x1: number; x2: number }[]): { pieces: LayoutRect[]; shapes: LayoutRect[] } | undefined {
+  const lam = rules.lambda;
+  const g = rules.grid && rules.grid > 0 ? rules.grid : 5;
+  const h3 = ceilGrid(Math.max(2 * lam, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET3")), g);
+  const a4 = ceilGrid(Math.max(2 * lam, (rules.cutSize?.VIA3 ?? 2 * lam) / 2 + encOf(rules, "VIA3", "MET4"), (rules.minWidth.MET4 ?? 0) / 2), g);
+  const s3 = ceilGrid(Math.max(rules.minSpacing.MET3 ?? 0, rules.minSpacing.VIA3 ?? 0, 2 * lam), g);
+  // Just long enough to cut the track: the two cuts are most of a jumper's resistance.
+  const len = ceilGrid(2 * h3 + s3, g);
+  const yc = snapGrid(ty(tw.low ? tw.track + TWIST_STEP : tw.track) + trackW / 2, g);
+  // Right of the crossover on the lower track (`p`'s jumper runs along the upper), else left of it
+  // on the upper; each column there must stand clear of the cut and its vias.
+  const right = !tw.low;
+  const v1 = right ? ceilGrid(tw.xb + s3 + h3, g) : snapGrid(tw.xa - s3 - h3 - len, g);
+  const v2 = v1 + len;
+  // `q`'s own columns on that side of the crossover (by their middle, so one reaching past its edge
+  // counts): the hop must lie between them and the crossover, or a path bypasses it.
+  const mid = (tw.xa + tw.xb) / 2;
+  const side = cols.filter((c) => (right ? (c.x1 + c.x2) / 2 > mid : (c.x1 + c.x2) / 2 < mid));
+  if (!side.length) return undefined;
+  if (right ? side.some((c) => c.x1 < v2 + h3 + s3) : side.some((c) => c.x2 > v1 - h3 - s3)) return undefined;
+  if (right ? v2 + h3 > track.x2 : v1 - h3 < track.x1) return undefined;
+  const cut = (x: number): LayoutRect => ({ id: newShapeId(), layer: "VIA3", ...cutBox(rules, "VIA3", { x1: x - lam, y1: yc - lam, x2: x + lam, y2: yc + lam }), net: tw.q, role: "via" });
+  return {
+    pieces: [
+      { ...track, id: newShapeId(), x2: v1 + h3 },
+      { ...track, id: newShapeId(), x1: v2 - h3 },
+    ],
+    shapes: [cut(v1), { id: newShapeId(), layer: "MET4", x1: v1 - a4, y1: yc - a4, x2: v2 + a4, y2: yc + a4, net: tw.q, role: "route" }, cut(v2)],
+  };
+}
+
+/**
  * The twists (`p|q`) whose crossover clashes with something: another net's metal 3, metal 4 or
  * via 3 (or a keep-out) within spacing of one of its shapes, which the built-in DRC does not flag
  * when they touch (it takes touching shapes of two nets for one), or a DRC finding on its shapes.
  */
-function twistConflicts(rules: DrcRules, cell: LayoutCell, crossings: { key: string; shapes: LayoutRect[] }[]): string[] {
+function twistConflicts(rules: DrcRules, cell: LayoutCell, crossings: { key: string; shapes: LayoutRect[]; pieces?: LayoutRect[] }[]): string[] {
   if (!crossings.length) return [];
   const all = cell.refs?.length ? flattenLayout(cell).shapes : cell.shapes;
   const out: string[] = [];
   for (const c of crossings) {
-    const own = new Set(c.shapes.map((s) => s.id));
+    // A DRC finding on the cut track's ends at a hop (`pieces`) is the crossing's too; the rest of
+    // that track is not looked around.
+    const own = new Set([...c.shapes, ...(c.pieces ?? [])].map((s) => s.id));
     const box = bboxOf(c.shapes);
     const near = grow(box, 4 * rules.lambda + Math.max(rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET4 ?? 0, rules.minSpacing.VIA3 ?? 0));
     const clash = all.some((o) => {
@@ -1717,8 +1768,9 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   const noteOnce = (text: string) => {
     if (!notes.includes(text)) notes.push(text);
   };
-  type Crossing = { key: string; shapes: LayoutRect[] };
-  const draw = (bridge: Set<string>, noTwist: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }>; crossings: Crossing[] } => {
+  // `shapes`: the crossover and its hop; `hop`: the hop's own; `pieces`: `q`'s track cut for it.
+  type Crossing = { key: string; shapes: LayoutRect[]; hop: LayoutRect[]; pieces: LayoutRect[] };
+  const draw = (bridge: Set<string>, noTwist: Set<string>, noHop: Set<string>): { cell: LayoutCell; risers: Map<string, { key: string; net: string }>; crossings: Crossing[] } => {
     const risers = new Map<string, { key: string; net: string }>();
     const colBox = wideCols(bridge);
     const bx = (c: PlacedColumn): { x1: number; x2: number } => colBox.riser.get(colKey(c)) ?? c;
@@ -1761,11 +1813,13 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
       // jumpers apart: one right over a twist whose jumper runs along its lower track runs along
       // its upper track (their risers at either end), and none goes right over one along its upper
       // track (the two jumpers would be on neighbouring tracks): it moves up one, over a track left to other nets.
-      const under = (t: number) => crossings.find((c) => c.track === t - 2);
+      const under = (t: number) => crossings.find((c) => c.track + TWIST_STEP === t - 1);
+      // A twist's rows between its two tracks hold only its crossover (`mid`).
+      const segsAt = (it: (typeof plan.items)[number], k: number) => (it.mid && k > 0 && k < it.rows - 1 ? it.mid : it.segs);
       for (const it of plan.items) {
         let t = 0;
-        while (!Array.from({ length: it.rows }, (_, k) => it.segs.every((sg) => free(t + k, sg))).every(Boolean) || (it.twist && under(t)?.low === false)) t++;
-        for (let k = 0; k < it.rows; k++) for (const sg of it.segs) (rowsUsed[t + k] ??= []).push(sg);
+        while (!Array.from({ length: it.rows }, (_, k) => segsAt(it, k).every((sg) => free(t + k, sg))).every(Boolean) || (it.twist && under(t)?.low === false)) t++;
+        for (let k = 0; k < it.rows; k++) for (const sg of segsAt(it, k)) (rowsUsed[t + k] ??= []).push(sg);
         for (const sp of it.spans) {
           sp.track += t;
           spans.push(sp);
@@ -1774,7 +1828,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
           crossings.push({ ...it.twist, track: t, low: !under(t) });
           // The track left free under it keeps clear of the crossing: a net there would rise
           // through it (a column hanging down from the row above, on metal 4) beside the jumper.
-          if (t > 0 && !crossings.some((c) => c.track === t - 2 || c.track === t - 1)) (rowsUsed[t - 1] ??= []).push({ x1: it.twist.cx1 - 2 * ch.pitch, x2: it.twist.cx2 + 2 * ch.pitch, space: ch.trackGap });
+          if (t > 0 && !crossings.some((c) => c.track <= t - 1 && t - 1 <= c.track + TWIST_STEP)) (rowsUsed[t - 1] ??= []).push({ x1: it.twist.cx1 - 2 * ch.pitch, x2: it.twist.cx2 + 2 * ch.pitch, space: ch.trackGap });
         }
       }
     } else {
@@ -1791,7 +1845,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     // Any order of whole tracks is as valid as the packing's: the tracks whose nets have the most
     // columns rising from below go lowest (shortest risers), the ones fed from the row above highest.
     // (Not with a track over several rows: those stay lowest, as packed; nor with mirrored tracks,
-    // whose twists need their two tracks side by side.)
+    // whose twists need their two tracks where they were packed.)
     if (!symmetric && trackEnd.length > 1 && spans.every((sp) => sp.rows === 1)) {
       const pull = trackEnd.map(() => 0);
       for (const sp of spans) for (const c of byNet.get(sp.net) ?? []) pull[sp.track] += c.down ? -1 : 1;
@@ -1868,9 +1922,20 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
 
     const crossed: Crossing[] = [];
     for (const tw of crossings) {
-      const made = twistShapes(rules, tw, (t) => lift + band + base + t * pitch, trackW);
+      const tyOf = (t: number) => lift + band + base + t * pitch;
+      const key = `${tw.p}|${tw.q}`;
+      const made = twistShapes(rules, tw, tyOf, trackW);
+      // `q`'s track on the side the hop goes: its right half on the lower track, or its left on the upper.
+      const y = tyOf(tw.low ? tw.track + TWIST_STEP : tw.track);
+      const track = noHop.has(key) ? undefined : shapes.find((x) => x.layer === "MET3" && x.net === tw.q && x.y1 === y && (tw.low ? x.x2 === tw.xb : x.x1 === tw.xa));
+      const hop = track && twistHop(rules, tw, tyOf, trackW, track, (nets.get(tw.q) ?? []).map(bx));
+      if (hop) {
+        shapes = shapes.filter((x) => x !== track);
+        pushAll(shapes, hop.pieces);
+        pushAll(made, hop.shapes);
+      }
       pushAll(shapes, made);
-      crossed.push({ key: `${tw.p}|${tw.q}`, shapes: made });
+      crossed.push({ key, shapes: made, hop: hop?.shapes ?? [], pieces: hop?.pieces ?? [] });
     }
 
     const labels: LayoutLabel[] = columns.map((c) => ({ text: c.net, layer: "MET2" as LayerName, x: (c.x1 + c.x2) / 2, y: c.at ?? (c.down ? c.ay + 2 * lam : c.ay - 2 * lam) }));
@@ -1947,12 +2012,27 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   // instead: that pair on two tracks side by side.
   const bridge = new Set<string>();
   const noTwist = new Set<string>();
+  // A twist whose resistance-matching hop clashes is drawn again without the hop first.
+  const noHop = new Set<string>();
   let drawn!: ReturnType<typeof draw>;
   const redraw = () => {
     for (;;) {
-      drawn = draw(bridge, noTwist);
+      drawn = draw(bridge, noTwist, noHop);
       const bad = twistConflicts(rules, drawn.cell, drawn.crossings);
       if (!bad.length) return;
+      // A clash may be a hop's: its own, or another crossover's beside it. Drop those hops and
+      // draw again before any pair gives up its crossover.
+      const margin = 4 * rules.lambda + Math.max(rules.minSpacing.MET3 ?? 0, rules.minSpacing.MET4 ?? 0, rules.minSpacing.VIA3 ?? 0);
+      const hops = new Set<string>();
+      for (const key of bad) {
+        const own = drawn.crossings.find((c) => c.key === key);
+        if (!own) continue;
+        for (const c of drawn.crossings) if (c.hop.length && (c === own || gapOf(bboxOf(c.hop), grow(bboxOf(own.shapes), margin)) <= 0)) hops.add(c.key);
+      }
+      if (hops.size) {
+        for (const key of hops) noHop.add(key);
+        continue;
+      }
       for (const key of bad) {
         noTwist.add(key);
         const [p, q] = key.split("|");

@@ -640,7 +640,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const ms = cells.find((c) => c.name === r.cell)?.specs?.measurements ?? [];
       for (const m of ms) {
         const got = r.measurements?.[m.id];
-        io.out.push(`  ${m.name.padEnd(28)} ${got?.value === null || got === undefined ? `— (${got?.why ?? "not measured"})` : formatValue(got.value, unitOf(m))}`);
+        io.out.push(`  ${m.name.padEnd(28)} ${got?.value === null || got === undefined ? `— (${got?.why ?? "not measured"})` : formatValue(got.value, unitOf(m))}${got?.note ? ` (${got.note})` : ""}`);
       }
     }
   }
@@ -852,7 +852,7 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
     if (s.tone === "fail" || runs.some((r) => r.status === "failed")) failing = true;
     const rows = s.rows.map((row) => {
       const m = ms.find((x) => x.id === row.id)!;
-      return { id: row.id, name: m.name, unit: unitOf(m), min: row.min, typ: row.typ, max: row.max, limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst?.label ?? null, cpk: row.cpk };
+      return { id: row.id, name: m.name, unit: unitOf(m), min: row.min, typ: row.typ, max: row.max, limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst?.label ?? null, cpk: row.cpk, ...(row.note ? { note: `${row.note.label}: ${row.note.text}` } : {}) };
     });
     results.push({ cell: cell.name, testbench: tbName, engine: cellEngine, verdict: s.verdict, tone: s.tone, runs: runs.length, yield: yieldPct, rows, ...(effectiveCell.viewConfig ? { viewConfig: effectiveCell.viewConfig } : {}), ...(views.length ? { notes: views } : {}) });
     if (!a.flags.json) {
@@ -863,6 +863,7 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
         const f = (v: number | null) => (v === null ? "—" : formatValue(v, r.unit, 3)).padStart(11);
         const lim = `${r.limits.min !== undefined ? `≥${formatValue(r.limits.min, r.unit, 3)}` : ""}${r.limits.min !== undefined && r.limits.max !== undefined ? " " : ""}${r.limits.max !== undefined ? `≤${formatValue(r.limits.max, r.unit, 3)}` : ""}`;
         io.out.push(`  ${r.name.slice(0, 24).padEnd(24)} ${f(r.min)} ${f(r.typ)} ${f(r.max)} ${lim.padStart(18)} ${(r.cpk === null ? "—" : r.cpk.toFixed(2)).padStart(6)}  ${r.status.toUpperCase()}${r.status === "fail" && r.worst ? ` (worst: ${r.worst})` : ""}`);
+        if (r.note) io.out.push(`    note: ${r.note}`);
       }
       io.out.push(`  yield ${yieldPct.toFixed(1)} % (${ok} of ${runs.length} runs meet every limit)`);
       for (const r of runs.filter((x) => x.status === "failed")) io.out.push(`  run failed: ${r.label}: ${r.message}`);

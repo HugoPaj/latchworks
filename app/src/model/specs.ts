@@ -260,6 +260,8 @@ export interface Measured {
   why?: string;
   /** Positions on the x axis where the figure was taken, for the viewer's cursors. */
   marks?: number[];
+  /** Plain-language caveat on a value that was measured but may not be what was meant. */
+  note?: string;
 }
 
 const none = (why: string): Measured => ({ value: null, why });
@@ -759,6 +761,11 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     const isCurrent = (t: string) => /^i\(/i.test(traceVariable(t));
     if (!isCurrent(m.signal ?? "") && !isCurrent(m.reference) && swingA > 0 && swingB < swingA / 5) return none(`${sig(m.signal)} swings only ${formatValue(swingB, "V", 3)} while ${sig(m.reference)} swings ${formatValue(swingA, "V", 3)}, so it does not switch in this window. Check the waveform: the circuit may have switched another output instead.`);
     const d = delayBetween(x, ref.re, re, { fromEdge: m.refEdge ?? "either", toEdge: m.edge ?? "either", nth: m.nth ?? 1, from: lo, to: hi });
+    if (d?.later) {
+      const nth = Math.max(1, Math.round(m.nth ?? 1));
+      const edges = `${d.later} more ${sig(m.reference)}${arrow(m.refEdge)} edge${d.later === 1 ? "" : "s"}`;
+      return { value: d.time, marks: [d.start, d.end], note: `${sig(m.signal)}${arrow(m.edge)} came only after ${edges}, so it answers ${d.later === 1 ? "that edge" : "a later edge"}, not this one (an output already past mid-swing at the start, such as a latch at its balanced operating point, has no edge here). Measure from edge ${nth + d.later} instead (nth ${nth + d.later}).` };
+    }
     return d ? { value: d.time, marks: [d.start, d.end] } : none(`No ${sig(m.reference)}${arrow(m.refEdge)} edge followed by ${/^[AEIOU]/i.test(sig(m.signal)) ? "an" : "a"} ${sig(m.signal)}${arrow(m.edge)} edge was found.`);
   }
   if (m.kind === "settle") {
@@ -1171,6 +1178,8 @@ export interface RunResult {
   status: "pending" | "running" | "ok" | "failed" | "stopped";
   /** Plain-language reason a run failed. */
   message?: string;
+  /** Caveats on values that were measured (`Measured.note`), by measurement id. */
+  notes?: Record<string, string>;
   seconds?: number;
   /** Measurement id -> value; null when it could not be measured. */
   values: Record<string, number | null>;
@@ -1184,11 +1193,13 @@ export const pendingRun = (r: MatrixRun): RunResult => ({ key: r.key, label: r.l
 export function finishRun(run: RunResult, measured: Record<string, Measured>, seconds: number): RunResult {
   const values: Record<string, number | null> = {};
   const why: Record<string, string> = {};
+  const notes: Record<string, string> = {};
   for (const [id, m] of Object.entries(measured)) {
     values[id] = m.value;
     if (m.value === null && m.why) why[id] = m.why;
+    if (m.note) notes[id] = m.note;
   }
-  return { ...run, status: "ok", seconds, values, ...(Object.keys(why).length ? { why } : {}) };
+  return { ...run, status: "ok", seconds, values, ...(Object.keys(why).length ? { why } : {}), ...(Object.keys(notes).length ? { notes } : {}) };
 }
 
 export interface Summary {
@@ -1202,6 +1213,8 @@ export interface Summary {
   /** The run furthest outside the limits, or closest to them when all pass. */
   /** The run furthest from the limits; `why` says why it has no value (no unity-gain crossing...). */
   worst: { key: string; label: string; value: number | null; why?: string } | null;
+  /** A caveat on a value (`Measured.note`): the worst run's, else the first run's that has one. */
+  note?: { label: string; text: string };
   passed: number;
   failed: number;
   status: "pass" | "fail" | "none" | "unknown";
@@ -1242,6 +1255,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
     }
     const failed = limited ? vals.filter((x) => !passes(m, x.v)).length : 0;
     const d = distribution(nums.map((x) => x.v));
+    const noted = [...(worst ? vals.filter((x) => x.r.key === worst!.key) : []), ...vals].find((x) => x.r.notes?.[m.id]);
     return {
       id: m.id,
       n: nums.length,
@@ -1249,6 +1263,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
       max: d ? d.max : null,
       typ: typicalValue(vals),
       worst,
+      ...(noted ? { note: { label: noted.r.label, text: noted.r.notes![m.id] } } : {}),
       passed: limited ? vals.length - failed : 0,
       failed,
       status: !vals.length ? "unknown" : !limited ? "none" : failed ? "fail" : "pass",

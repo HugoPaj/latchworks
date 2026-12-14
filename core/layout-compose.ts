@@ -204,9 +204,14 @@ function placeAndRoute(template: LayoutCell, rows: BlockPlacement[][], gap: numb
   let L: LayoutCell = { ...template, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], markers: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 } };
   delete L.layoutConstraints;
   let y = 0;
+  // Each row centred on the widest: a symmetric block alone in its row then stands with its axis
+  // over the middle of the row it drives (a comparator over its latch and output buffers), so its
+  // mirrored pins' wires come out alike, and a narrow row's connections reach either way.
+  const widthOf = (row: BlockPlacement[]) => row.reduce((a, b) => a + b.child.bbox.x2 - b.child.bbox.x1, 0) + gap * (row.length - 1);
+  const widest = Math.max(...rows.map(widthOf));
   for (const row of rows) {
     const h = Math.max(...row.map((b) => b.child.bbox.y2 - b.child.bbox.y1));
-    let x = 0;
+    let x = (widest - widthOf(row)) / 2;
     for (const b of row) {
       L = placeSubcell(L, b.child, { x: snapGrid(x, g), y: snapGrid(y - h, g) }, { id: b.id, nets: b.nets, ...(b.source ? { source: b.source } : {}) }).layout;
       x += b.child.bbox.x2 - b.child.bbox.x1 + gap;

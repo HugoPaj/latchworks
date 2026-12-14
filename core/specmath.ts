@@ -30,7 +30,7 @@ export interface DelayOptions {
 }
 
 /** Time from a threshold crossing of `a` to the next threshold crossing of `b`. */
-export function delayBetween(time: Num, a: Num, b: Num, o: DelayOptions = {}): { time: number; start: number; end: number } | null {
+export function delayBetween(time: Num, a: Num, b: Num, o: DelayOptions = {}): { time: number; start: number; end: number; later: number } | null {
   const from = o.from ?? -Infinity;
   const to = o.to ?? Infinity;
   const mid = (v: Num) => {
@@ -43,7 +43,11 @@ export function delayBetween(time: Num, a: Num, b: Num, o: DelayOptions = {}): {
   const start = crossingTime(time, a, la, o.fromEdge ?? "either", o.nth ?? 1, from, to);
   if (start === null) return null;
   const end = crossings(time, b, lb).find((c) => c.time >= start && c.time <= to && matches(c, o.toEdge ?? "either"));
-  return end ? { time: end.time - start, start, end: end.time } : null;
+  if (!end) return null;
+  // How many more edges of the first signal, of the edge that starts the clock, came before the
+  // stop: the stop then answers one of those, not the edge measured from.
+  const later = crossings(time, a, la).filter((c) => c.time > start && c.time < end.time && matches(c, o.fromEdge ?? "either")).length;
+  return { time: end.time - start, start, end: end.time, later };
 }
 
 /** The window [from, to] of a waveform, with its ends interpolated. */
