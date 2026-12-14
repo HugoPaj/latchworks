@@ -1002,6 +1002,8 @@ mod tests {
 
     #[test]
     fn detect_reports_all_five_physical_tools() {
+        // detect runs `magic --version`, so not while another test points LATCHWORKS_MAGIC at a stand-in.
+        let _turn = MAGIC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let tools = detect(None);
         for name in ["klayout", "netgen", "magic", "yosys", "openroad"] {
             assert!(tools.get(name).is_some(), "missing {name}");
