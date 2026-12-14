@@ -177,6 +177,23 @@ export function netWidthRules(constraints: LayoutConstraint[] | undefined, rules
   return out;
 }
 
+/** A net's routed and hand-drawn metal (not a device's own). */
+function netWires(layout: LayoutCell, net: string): LayoutRect[] {
+  return layout.shapes.filter((s) => s.net === net && !s.device && (s.role === "route" || s.role === "user") && LAYER[s.layer].kind === "metal");
+}
+
+/**
+ * The wires of a net narrower than its width rule, a taper at a terminal (`pinAccess`) aside:
+ * what `checkLayoutConstraints` flags and the generator notes where it could not widen.
+ */
+export function narrowWires(layout: LayoutCell, net: string, minWidthNm: number): { shape: LayoutRect; width: number }[] {
+  const access = pinAccess(layout, net, minWidthNm);
+  return netWires(layout, net).flatMap((s) => {
+    const width = mergedWidth(layout, s);
+    return width < minWidthNm && !access(s) ? [{ shape: s, width }] : [];
+  });
+}
+
 const DEVICE_METAL = new Set<LayoutRect["role"]>(["riser", "strap", "sd", "rail", "bus", "head", "plate", "pin"]);
 
 /**
@@ -330,11 +347,10 @@ export function checkLayoutConstraints(layout: LayoutCell, constraints: LayoutCo
         if (mids.length && off > tol) out.push({ constraint: c.id, severity: "error", message: `${id} sits ${fmtUm(off)} off the symmetry axis.`, fix: "Centre it on the axis, or regenerate with the symmetric floorplan.", devices: [id] });
       }
     } else if (c.kind === "net") {
-      const wires = layout.shapes.filter((s) => s.net === c.net && !s.device && (s.role === "route" || s.role === "user") && LAYER[s.layer].kind === "metal");
+      const wires = netWires(layout, c.net);
       if (c.minWidthNm) {
-        const access = pinAccess(layout, c.net, c.minWidthNm);
-        const thin = wires.filter((s) => mergedWidth(layout, s) < c.minWidthNm! && !access(s));
-        if (thin.length) out.push({ constraint: c.id, severity: "error", message: `${c.net}: ${thin.length} wire${thin.length > 1 ? "s are" : " is"} narrower than ${fmtUm(c.minWidthNm)} (narrowest ${fmtUm(Math.min(...thin.map((s) => mergedWidth(layout, s))))}).`, fix: "Widen them (Stretch, or the Inspector's coordinates) or route the net again at that width.", nets: [c.net] });
+        const thin = narrowWires(layout, c.net, c.minWidthNm);
+        if (thin.length) out.push({ constraint: c.id, severity: "error", message: `${c.net}: ${thin.length} wire${thin.length > 1 ? "s are" : " is"} narrower than ${fmtUm(c.minWidthNm)} (narrowest ${fmtUm(Math.min(...thin.map((t) => t.width)))}).`, fix: "Widen them (Stretch, or the Inspector's coordinates) or route the net again at that width.", nets: [c.net] });
       }
       if (c.role === "shielded" && c.shieldNet) {
         const reach = 8 * lam + Math.max(...Object.values(layout.rules.minSpacing).map((v) => v ?? 0), 0);

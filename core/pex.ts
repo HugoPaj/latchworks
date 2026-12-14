@@ -86,13 +86,20 @@ export interface PexOptions {
  * brought out on a port `side` of their own, so the probe can sit between the two ports again.
  * The wire's R and C stay on `net`: the loop is broken right at those terminals.
  */
+/** The pins a symmetric device may be extracted with the other way round (MOS d/s, a resistor's p/n). */
+const BREAK_MATES: Record<string, string> = { d: "s", s: "d", p: "n", n: "p" };
+
 export interface LoopBreak {
   probe: string;
   /** The net the layout has (the name the outside sees). */
   net: string;
   /** The probe's other net, brought out as a port. */
   side: string;
-  /** Device pins on `side`, by device id as `flattenBlocks` names it (`X1/M1`) and pin name. */
+  /**
+   * Device pins on `side`, by device id as `flattenBlocks` names it (`X1/M1`) and pin name; in
+   * `PexResult.loopBreaks`, the extracted pins moved onto it (a resistor extracted the other way
+   * round has its other pin there).
+   */
   terminals: { device: string; pin: string }[];
 }
 
@@ -808,6 +815,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const ldeOut: NonNullable<PexResult["lde"]> = [];
   const ldeParams: Record<string, Record<string, number>> = {};
   let xi = 0;
+  /** Each extracted pin's layout net (`<instance>.<pin>`), lower case: a loop break moves the pins on its joined net. */
+  const pinNets = new Map<string, string>();
   for (const d of ex.devices) {
     const schId = byLayoutId.get(d.id);
     const inst = schId ? schInst.get(schId) : undefined;
@@ -856,12 +865,13 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
       for (const k of ["w", "s", "d", "nr"]) if (d.params?.[k] !== undefined && k in dev.params) params[k] = d.params[k];
     } else if ("m" in dev.params) params.m = d.m;
     const conn: Record<string, string> = {};
+    const id = sanitize(schId ?? `${d.id}_x${++xi}`);
     for (const pin of dev.pins) {
       const net = d.terms[pin.role] ?? ex.substrate;
       const t = termNode(net, d.id, pin.role);
       conn[pin.name] = termAlias.get(t) ?? t;
+      pinNets.set(`${id}.${pin.name}`, net.toLowerCase());
     }
-    const id = sanitize(schId ?? `${d.id}_x${++xi}`);
     const l = ldeOf.get(d.id);
     const written = l && opts.includeLde !== false ? ldeValues(dev, l, fk ? params[fk] : 1, params.m ?? 1) : {};
     const hasLde = Object.keys(written).length > 0;
@@ -892,12 +902,31 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     macros.push(op.id);
   }
 
-  // Loop breaks: the schematic's terminals on a probe's other side move to that side's port.
-  for (const b of breaks)
-    for (const t of b.terminals) {
-      const inst = instances.find((i): i is DeviceInstance => "device" in i && i.id === sanitize(t.device));
-      if (inst && t.pin in inst.conn) inst.conn = { ...inst.conn, [t.pin]: sanitize(b.side) };
+  // Loop breaks: the schematic's terminals on a probe's other side move to that side's port. A
+  // device whose ends are alike may stand the other way round in the layout (a resistor's plus
+  // drawn on the far net, a transistor's drain and source swapped): its pins on the joined net
+  // move then, as many as the schematic has on the side.
+  for (const [k, b] of breaks.entries()) {
+    const joined = b.net.toLowerCase();
+    const moved: LoopBreak["terminals"] = [];
+    for (const device of new Set(b.terminals.map((t) => t.device))) {
+      const inst = instances.find((i): i is DeviceInstance => "device" in i && i.id === sanitize(device));
+      if (!inst) continue;
+      const pins = b.terminals.filter((t) => t.device === device && t.pin in inst.conn).map((t) => t.pin);
+      // A device extracted the other way round (mirrored) has the probe's net on the mate of the
+      // pin the schematic names: drain for source, minus for plus. Any other pin moves as named.
+      const on = (pin: string) => pinNets.get(`${inst.id}.${pin}`) === joined;
+      const move: string[] = [];
+      for (const pin of pins) {
+        const mate = BREAK_MATES[pin];
+        move.push(!on(pin) && mate && mate in inst.conn && on(mate) && !pins.includes(mate) && !move.includes(mate) ? mate : pin);
+      }
+      for (const pin of move) inst.conn = { ...inst.conn, [pin]: sanitize(b.side) };
+      moved.push(...move.map((pin) => ({ device, pin })));
     }
+    // The pins the extraction moved, which a device drawn the other way round has as its others.
+    breaks[k] = { ...b, terminals: moved };
+  }
 
   const subckt: Subcircuit = { name, ports: ports.map(sanitize), instances };
   const head = [

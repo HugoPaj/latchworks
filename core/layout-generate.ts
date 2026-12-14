@@ -53,7 +53,7 @@ import { composeBlockRows } from "./layout-compose.ts";
 import { macroBlockNets, rawSubcktPorts } from "./layout-macro.ts";
 import { optimizePlacement } from "./layout-place.ts";
 import { cutsAcross } from "./layout-via-stack.ts";
-import { netWidthRules, oneUnitFix } from "./layout-constraints.ts";
+import { narrowWires, netWidthRules, oneUnitFix } from "./layout-constraints.ts";
 
 /** A slot-contact resistor at least this long (nm) is drawn upright (body along y). */
 const SLOT_UPRIGHT_NM = 20000;
@@ -2053,6 +2053,12 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     if (!more.length) break;
     for (const k of more) bridge.add(k);
     redraw();
+  }
+  // A width rule the risers could not meet (devices beside them leave no room) is said here, not
+  // only by the constraint check afterwards.
+  for (const [net, w] of wide) {
+    const thin = narrowWires(drawn.cell, net, w);
+    if (thin.length) drawn.cell.notes.push(`${net}: ${thin.length} wire${thin.length > 1 ? "s stay" : " stays"} under its ${(w / 1000).toFixed(3)} µm width (narrowest ${(Math.min(...thin.map((t) => t.width)) / 1000).toFixed(3)} µm), hemmed in by the devices beside ${thin.length > 1 ? "them" : "it"}. Space those devices apart, or widen by hand.`);
   }
   return longResistorNote(drawn.cell);
 }

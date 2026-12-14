@@ -266,6 +266,13 @@ export interface Measured {
 
 const none = (why: string): Measured => ({ value: null, why });
 
+/**
+ * Why a loop gain's margins read 0 or less: it is positive feedback at DC. A latch does that, and so
+ * does a loop that is stable closed while a second loop inside it is not with this one broken
+ * (a supply wire the output device shares with the amplifier, after layout).
+ */
+const POSITIVE_AT_DC = "The loop gain is positive feedback at DC, so the margins read 0 or less. If a transient step settles, a second loop closes inside this one, such as a supply or ground wire the output device shares with the amplifier: give that wire a route of its own or a width rule.";
+
 /** Results of one simulator run, ready to be measured. */
 export function contextOf(plots: PlotData[], sim: SimSettings, sources: EvalContext["sources"]): EvalContext {
   const swept = sim.sweep?.on ? /^(.+)\.powerDbm$/.exec(sim.sweep.target)?.[1] : undefined;
@@ -700,8 +707,9 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     }
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
     if (m.kind === "ugf") return a.unityFreq === null ? none("No unity-gain crossing: the gain never falls through 0 dB within the simulated range. Extend the AC sweep to higher frequencies, or raise the gain.") : { value: a.unityFreq, marks: [a.unityFreq] };
-    if (m.kind === "pm") return a.phaseMargin === null ? none("No unity-gain crossing: the gain never falls through 0 dB, so there is no phase margin to read. Extend the AC sweep, or raise the gain.") : { value: a.phaseMargin, marks: [a.unityFreq!] };
-    return a.gainMargin === null ? none("The phase lag never reaches 180° within the simulated range.") : { value: a.gainMargin, marks: [a.phaseCrossFreq!] };
+    const note = a.positiveAtDc ? { note: POSITIVE_AT_DC } : {};
+    if (m.kind === "pm") return a.phaseMargin === null ? none("No unity-gain crossing: the gain never falls through 0 dB, so there is no phase margin to read. Extend the AC sweep, or raise the gain.") : { value: a.phaseMargin, marks: [a.unityFreq!], ...note };
+    return a.gainMargin === null ? none("The phase lag never reaches 180° within the simulated range.") : { value: a.gainMargin, marks: [a.phaseCrossFreq!], ...note };
   }
 
   if (m.analysis === "noise") {

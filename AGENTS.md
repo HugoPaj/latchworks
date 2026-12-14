@@ -714,8 +714,9 @@ Back-annotation is in `core/pex.ts`: `backAnnotate` swaps the laid-out devices a
 the extraction (`backAnnotatePorts` lists the nets it must bring out; a loop probe is a wire in the
 layout, so its two nets are one and a probe left on one net is dropped, except a probe of the cell
 that a loop-gain analysis uses, kept as a break (`loopBreaks`): the extraction moves the device pins
-the schematic has on its other side to a port of their own, so the probe and its analysis run after
-layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
+the schematic has on its other side to a port of their own (of a device extracted the other way
+round, a mirrored resistor, the pin on the probe's net; `PexResult.loopBreaks` lists the pins
+moved), so the probe and its analysis run after layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
 parent's nets, so a block is loaded after layout as before; with `observe`, from `observedNets` of
 the cell's measurements, a net the specs read is brought out even when nothing on the bench loads
 it, and so is a net of the run's `.ic` or `.nodeset` (MCP `set_analyses` `ic`, `nodeset`); an
@@ -940,7 +941,8 @@ Net width rules (RF-aware routing): a net constraint's `minWidthNm` (`netWidthRu
 `core/layout-constraints.ts`) is drawn by the generator: the net's channel track at that width
 over as many track rows as it needs (packed first, lowest, at the wide-wire spacing), its
 risers and its units' own metal-2 risers widened as far as the neighbours allow
-(`widenColumns`), and cut arrays where its metals overlap (`arrayWideCuts`, `cutArrayIn`), all in
+(`widenColumns`; the wires left narrower, `narrowWires`, which `checkLayoutConstraints` flags, get
+a layout note), and cut arrays where its metals overlap (`arrayWideCuts`, `cutArrayIn`), all in
 `core/layout-generate.ts`. Inside the units, `widenDeviceWiring` widens a device's riser on metal 3
 and up (a foundry cell's) and grows each device via landing (the cut on a foundry pin, the
 riser-to-riser cut, a resistor head's via 1, a MIM plate's way down) on both metals into a cut array,
@@ -1399,7 +1401,11 @@ either). A delay whose signal edge came only after more reference edges (a latch
 past mid-swing at the start has no edge at the first clock) is given with a note naming the edge to
 measure from (`delayBetween`'s `later`, `Measured.note`, `RunResult.notes`: the spec table's
 tooltip, `cli sim`, MCP `run_sim`'s `note`; over a matrix, `Summary.note`, the worst run's, else the
-first run's that has one, in `cli verify` and MCP `run_specs_matrix`). A matrix's typical value
+first run's that has one, in `cli verify` and MCP `run_specs_matrix`). A loop gain that is positive
+feedback at DC (`stbMeasures`' `positiveAtDc`) reads 0° and 0 dB of margin at most, with a note: a
+latch does that, and so does a loop stable when closed while a second loop inside it is not with
+this one broken, such as an LDO's pass device sharing a supply wire with the mirror after layout
+(`test/dogfood-gf180-ldo.test.ts`). A matrix's typical value
 is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). Tests:
 `test/dogfood-bandgap.test.ts`, `test/dogfood-bandgap-engine.test.ts` (a GF180MCU bandgap powering
 up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and

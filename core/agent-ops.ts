@@ -19,7 +19,7 @@ import { fitsLvsOptions, offParamStep, paramChoices, paramValueProblem, sizePair
 import { findCell } from "./agent-experiments.ts";
 import { defaultPassiveDevice, PassiveSizeError, passiveText, passiveValue, sizePassive, type PassiveSizeOptions, type PassiveSizing } from "./passive-size.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
-import { connectivity, type Net } from "./model/connectivity.ts";
+import { connectivity, type Connectivity, type Net } from "./model/connectivity.ts";
 import { addPart, addWires } from "./model/edit.ts";
 import { STARTER_TEMPLATES, createTemplateCell, freeCellName } from "./model/templates.ts";
 import { freeViewId, layoutGeometryHash, spicePorts, verilogPorts, viewPortSync } from "./model/cell-views.ts";
@@ -350,6 +350,40 @@ interface Draft {
   sized: SizedPassive[];
   /** The parts the cell had before the patch: a pin moved off a net is reported for these only. */
   startParts: Set<string>;
+  /**
+   * The nets shown by an automatic name (n3) before the patch, with their pins and wires: any edit
+   * renumbers those names, so an op that names one means the net the agent saw (`startName`).
+   */
+  startAuto: Map<string, { pins: string[]; wires: string[]; on: string }>;
+}
+
+function automaticNets(cell: Cell, env: Env): Draft["startAuto"] {
+  const out: Draft["startAuto"] = new Map();
+  for (const n of connectivity(cell, env).nets)
+    if (!n.named && /^n\d+$/.test(n.name)) out.set(n.name, { pins: n.pins.map((p) => `${p.part.id}.${p.pin}`), wires: n.wires, on: n.pins.slice(0, 3).map((p) => `${p.part.name}.${p.pin}`).join(", ") });
+  return out;
+}
+
+/** The net, now, that an automatic name (n3) named before the patch; null when it is gone. */
+function startNet(conn: Connectivity, was: { pins: string[]; wires: string[] }) {
+  return was.pins.map((k) => conn.byPin.get(k)).find((n) => n) ?? was.wires.map((w) => conn.byWire.get(w)).find((n) => n) ?? null;
+}
+
+/**
+ * The name, now, of the net an op names: an automatic name (n3) is the net it named before the
+ * patch, wherever earlier ops of the patch have renumbered it; a net an earlier op named so is
+ * that net, and one an earlier op renamed is refused with its new name. Any other name as given.
+ */
+function startName(d: Draft, name: string): string {
+  const clean = cleanNetName(name);
+  const was = d.startAuto.get(clean);
+  if (!was) return name;
+  const conn = connectivity(d.cell, envWith(d));
+  if (conn.byName.get(clean)?.named) return name;
+  const now = startNet(conn, was);
+  if (!now) throw new PatchError(`${name} (the net on ${was.on || "a wire"} before this patch) is no longer in the schematic.`);
+  if (now.named) throw new PatchError(`${name} (the net on ${was.on || "a wire"} before this patch) is named ${now.name} now. Use that name.`);
+  return now.name;
 }
 
 const envWith = (d: Draft): Env => ({ ...d.env, project: { ...d.env.project, ...(d.projectParams ? { params: d.projectParams } : {}), cells: d.env.project.cells.map((c) => (c.id === d.cell.id ? d.cell : c)) } });
@@ -1001,7 +1035,7 @@ function cleanUndefined<T extends object>(o: T): T {
 }
 
 function renameNet(d: Draft, fromRaw: string, toRaw: string) {
-  const from = cleanNetName(fromRaw);
+  const from = cleanNetName(startName(d, fromRaw));
   const to = isGroundNet(d.cell, toRaw) ? "0" : cleanNetName(toRaw);
   if (!from || !to) throw new PatchError("rename_net needs two net names.");
   if (isGroundNet(d.cell, from) || supplyKeyOf(d.env.pdk, from)) throw new PatchError(`"${fromRaw}" is ground or a supply; it cannot be renamed.`);
@@ -1470,8 +1504,16 @@ function refuseAutomaticNames(d: Draft, op: PatchOp) {
   const conn = connectivity(d.cell, envWith(d));
   for (const name of names) {
     const net = conn.byName.get(name);
-    if (!net || net.named || isGroundNet(d.cell, name) || supplyKeyOf(d.env.pdk, name)) continue;
-    const on = net.pins.slice(0, 3).map((p) => `${p.part.name}.${p.pin}`).join(", ");
+    if (net?.named || isGroundNet(d.cell, name) || supplyKeyOf(d.env.pdk, name)) continue;
+    // Where the agent saw it: the net of that name before the patch, wherever the patch has
+    // renumbered it, if it had one.
+    const was = d.startAuto.get(name);
+    if (was) {
+      const now = startNet(conn, was);
+      if (!now) throw new PatchError(`${name} (the net on ${was.on || "a wire"} before this patch) is no longer in the schematic.`);
+      if (now.named) throw new PatchError(`${name} (the net on ${was.on || "a wire"} before this patch) is named ${now.name} now. Use that name.`);
+    } else if (!net) continue;
+    const on = was?.on ?? net!.pins.slice(0, 3).map((p) => `${p.part.name}.${p.pin}`).join(", ");
     throw new PatchError(`${name} is the automatic name of the net on ${on || "a wire"}; it changes with any edit. To wire to that net, name it first: {op: "rename_net", from: "${name}", to: "<name>"}. For a new net, use another name.`);
   }
 }
@@ -1486,7 +1528,7 @@ export function patchSchematic(cell: Cell, ops: PatchOp[], env: Env, options: Pa
   const allowErrors = options.allowErrors ?? false;
   const before = checksOf(cell, env);
   const beforeKeys = new Set(before.filter((i) => i.severity === "error").map((i) => issueKey(i, cell)));
-  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [], sized: [], startParts: new Set(cell.parts.map((p) => p.id)) };
+  const d: Draft = { cell: structuredClone(cell), env, applied: [], warnings: [], touchedParts: new Set(), touchedNets: new Set(), createdCells: [], sized: [], startParts: new Set(cell.parts.map((p) => p.id)), startAuto: automaticNets(cell, env) };
   d.cell.sim ??= defaultSim();
   const errors: string[] = [];
   for (const [i, op] of (ops ?? []).entries()) {

@@ -251,6 +251,11 @@ export interface AcMeasures {
   phaseCrossFreq: number | null;
   /** How far the gain is below 0 dB at `phaseCrossFreq`. */
   gainMargin: number | null;
+  /**
+   * A loop gain (`stbMeasures`) that is positive feedback at the lowest frequency: the margins
+   * then read 0° and 0 dB at most, whether the circuit latches or a second loop closes inside it.
+   */
+  positiveAtDc?: boolean;
 }
 
 /**
@@ -305,6 +310,7 @@ export function stbMeasures(freq: Num, db: Num, phase: Num): AcMeasures | null {
     phaseMargin,
     phaseCrossFreq,
     gainMargin: phaseCrossFreq === null ? null : -valueAtLog(freq, db, phaseCrossFreq),
+    ...(dcPositiveFeedback ? { positiveAtDc: true } : {}),
   };
 }
 

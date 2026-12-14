@@ -36,7 +36,8 @@ Make risky changes in an experiment (below), not on the live design.
    tool wires stubs and labels for you. Patches are atomic: if an op fails or adds a check
    error, nothing changes and you get the reason. Fix the op and retry rather than passing
    `allowErrors`. To wire to a net `describe_circuit` shows by an automatic name (`n3`),
-   name it first with `rename_net` (a patch that wires to `n3` is refused). `connect` on a pin
+   name it first with `rename_net` (a patch that wires to `n3` is refused); several renames in
+   one patch each name a net as `describe_circuit` showed it before the patch. `connect` on a pin
    already on another named net moves the pin (its wire to the old net is cut) and says so.
 4. **`set_analyses` / `set_specs`, then `run_sim`.** Configure standard analyses (`tran`,
    `op`, `dc`, `ac`, `noise`, `stb`, `sp`, `sweep`, `mc`) plus `hb` (harmonic balance on
