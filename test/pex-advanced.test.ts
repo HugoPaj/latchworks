@@ -14,7 +14,7 @@ import type { Pdk } from "../core/pdk.ts";
 import { backAnnotate, extractParasiticSubckt, netParasitics, pexOnlyNets, type ParasiticTech } from "../core/pex.ts";
 import { distributedNet } from "../core/pex-distributed.ts";
 import { applyLdeToLine, bsim4InvSa, extractLde, ldeParamsOf, ldeValues, lengthSuffix, wpeIntegrals, wpeOfGates } from "../core/pex-lde.ts";
-import { edgeFringe, overlapCapacitance, overlapDensity, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
+import { disjointPieces, edgeFringe, overlapCapacitance, overlapDensity, overWells, sidewallCoupling, subtractBoxes, unshieldedRun } from "../core/pex-overlap.ts";
 import { computeFastNetParasitics, couplingKey, updateFastNetParasitics } from "../core/pex-budget.ts";
 import { comparePrePostCorners } from "../core/pex-corners.ts";
 import { foundryCellLayout } from "../core/foundry-cells.ts";
@@ -77,6 +77,26 @@ test("extraction covers metal 4, metal 5 and the top metals, with overlap betwee
   close(none.nets.find((x) => x.net === "aux5")!.c - net("aux5").c, 2 * 8e-18, 1e-6);
   assert.equal(none.coupling.some((k) => [k.a, k.b].sort().join() === "aux4,aux5"), false);
   assert.match(pex.spice, /overlap between layers counted/);
+});
+
+test("a net's overlapping pieces on one layer are cut apart, their seams measured", () => {
+  // A via pad standing out above and below a wire of its net: the later pad keeps what the wire
+  // does not cover, two boxes, each meeting the wire along the pad's width.
+  const cut = disjointPieces([
+    { id: "wire", layer: "MET1", box: { x1: 0, y1: 0, x2: 10_000, y2: 1000 }, net: "n" },
+    { id: "pad", layer: "MET1", box: { x1: 4000, y1: -500, x2: 6000, y2: 1500 }, net: "n" },
+    { id: "other", layer: "MET1", box: { x1: 10_000, y1: 0, x2: 12_000, y2: 1000 }, net: "m" },
+    { id: "via", layer: "VIA1", box: { x1: 4500, y1: 0, x2: 5500, y2: 1000 }, net: "n" },
+  ]);
+  const n = cut.filter((p) => p.layer === "MET1" && p.net === "n");
+  assert.deepEqual(n.map((p) => p.of), ["wire", "pad", "pad"]);
+  const area = n.reduce((a, p) => a + (p.box.x2 - p.box.x1) * (p.box.y2 - p.box.y1), 0);
+  assert.equal(area, 10_000 * 1000 + 2 * 2000 * 500, "the union's area, once");
+  // Outline less seams is the union's outline: the wire's 22 µm and the pad's two 0.5 µm sides above and below.
+  const outline = n.reduce((a, p) => a + 2 * (p.box.x2 - p.box.x1 + p.box.y2 - p.box.y1) - p.seam, 0);
+  assert.equal(outline, 22_000 + 4 * 500);
+  // Another net's metal against it, and other layers, are no seam.
+  assert.deepEqual(cut.filter((p) => p.net !== "n" || p.layer !== "MET1").map((p) => [p.id, p.seam]), [["other", 0], ["via", 0]]);
 });
 
 test("overlap of a wire over its own net couples nothing but still shields", () => {

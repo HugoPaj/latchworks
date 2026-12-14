@@ -136,7 +136,7 @@ export const exportTools: ToolDef[] = [
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
     let pexSpice: string | undefined;
     try {
-      pexSpice = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0") }).spice;
+      pexSpice = extractParasiticSubckt(circuit, layout, { pdk: t.pdk }, { ports: layout.ports.filter((p) => p !== "0"), mode: "distributed" }).spice;
     } catch {}
     // The foundry decks for the precheck: run now (signoff=true), else the ones already run on this layout.
     let signoff = rt.signoff?.layout === layout ? rt.signoff.runs.filter((r) => /^(drc|lvs)-/.test(r.check)) : undefined;

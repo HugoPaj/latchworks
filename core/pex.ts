@@ -12,7 +12,7 @@ import { findDevice, type Pdk, type PinRole } from "./pdk.ts";
 import { LAYER, ROUTING, flatDeviceInstances, flattenBlocks, rawBlockDevices, rawDeviceSubckts, flattenLayout, rectilinearView, runLvs, type Box, type ExtractedDevice, type LayerName, type LayoutCell, type LayoutEnv } from "./layout.ts";
 import { SpatialIndex } from "./layout-spatial.ts";
 import { macroPortName, rawSubcktPorts } from "./layout-macro.ts";
-import { couplingReach, disjointPieces, edgeFringe, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
+import { couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
 import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
 import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
@@ -529,6 +529,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   const overlapLevels = opts.overlap === false ? 0 : typeof opts.overlap === "number" ? opts.overlap : WIRES.length;
   const ov = overlapLevels > 0 ? overlapCapacitance(capWires, tech, { levels: overlapLevels }) : null;
   const ef = overlapLevels > 0 ? edgeFringe(capWires, tech, { levels: overlapLevels }) : null;
+  // The edge model drops where a net's boxes meet; without it they are left out here (`seam`).
+  const seamsInEdges = !(ef && edgeFringeModel(tech));
 
   // Coupling between nets (aF), per net pair and per piece pair.
   const coup = new Map<string, number>();
@@ -547,7 +549,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   for (const p of capWires) {
     const t = layerTech(tech, p.layer);
     const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
-    let area = wUm * hUm, edge = 2 * (wUm + hUm);
+    let area = wUm * hUm, edge = 2 * (wUm + hUm) - (seamsInEdges ? p.seam / 1000 : 0);
     // Poly over a channel is the gate: the MOS model already holds its area and edge
     // (overlap) capacitance, so only field poly counts here.
     if (p.layer === "POLY")

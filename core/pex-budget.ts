@@ -222,7 +222,8 @@ function computeScope(pieces: FastPiece[], cuts: FastCut[], active: Box[], layou
   for (const p of mineWires) {
     const t = layerTech(tech, p.layer);
     const wUm = (p.box.x2 - p.box.x1) / 1000, hUm = (p.box.y2 - p.box.y1) / 1000;
-    let area = wUm * hUm, edge = 2 * (wUm + hUm);
+    // Where the net's boxes meet is inside the metal: the edge model drops it, else it goes here.
+    let area = wUm * hUm, edge = 2 * (wUm + hUm) - (ef ? 0 : p.seam / 1000);
     if (p.layer === "POLY")
       for (const a of activeIdx.query(p.box)) {
         const o = { x1: Math.max(p.box.x1, a.x1), y1: Math.max(p.box.y1, a.y1), x2: Math.min(p.box.x2, a.x2), y2: Math.min(p.box.y2, a.y2) };

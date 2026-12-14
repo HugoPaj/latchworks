@@ -87,10 +87,12 @@ export function subtractBoxes(box: Box, cutters: Iterable<Box>): Box[] {
  * pad on its riser, a strap over a rail or two wires crossing then count their area, their
  * edges, their neighbours beside them and the plates over or under them once, as an extractor
  * that merges a net's geometry (Magic) does; the edges where the boxes meet are inside the
- * metal, which the edge model drops (`edgeFringe`: metal of the layer right against an edge).
- * A piece that overlaps nothing of its own comes back as it is, and pieces of other layers too.
+ * metal, which the edge model drops (`edgeFringe`: metal of the layer right against an edge);
+ * `seam` is how much of a box's outline (nm) meets another box of its net and layer, for a
+ * package without that model to leave out of the fringe. A piece that overlaps nothing of its
+ * own comes back as it is, and pieces of other layers too (with `seam` 0).
  */
-export function disjointPieces<P extends OverlapPiece>(pieces: readonly P[]): (P & { of: string })[] {
+export function disjointPieces<P extends OverlapPiece>(pieces: readonly P[]): (P & { of: string; seam: number })[] {
   const routing = new Set<LayerName>(ROUTING);
   const groups = new Map<string, P[]>();
   for (const p of pieces) {
@@ -111,11 +113,32 @@ export function disjointPieces<P extends OverlapPiece>(pieces: readonly P[]): (P
       if (earlier.length) cut.set(p, subtractBoxes(p.box, earlier));
     });
   }
-  const out: (P & { of: string })[] = [];
+  const out: (P & { of: string; seam: number })[] = [];
   for (const p of pieces) {
     const boxes = cut.get(p);
-    if (!boxes) out.push({ ...p, of: p.id });
-    else boxes.forEach((box, k) => out.push({ ...p, id: `${p.id}~o${k}`, box, of: p.id }));
+    if (!boxes) out.push({ ...p, of: p.id, seam: 0 });
+    else boxes.forEach((box, k) => out.push({ ...p, id: `${p.id}~o${k}`, box, of: p.id, seam: 0 }));
+  }
+  // The boxes of a net and layer no longer overlap, so where two touch their shared edge is a seam.
+  const byGroup = new Map<string, number[]>();
+  out.forEach((p, i) => {
+    if (!routing.has(p.layer) || (groups.get(`${p.layer}\u0000${p.net}`)?.length ?? 0) < 2) return;
+    const k = `${p.layer}\u0000${p.net}`;
+    const g = byGroup.get(k);
+    if (g) g.push(i);
+    else byGroup.set(k, [i]);
+  });
+  for (const g of byGroup.values()) {
+    const idx = new SpatialIndex(g.map((i) => ({ ...out[i].box, i })));
+    for (const i of g) {
+      const a = out[i].box;
+      for (const q of idx.query(a)) {
+        if (q.i === i) continue;
+        const b = out[q.i].box;
+        if (a.x2 === b.x1 || a.x1 === b.x2) out[i].seam += Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+        else if (a.y2 === b.y1 || a.y1 === b.y2) out[i].seam += Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+      }
+    }
   }
   return out;
 }
