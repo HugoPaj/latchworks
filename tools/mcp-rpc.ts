@@ -12,7 +12,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, type ToolOutput, ToolError, pdkOf, cellArg } from "./mcp-core.ts";
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
-import { badEnumArgs, badShapeArgs, TOOL_SCHEMAS, unknownArgKeys } from "./mcp-schemas.ts";
+import { badEnumArgs, badShapeArgs, TOOL_SCHEMAS, unknownArgKeys, wrapLoneItems } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
 
@@ -198,13 +198,15 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
       server.store = trackingStore;
       try {
         if (signal?.aborted) throw new ToolError("Request cancelled.");
-        const unknown = unknownArgKeys(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
+        const schema = TOOL_SCHEMAS[tool.name]?.inputSchema;
+        const args = wrapLoneItems(schema, params.arguments ?? {}) as Record<string, any>;
+        const unknown = unknownArgKeys(schema, args);
         if (unknown.length) throw new ToolError(`${tool.name} does not take ${unknown.length === 1 && !unknown[0].split(" (")[0].includes(", ") ? "the argument" : "the arguments"} ${unknown.join(", ")}. Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
-        const shape = badShapeArgs(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
+        const shape = badShapeArgs(schema, args);
         if (shape.length) throw new ToolError(`${tool.name}: ${shape.join("; ")}. Nothing was changed: call it again with each argument in the shape its input schema gives (tools/list).`);
-        const bad = badEnumArgs(TOOL_SCHEMAS[tool.name]?.inputSchema, params.arguments ?? {});
+        const bad = badEnumArgs(schema, args);
         if (bad.length) throw new ToolError(`${tool.name}: ${bad.join("; ")}. Nothing was changed: call it again with one of the values listed.`);
-        const out = await tool.run(server, (params.arguments ?? {}) as Record<string, any>, signal);
+        const out = await tool.run(server, args, signal);
         const result = toolResult(out);
         // People review agents' edits: say that this change waits for them, and what they decided.
         const live = server.live;

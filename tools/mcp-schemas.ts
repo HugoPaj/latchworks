@@ -17,6 +17,8 @@ const S = {
   num: (description: string) => ({ type: "number", description }),
   bool: (description: string) => ({ type: "boolean", description }),
   arr: (items: Record<string, unknown>, description: string) => ({ type: "array", items, description }),
+  /** A list of exactly `n` items (a box, a band): never made from one lone item. */
+  tuple: (items: Record<string, unknown>, n: number, description: string) => ({ type: "array", items, minItems: n, maxItems: n, description }),
   obj: (properties: Record<string, unknown>, required: string[] = [], description?: string, extra: Record<string, unknown> = {}) => ({
     type: "object",
     properties,
@@ -55,7 +57,10 @@ const MATRIX_SCHEMA = S.obj(
 
 const PT = S.obj({ x: S.num("µm"), y: S.num("µm") }, ["x", "y"], "A point in µm.");
 const PTS = S.arr(S.obj({ x: S.num("µm"), y: S.num("µm") }, ["x", "y"]), "Points in µm (a Manhattan centre line).");
-const BOX_UM = S.arr(S.num("µm"), "Box in µm: [x1, y1, x2, y2].");
+/** Boxes the tools read as [x1, y1, x2, y2] or {x1, y1, x2, y2} (`boxArg`), so an object passes the shape check. */
+const BOX_OBJECTS = new WeakSet<object>();
+const boxOrObject = <T extends object>(s: T): T => (BOX_OBJECTS.add(s), s);
+const BOX_UM = boxOrObject(S.tuple(S.num("µm"), 4, "Box in µm: [x1, y1, x2, y2]."));
 const CONSTRAINT = S.obj(
   {
     kind: S.str("Constraint kind.", { enum: ["matched-group", "symmetry", "net", "device"] }),
@@ -142,7 +147,7 @@ const LAYOUT_OP = S.obj(
     text: S.str("add_label: text."),
     rules: S.arr(S.str("Rule.", { enum: ["off-grid", "cut-size", "width", "area", "enclosure", "notch", "spacing", "tap-distance", "antenna"] }), "fix_drc: only these rules."),
     regionUm: BOX_UM,
-    foundry: S.arr(S.obj({ rule: S.str("Deck rule name."), layer: S.str("Layer."), bboxUm: BOX_UM, atUm: S.arr(S.num("µm"), "The finding's box as the sign-off results give it (atUm), in place of bboxUm."), net: S.str("The net the finding is on, when the results name it."), message: S.str("The deck's message."), fix: S.str("The deck's fix text (ignored)."), insideFoundryCell: S.str("Set on findings inside a foundry cell (ignored: those are not ours to fix).") }, ["rule"]), "fix_drc: foundry deck findings to repair too, as generate_and_verify_layout's signoff findings give them (bboxUm or atUm)."),
+    foundry: S.arr(S.obj({ rule: S.str("Deck rule name."), layer: S.str("Layer."), bboxUm: BOX_UM, atUm: boxOrObject(S.tuple(S.num("µm"), 4, "The finding's box as the sign-off results give it (atUm), in place of bboxUm.")), net: S.str("The net the finding is on, when the results name it."), message: S.str("The deck's message."), fix: S.str("The deck's fix text (ignored)."), insideFoundryCell: S.str("Set on findings inside a foundry cell (ignored: those are not ours to fix).") }, ["rule"]), "fix_drc: foundry deck findings to repair too, as generate_and_verify_layout's signoff findings give them (bboxUm or atUm)."),
   },
   ["op"],
 );
@@ -178,7 +183,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         phase: S.bool("Plot: add a phase panel (AC/STB)."),
         ratsnest: S.bool("Layout: draw unrouted flylines."),
         highlight: S.arr(S.str("Device or net name."), "Schematic: devices or nets to highlight. Layout: nets to highlight."),
-        viewportUm: S.arr(S.num("µm"), "Layout: crop to [x1, y1, x2, y2] in µm (DRC markers numbered)."),
+        viewportUm: S.tuple(S.num("µm"), 4, "Layout: crop to [x1, y1, x2, y2] in µm (DRC markers numbered)."),
         theme: S.str("dark (default) or light.", { enum: ["dark", "light"] }),
         width: S.num("Width in pixels."),
         as: S.str("text (default: the SVG source), image (base64 image/svg+xml) or both.", { enum: ["text", "image", "both"] }),
@@ -424,7 +429,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       metrics: S.arr(S.str("Spec name."), "Spec names to rank (default: all specs)."),
       deltaPct: S.num("Perturbation in % (default 5)."),
       sensitivity: S.bool("Run the sensitivity sweep (default true when the cell has specs)."),
-      noise: S.obj({ output: S.str("Output net"), input: S.str("Input source name"), band: S.arr(S.num("Frequency in Hz."), "[f1, f2] Hz"), points: S.num("Points per decade") }, [], "Per-device noise breakdown."),
+      noise: S.obj({ output: S.str("Output net"), input: S.str("Input source name"), band: S.tuple(S.num("Frequency in Hz."), 2, "[f1, f2] Hz"), points: S.num("Points per decade") }, [], "Per-device noise breakdown."),
     }),
   },
   run_analog_lint: {
@@ -940,11 +945,51 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
   return out;
 }
 
+const isTuple = (schema: Record<string, unknown>) => typeof schema.minItems === "number" && schema.minItems === schema.maxItems;
+/** One value a list of `items` could hold: text for text (a number is read as its text), a number for numbers. */
+const isScalarOf = (items: Record<string, unknown>, v: unknown) =>
+  items.type === "string" ? typeof v === "string" || typeof v === "number" : items.type === "number" || items.type === "integer" ? typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) : items.type === "boolean" ? typeof v === "boolean" : false;
+
 /**
- * Arguments given as a list where the schema takes one value, which the tool would otherwise drop
- * without a word, each with where it is: "check = a list (give one string)". Numbers, text and
- * booleans pass for each other (a tool reads "20n" as a number), and an object where one value is
- * asked for is the tool's to read (`ac: {mag, phase}`, `dc: {supply}`, `op: {on: false}`).
+ * One item given where the schema takes a list of them (`upsert: {name, kind, ...}`, `remove:
+ * "gain"`, `nets: "vout"`), at any depth, made a list of that one item: a tool reading only lists
+ * would otherwise drop it (and act on every net) or fail on it. An object is one item when it has
+ * a key the item's schema names; one value when the items are of its kind (a boolean is no text).
+ * A fixed-length list (a box, a band) is never made from one item, and a box given as an object is
+ * left to the tool, which reads both.
+ */
+export function wrapLoneItems(schema: Record<string, unknown> | undefined, value: unknown): unknown {
+  if (!schema || value === null || value === undefined) return value;
+  if (schema.type === "array") {
+    const items = schema.items as Record<string, unknown> | undefined;
+    if (!items) return value;
+    if (Array.isArray(value)) {
+      // One inner list given flat where the schema takes a list of lists (`blockRows: ["X1", "X2"]`
+      // for one row, `pairs: ["M1", "M2"]` for one pair): that one list, not one list per item.
+      if (items.type === "array" && value.length && value.every((v) => !Array.isArray(v))) return [wrapLoneItems(items, value)];
+      return value.map((v) => wrapLoneItems(items, v));
+    }
+    if (isTuple(schema)) return value;
+    const props = (items.properties ?? {}) as Record<string, unknown>;
+    const one = items.type === "object" ? typeof value === "object" && Object.keys(value as object).some((k) => k in props) : isScalarOf(items, value);
+    return one ? [wrapLoneItems(items, value)] : value;
+  }
+  if (schema.type === "object" && typeof value === "object" && !Array.isArray(value)) {
+    const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const extra = typeof schema.additionalProperties === "object" ? (schema.additionalProperties as Record<string, unknown>) : undefined;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, wrapLoneItems(props[k] ?? extra, v)]));
+  }
+  return value;
+}
+
+/**
+ * Arguments given as a list where the schema takes one value, or as something other than a list
+ * where it takes a list (after `wrapLoneItems`), which the tool would otherwise drop without a
+ * word or fail on, each with where it is: "check = a list (give one string)", "ic = an object
+ * (give a list)". Numbers, text and booleans pass for each other (a tool reads "20n" as a number),
+ * an object where one value is asked for is the tool's to read (`ac: {mag, phase}`, `dc: {supply}`,
+ * `op: {on: false}`), and so is a point, or a box the tool reads as an object (`boxOrObject`). A
+ * fixed-length list of another length is refused ("band = 3 items (give 2)").
  */
 export function badShapeArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
   if (!schema || value === null || value === undefined) return [];
@@ -955,8 +1000,14 @@ export function badShapeArgs(schema: Record<string, unknown> | undefined, value:
   }
   // A list or object where the schema has the other (a point as [x, y]) is left to the tool, which reads both.
   if (type === "array") {
-    if (!Array.isArray(value)) return [];
     const items = schema.items as Record<string, unknown> | undefined;
+    if (!Array.isArray(value)) {
+      if (BOX_OBJECTS.has(schema) && typeof value === "object") return [];
+      const what = typeof value === "object" ? "an object" : typeof value === "string" ? "text" : `a ${typeof value}`;
+      const of = items?.type === "object" ? ` of {${Object.keys((items.properties ?? {}) as object).slice(0, 4).join(", ")}}` : items?.type ? ` of ${items.type === "integer" ? "number" : items.type}s` : "";
+      return [`${at} = ${what} (give a list${of})`];
+    }
+    if (isTuple(schema) && value.length !== schema.minItems) return [`${at} = ${value.length} item${value.length === 1 ? "" : "s"} (give ${schema.minItems})`];
     return items ? value.flatMap((v, i) => badShapeArgs(items, v, `${path}[${i}]`)) : [];
   }
   if (type === "object") {

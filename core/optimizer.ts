@@ -686,7 +686,7 @@ export async function optimizeCircuit(
   if (!history.length || !best) throw new Error(stopped ? "Stopped before the first evaluation." : "The optimizer made no evaluations.");
   const b: OptHistoryPoint = best;
   const initial = history[0];
-  const message = summarize(b, initial, objective, history.length, stopped, converged);
+  const message = summarize(b, initial, objective, history.length, stopped, converged, maxEvals);
   return { best: b, initial, history, evaluations: history.length, converged, stopped, method, message };
 }
 
@@ -696,9 +696,12 @@ function better(a: OptHistoryPoint, b: OptHistoryPoint): boolean {
   return a.cost < b.cost;
 }
 
-function summarize(best: OptHistoryPoint, initial: OptHistoryPoint, objective: OptObjective, evals: number, stopped: boolean, converged: boolean): string {
-  const how = stopped ? "Stopped" : converged ? "Converged" : "Finished the evaluation budget";
-  const after = `${how} after ${evals} simulation${evals === 1 ? "" : "s"}.`;
+function summarize(best: OptHistoryPoint, initial: OptHistoryPoint, objective: OptObjective, evals: number, stopped: boolean, converged: boolean, maxEvals: number): string {
+  // A search whose steps came back to points already simulated (a bound it is pressed against,
+  // where every step is clamped onto the same point) ends before its budget of simulations.
+  const short = !stopped && !converged && evals < maxEvals;
+  const how = stopped ? "Stopped" : converged ? "Converged" : short ? "Settled" : "Finished the evaluation budget";
+  const after = `${how} after ${evals} simulation${evals === 1 ? "" : "s"}${short ? ` of ${maxEvals} allowed: its last steps came back to points already simulated` : ""}.`;
   if (!best.feasible) {
     const bad = best.margins.filter((m) => !m.pass).map((m) => m.name);
     return `${after} No point met every spec; closest misses ${bad.join(", ") || "the objective"}.`;

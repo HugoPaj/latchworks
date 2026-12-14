@@ -284,6 +284,21 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // The isolation junctions of a process stand at least its highest supply.
   const highestRating = Math.max(...Object.values(pdk.supplies).map((x) => x.max ?? x.nominal));
   let dcChecked = false;
+  // Gate oxide to the bulk: with the channel inverted (the gate beyond |Vth| of the source or the
+  // drain) the inversion layer screens the bulk, and the oxide stands VGS and VGD, checked apart.
+  // A bootstrapped switch's gate rides a full supply above its input that way. Vth is the
+  // operating point's, with a margin for the body effect when the source rises; without it,
+  // every instant counts.
+  const INVERSION_MARGIN = 0.2;
+  const vthOf = (path: string) => {
+    const v = opBy.get(lc(path))?.vth;
+    return v !== undefined && Number.isFinite(v) ? Math.abs(v) + INVERSION_MARGIN : undefined;
+  };
+  const inverted = (kind: string, vth: number | undefined, vg: number | undefined, vs: number | undefined, vd: number | undefined) => {
+    if (vth === undefined || vg === undefined) return false;
+    const over = (v: number | undefined) => (v === undefined ? -Infinity : kind === "pmos" ? v - vg : vg - v);
+    return Math.max(over(vs), over(vd)) > vth;
+  };
   for (const t of mos) {
     const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
     const vdsLim = t.dev.ratings.vdsMax ?? domainMax(t.dev);
@@ -295,7 +310,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     const pairs: { key: string; label: string; v: number | undefined; lim: number; what: string }[] = [
       { key: "vgs", label: "|VGS|", v: vg !== undefined && vs !== undefined ? Math.abs(vg - vs) : op?.vgs !== undefined ? Math.abs(op.vgs) : undefined, lim: vgsLim, what: "gate oxide" },
       { key: "vgd", label: "|VGD|", v: vg !== undefined && vd !== undefined ? Math.abs(vg - vd) : undefined, lim: vgsLim, what: "gate oxide (drain side)" },
-      { key: "vgb", label: "|VGB|", v: vg !== undefined && vb !== undefined ? Math.abs(vg - vb) : undefined, lim: vgsLim, what: "gate oxide (to the well)" },
+      { key: "vgb", label: "|VGB|", v: vg !== undefined && vb !== undefined && !inverted(t.kind, vthOf(t.path), vg, vs, vd) ? Math.abs(vg - vb) : undefined, lim: vgsLim, what: "gate oxide (to the well)" },
       { key: "vds", label: "|VDS|", v: vd !== undefined && vs !== undefined ? Math.abs(vd - vs) : op?.vds !== undefined ? Math.abs(op.vds) : undefined, lim: vdsLim, what: "drain-source (hot-carrier / punch-through)" },
       { key: "vdb", label: "|VDB|", v: vd !== undefined && vb !== undefined ? Math.abs(vd - vb) : undefined, lim: vdsLim, what: "drain-bulk junction" },
       { key: "vsb", label: "|VSB|", v: vs !== undefined && vb !== undefined ? Math.abs(vs - vb) : undefined, lim: vdsLim, what: "source-bulk junction" },
@@ -558,7 +573,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const r = net ? railV.get(net) : undefined;
       return r !== undefined && Number.isFinite(r) ? r : undefined;
     };
-    const peakFrom = (a: string | null, b: string | null, from: number) => {
+    const peakFrom = (a: string | null, b: string | null, from: number, skip?: (i: number) => boolean) => {
       let best = -Infinity;
       let when = 0;
       let index = 0;
@@ -566,6 +581,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         const va = at(a, i);
         const vb = at(b, i);
         if (va === undefined || vb === undefined) return null;
+        if (skip?.(i)) continue;
         const d = Math.abs(va - vb);
         if (d > best) {
           best = d;
@@ -581,10 +597,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     const uic = input.circuit.analyses.some((a) => a.type === "tran" && a.uic);
     // The peak to judge against `lim`: in a uic run whose peak is in the first steps, the rest of
     // the run is judged on its own first, so a real overstress later is reported as one.
-    const peak = (a: string | null, b: string | null, lim: number) => {
-      const all = peakFrom(a, b, 0);
+    const peak = (a: string | null, b: string | null, lim: number, skip?: (i: number) => boolean) => {
+      const all = peakFrom(a, b, 0, skip);
       if (!all || !uic || all.i >= 3) return all && { ...all, start: false };
-      const late = peakFrom(a, b, 3);
+      const late = peakFrom(a, b, 3, skip);
       return late && level(late.v, lim) ? { ...late, start: false } : { ...all, start: true };
     };
     const startNote = " The peak is at the first steps of a run that skips the DC operating point (uic), where nodes without an initial condition, the supply included, start at 0 V; it may be that start, not the circuit. Test power-up with a supply ramp instead (Transient → Supply ramp; MCP tran.rampSupplies) and run again.";
@@ -599,8 +615,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         ["vdb", "|VDB|", t.d, t.b, vdsLim],
         ["vsb", "|VSB|", t.s, t.b, vdsLim],
       ];
+      const vth = vthOf(t.path);
+      const on = (i: number) => inverted(t.kind, vth, at(t.g, i), at(t.s, i), at(t.d, i));
       for (const [key, label, a, b, lim] of pairs) {
-        const pk = peak(a, b, lim);
+        const pk = peak(a, b, lim, key === "vgb" ? on : undefined);
         if (!pk) continue;
         tranChecked = true;
         const lvl = level(pk.v, lim);
@@ -757,8 +775,13 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const onRail = isRail(t.b) && t.b !== "0";
       const highEnough = !onRail ? false : !Number.isFinite(vMaxSD) || (railV.get(t.b) ?? highest) >= vMaxSD - 1e-6;
       if (onRail && highEnough) continue;
-      if (t.b === t.s) {
-        add({ severity: "info", category: "bulk", rule: "bulk-pmos-source", device: t.path, net: t.b, message: `${t.path}: the PMOS n-well is tied to its own source; this removes body effect but needs a separate well (more area, extra well capacitance on ${t.s}).`, fix: "Fine when intended; otherwise tie the bulk to the highest supply rail." });
+      // A MOSFET is symmetric: a well on its own drain (a bootstrapped switch's precharge device,
+      // whose drain is the boosted plate) is a well on its own source by another name. The
+      // forward-bias rules above and in the transient watch it either way.
+      // A well on ground is not one, whatever else is on ground.
+      const own = t.b === "0" ? null : t.b === t.s ? "source" : t.b === t.d ? "drain" : null;
+      if (own) {
+        add({ severity: "info", category: "bulk", rule: "bulk-pmos-source", device: t.path, net: t.b, message: `${t.path}: the PMOS n-well is tied to its own ${own}; this removes body effect but needs a separate well (more area, extra well capacitance on ${t.b}).`, fix: "Fine when intended; otherwise tie the bulk to the highest supply rail." });
       } else {
         add({ severity: "warning", category: "bulk", rule: "bulk-pmos", device: t.path, net: t.b, ...(vb !== undefined ? { value: vb } : {}), message: `${t.path}: the PMOS bulk is on ${t.b === "0" ? "ground" : `net ${t.b}`}, not on the highest rail; the drain/source junctions can forward-bias.`, fix: rule?.fix ?? "Tie the PMOS bulk to VDD (the highest rail)." });
       }

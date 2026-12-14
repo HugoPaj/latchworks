@@ -153,11 +153,24 @@ export function noiseCurve(signal: string | undefined): string {
   return s === "inoise_spectrum" || s === "inoise" || s === "input" ? "inoise_spectrum" : "onoise_spectrum";
 }
 
+/**
+ * The unit an '=' signal is in when the spec gives none and it is a sum or difference of node
+ * voltages alone (=v(gate)-v(vin): V), or of currents alone (A); anything else has none.
+ */
+export function expressionSignalUnit(signal: string | undefined): string {
+  const body = (signal ?? "").trim().replace(/^=/, "");
+  const m = /^\s*[+-]?\s*([vi])\([^()]+\)(?:\s*[+-]\s*([vi])\([^()]+\))*\s*$/i.exec(body);
+  if (!m) return "";
+  const kinds = new Set([...body.matchAll(/([vi])\(/gi)].map((x) => x[1].toLowerCase()));
+  return kinds.size === 1 ? (kinds.has("v") ? "V" : "A") : "";
+}
+
 export function unitOf(m: Measurement): string {
   const k = kindOf(m.kind);
   if (!k) return "";
   if (m.kind === "expr") return m.unit ?? "";
-  if (isExpressionSignal(m.signal) && (k.unit === "signal" || (k.unit === "V/s" && m.unit))) return k.unit === "V/s" ? `${m.unit}/s` : m.unit ?? "";
+  const exprUnit = isExpressionSignal(m.signal) ? m.unit ?? (expressionSignalUnit(m.signal) || undefined) : undefined;
+  if (isExpressionSignal(m.signal) && (k.unit === "signal" || (k.unit === "V/s" && exprUnit))) return k.unit === "V/s" ? `${exprUnit}/s` : exprUnit ?? "";
   if (k.unit === "signal") return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
   if (k.unit === "x") return X_UNIT[m.analysis];
   if (k.unit === "V/s" && m.signal && variableUnit(traceVariable(m.signal)) === "A") return "A/s";
@@ -171,7 +184,7 @@ export function atUnit(m: Measurement): string {
   if (a.unit === "%") return "%";
   if (a.unit === "x") return X_UNIT[m.analysis];
   if (a.unit === "Hz") return "Hz";
-  if (isExpressionSignal(m.signal)) return m.unit ?? "";
+  if (isExpressionSignal(m.signal)) return m.unit ?? expressionSignalUnit(m.signal);
   return m.signal ? variableUnit(traceVariable(m.signal)) : "V";
 }
 

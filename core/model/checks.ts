@@ -214,12 +214,20 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
         // A rail a DC voltage source drives against ground (a testbench's own supply) is a supply too.
         const drivenRail = net.pins.some((p) => p.part.kind === "vsource" && (p.part.wave?.type ?? "dc") === "dc" && partPins(p.part, env).some((q) => q.name !== p.pin && conn.byPin.get(`${p.part.id}.${q.name}`)?.isGround));
         const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin || drivenRail;
-        if (!ok) {
+        const onOwn = (role: string) => {
+          const name = dev?.pins.find((p) => p.role === role)?.name;
+          return !!name && conn.byPin.get(`${part.id}.${name}`) === net;
+        };
+        const pinned = net.pins.some((p) => p.part.kind === "pin");
+        // A well on an inner node that is the device's own source or drain follows that node on
+        // purpose (a bootstrapped switch's boosted plate, a level shifter): the block owns it, and
+        // the lint's junction rules watch it forward-biasing at the operating point and in a transient.
+        // A well on ground is never that, whatever else is on ground.
+        const ownWell = !wantGround && !net.isGround && !pinned && (onOwn("source") || onOwn("drain"));
+        if (!ok && !ownWell) {
           // A bulk on its own source is a well on a rail of the block's own (a reference or a
           // second supply): a power pin on that net says so, and the check then accepts it.
-          const sourcePin = dev?.pins.find((p) => p.role === "source")?.name;
-          const onSource = !wantGround && !!sourcePin && conn.byPin.get(`${part.id}.${sourcePin}`) === net;
-          const pinned = net.pins.some((p) => p.part.kind === "pin");
+          const onSource = !wantGround && !net.isGround && onOwn("source");
           push({
             id: `bulk-${part.id}`,
             severity: "warning",

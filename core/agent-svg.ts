@@ -6,7 +6,8 @@ import { LAYERS, flattenLayout, type Box as LBox, type DrcViolation, type LayerN
 import type { AnalogLintReport } from "./analog-lint.ts";
 import type { OpValues } from "./oppoint.ts";
 import { connectivity } from "./model/connectivity.ts";
-import { localPins, partBox, partPins, supplyNetName, type Env } from "./model/symbols.ts";
+import { localPins, partBox, partPins, sideLabels, supplyNetName, toWorld, type Env } from "./model/symbols.ts";
+import { labelInputs, placeLabels } from "./model/label-place.ts";
 import type { Cell, Part } from "./model/types.ts";
 
 const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -199,7 +200,16 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
   for (const p of cell.parts) {
     grow(safePartBox(p, env, { x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 }));
   }
+  // Names and sizes where the canvas writes them: beside each symbol, moved clear of other
+  // symbols, wires, net labels and other names (core/model/label-place.ts). Inter's advance is
+  // about 0.56 of its size.
+  const measure = (text: string, small: boolean) => text.length * (small ? 9 : 10) * 0.56;
+  const boxOf = (p: Part) => safePartBox(p, env, { x1: p.x - 20, y1: p.y - 20, x2: p.x + 20, y2: p.y + 20 });
+  const { items, others } = labelInputs(cell.parts, env, boxOf, measure);
+  const places = placeLabels(items, others, cell.wires, measure);
   for (const w of cell.wires) grow({ x1: Math.min(w.x1, w.x2), y1: Math.min(w.y1, w.y2), x2: Math.max(w.x1, w.x2), y2: Math.max(w.y1, w.y2) });
+  // A name moved out past the outermost symbol stays in the picture.
+  for (const pl of places.values()) grow(pl.box);
   if (!Number.isFinite(x1)) {
     x1 = 0;
     y1 = 0;
@@ -250,6 +260,13 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
   }
   out.push(`</g>`);
 
+  const sideText = (part: Part, at: [number, number], text: string, size: number, fill: string, weight: string) => {
+    const p = toWorld(part, at[0], at[1]);
+    const dx = p.x - part.x;
+    const anchor = Math.abs(dx) < 4 ? "middle" : dx > 0 ? "start" : "end";
+    return `<text x="${p.x}" y="${p.y}" dominant-baseline="middle" font-size="${size}" fill="${fill}" font-weight="${weight}" text-anchor="${anchor}">${esc(text)}</text>`;
+  };
+
   // Parts.
   for (const part of cell.parts) {
     const name = part.name || "";
@@ -261,7 +278,7 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
     const box = safePartBox(part, env, { x1: part.x - 20, y1: part.y - 20, x2: part.x + 20, y2: part.y + 20 });
     // Texts stay upright, beside the symbol.
     if (part.kind === "label") {
-      out.push(`<text x="${part.x + 3}" y="${part.y - 6}" font-size="11" fill="${ink}" font-weight="600">${esc(name)}</text>`);
+      out.push(`<text x="${part.x}" y="${part.y - 8}" dominant-baseline="middle" text-anchor="middle" font-size="10" fill="${ink}" font-weight="600">${esc(name)}</text>`);
       continue;
     }
     if (part.kind === "pin") {
@@ -275,17 +292,27 @@ export function renderSchematicSvg(cell: Cell, env: Env, opts: SchematicSvgOptio
       continue;
     }
     if (part.kind === "gnd" || part.kind === "noconn") continue;
-    const tx = box.x2 + (part.kind === "device" ? 24 : 4);
-    const value = partValue(part, env);
-    out.push(`<text x="${tx}" y="${part.y - 4}" font-size="11" fill="${ink}" font-weight="600">${esc(name)}</text>`);
-    if (value) out.push(`<text x="${tx}" y="${part.y + 9}" font-size="9.5" fill="${T.dim}">${esc(value)}</text>`);
-    // Operating point badge.
+    const side = sideLabels(part, env);
+    const place = places.get(part);
+    let tx = box.x2 + (part.kind === "device" ? 24 : 4);
+    let badgeY = part.y + 13;
+    if (side && place) {
+      out.push(sideText(part, place.at.name, side.name, 10, ink, "600"));
+      if (side.sub) out.push(sideText(part, place.at.sub, side.sub, 9, T.dim, "400"));
+      tx = place.box.x1 + 1;
+      badgeY = place.box.y2 + 2;
+    } else {
+      const value = partValue(part, env);
+      out.push(`<text x="${tx}" y="${part.y - 4}" font-size="11" fill="${ink}" font-weight="600">${esc(name)}</text>`);
+      if (value) out.push(`<text x="${tx}" y="${part.y + 9}" font-size="9.5" fill="${T.dim}">${esc(value)}</text>`);
+    }
+    // Operating point badge, under the name and size.
     const op = ops?.get(name) ?? ops?.get(name.toUpperCase()) ?? ops?.get(lname);
     if (op) {
       const id = op.values.find(([k]) => /^(id|ids|ic|i)$/i.test(k))?.[1];
       const color = op.region ? REGION_COLOR[op.region] ?? T.dim : T.dim;
       const text = `${op.region ? op.region.slice(0, 3) : ""}${id !== undefined ? ` ${eng(Math.abs(id), "A")}` : ""}`.trim();
-      if (text) out.push(`<g><rect x="${tx - 1}" y="${part.y + 13}" width="${text.length * 5.6 + 8}" height="13" rx="3" fill="${color}" opacity="0.2"/><text x="${tx + 3}" y="${part.y + 23}" font-size="9" fill="${color}" font-weight="600">${esc(text)}</text></g>`);
+      if (text) out.push(`<g><rect x="${tx - 1}" y="${badgeY}" width="${text.length * 5.6 + 8}" height="13" rx="3" fill="${color}" opacity="0.2"/><text x="${tx + 3}" y="${badgeY + 10}" font-size="9" fill="${color}" font-weight="600">${esc(text)}</text></g>`);
     }
     const sev = lintBy.get(lname);
     if (sev) {

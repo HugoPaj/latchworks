@@ -328,6 +328,9 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
   assert.ok(pdks.structuredContent.pdks.some((p: { id: string }) => p.id === "sky130"));
   const devs = await callTool(server, "get_pdk_devices", { kind: "nmos" });
   assert.ok(devs.structuredContent.devices.every((d: { kind: string }) => d.kind === "nmos"));
+  const none = await callTool(server, "get_pdk_devices", { kind: "mos" });
+  assert.equal(none.isError, true, "a kind the package lacks is not an empty list");
+  assert.match(none.content[0].text!, /no device of kind "mos": give one of .*nmos.*pmos/);
   const digest = await callTool(server, "describe_circuit", { cell: "inv" });
   assert.match(digest.content[0].text!, /cmos_inverter/);
   const patch = await callTool(server, "patch_schematic", { cell: "inv", ops: [{ op: "add_part", kind: "cap", name: "CL", props: { value: "10f" }, connections: { p: "out", n: "0" } }] });

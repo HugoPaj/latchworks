@@ -1222,6 +1222,13 @@ logic is `app/src/ui/panel-toggle.ts`.
 Each panel keeps only its own close control (×, the results chevron); Q still opens Properties
 and Inspect. Command search also matches a command's `hint`.
 
+Names and sizes on a schematic: `placeLabels` in `core/model/label-place.ts` (pure) puts each part's
+name and size beside it, or further out, above, below or on its other side when a symbol, a wire, a
+net label (as wide as its text: `labelInputs`) or another name is there; the canvas and the SVG an
+agent sees (`renderSchematicSvg` in `core/agent-svg.ts`) place them alike. An agent's `connections` on
+a part that is itself the name of that net (a supply symbol on vdd, a pin called out) draw no stub and
+second tag (`attachPin` in `core/agent-ops.ts`).
+
 Placing a cell by dragging: a cell's row in the Browser drags onto the schematic sheet and drops
 as a block where it is let go (`app/src/canvas/schematic-drop.ts`: `pressCellRow` follows the pointer
 itself, since the desktop window's file drop handler takes HTML drag and drop on Windows; the canvas
@@ -1391,7 +1398,18 @@ level. The lint finds self-biased loops and their start-up injectors before the 
 the transistor driving an injector's gate (the start-up's switch, in triode by design) is info, and
 neither it nor the injector counts as a mirror copy (`startupDevice`). A current source in triode at
 the operating point only because the switch its current flows through is off there (a charge pump's)
-is a note, not a warning (`offSwitchOf`).
+is a note, not a warning (`offSwitchOf`). Gate oxide to the bulk (`vgb`, at the operating point and
+in a transient) counts only while the channel is off: once the gate is beyond the operating point's
+|Vth| + 0.2 V of the source or drain the inversion layer screens the bulk and the oxide stands VGS and
+VGD, checked apart (`inverted` in `core/analog-lint.ts`; without a Vth every instant counts), so a
+bootstrapped switch's gate a supply above its input is no error. A PMOS well on the device's own source
+or drain is a separate well (`bulk-pmos-source`, info) either way round, and the checks accept it on an
+inner node (a bootstrapped plate; on a pin they still ask for a power pin: `ownWell` in
+`core/model/checks.ts`). A spec on an '=' signal that is a sum or difference of node voltages alone is
+in V, of currents alone in A, unless it gives a unit (`expressionSignalUnit` in `app/src/model/specs.ts`).
+The sensitivity sweep reuses the nominal run for a step its bound holds there (a minimum length), and
+the optimizer says it settled, with the simulations it had left, when its steps only came back to
+points already simulated (a bound it is pressed against; `summarize` in `core/optimizer.ts`).
 `measurementProblem` in `app/src/model/specs.ts` says why a spec cannot be measured (an unknown kind,
 with the one meant: `pp` is `pkpk`; a kind its analysis does not give: `op` for a voltage at the
 operating point); MCP `set_specs` refuses such a spec and changes nothing, and a run says the same.
@@ -1414,7 +1432,9 @@ is its typical run's, or with Monte Carlo the median of the runs there (each run
 up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and
 `test/dogfood-beta-multiplier-engine.test.ts` (a SKY130 beta multiplier powering up with its load
 source, its mirrors matched with NMOS dummies through Magic's wire resistance), and
-`test/dogfood-pwm-dac.test.ts` (a hardened PWM's XSPICE view as a cell, a duty-cycle spec given as a fraction).
+`test/dogfood-pwm-dac.test.ts` (a hardened PWM's XSPICE view as a cell, a duty-cycle spec given as a fraction),
+`test/dogfood-sky130-bootstrap.test.ts` (a SKY130 bootstrapped sample-and-hold: the wells, the oxide
+screened while on, the MCP argument shapes, the labels, the unit, sensitivity and the optimizer).
 
 ## Interactive tuning
 
@@ -1659,9 +1679,15 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 `tools/mcp-server.ts` (stdio) exposes 38 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
-enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`); a call whose argument
-has another shape than its schema's (a list for one string) is refused before the tool runs
-(`badShapeArgs`, then `badEnumArgs`, in `mcp-rpc.ts`). `mcp-server.ts`
+enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`); one item given where the
+schema takes a list of them (`upsert: {name, …}`, `remove: "gain"`, `nets: "vout"`, at any depth) is
+made that list (`wrapLoneItems`, an object being one item when it has a key the item's schema names;
+one row given flat where rows are asked, `blockRows: ["X1", "X2"]`, is that one row), and a call whose
+argument has another shape than its schema's (a list for one string, an object for a list other than
+a point or a box the tool reads as one, `boxOrObject`, a fixed-length list, `S.tuple`, of another
+length) is refused before the tool runs (`badShapeArgs`, then `badEnumArgs`,
+in `mcp-rpc.ts`). `get_pdk_devices` refuses a kind the package lacks, naming its kinds, and `set_specs`
+a `remove` of a spec it does not have. `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split
 by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family
 (`mcp-tools-schematic.ts`, `-sim.ts`, `-layout.ts`, `-copilot.ts`, `-rf.ts`, `-export.ts`, `-project.ts`, listed in

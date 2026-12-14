@@ -34,7 +34,8 @@ import type { Region } from "../../../core/oppoint.ts";
 import { boxFromCorners, schematicViewForBox } from "./zoom-box.ts";
 import { annotateMode, annotationLines, opKindLabel, opRows, REGIONS, regionVar, type AnnotateMode } from "../model/oppoint.ts";
 import { opView, useOp, type OpView } from "../opstate.ts";
-import { annotationFont, drawAnnotations, layoutAnnotations, placeLabels, type Annotation, type LabelPlace } from "./annotate.ts";
+import { annotationFont, drawAnnotations, layoutAnnotations, type Annotation } from "./annotate.ts";
+import { labelInputs, placeLabels, type LabelPlace } from "../../../core/model/label-place.ts";
 import { ContextMenu, isMenuKey } from "../ui/ContextMenu.tsx";
 import { NamePrompt } from "../ui/NamePrompt.tsx";
 import { schematicMenuItems, type SchematicMenuTarget } from "./schematic-menu.ts";
@@ -986,13 +987,6 @@ export function SchematicCanvas() {
       }
 
       if (!labelCache || labelCache.cell !== cell || labelCache.pdk !== env.pdk || labelCache.project !== env.project) {
-        const items = [];
-        const others = [];
-        for (const part of cell.parts) {
-          const side = sideLabels(part, env);
-          if (side) items.push({ part, box: boxOf(part, env), ...side });
-          else others.push(boxOf(part, env));
-        }
         const measure = (text: string, small: boolean) => {
           const key = `${small ? 9 : 10}${text}`;
           let width = textWidths.get(key);
@@ -1003,6 +997,7 @@ export function SchematicCanvas() {
           }
           return width;
         };
+        const { items, others } = labelInputs(cell.parts, env, (part) => boxOf(part, env), measure);
         labelCache = { cell, pdk: env.pdk, project: env.project, places: placeLabels(items, others, cell.wires, measure) };
       }
       const labelPlaces = labelCache.places;

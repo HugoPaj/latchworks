@@ -442,7 +442,13 @@ function attachPin(d: Draft, partId: string, pinName: string, net: string) {
   const cleaned = isGroundNet(d.cell, net) ? "0" : cleanNetName(net);
   if (!cleaned) throw new PatchError(`"${net}" is not a usable net name.`);
   d.touchedNets.add(cleaned === "0" ? "0" : cleaned);
+  // A part that is itself the name of that net (a supply symbol on vdd, a pin called out, a
+  // ground) is already on it: a stub and a second tag would only write the name twice.
+  const own = part.kind === "gnd" ? "0" : part.kind === "vdd" ? supplyNetName(part.supply, env.pdk) : part.kind === "pin" || part.kind === "label" ? cleanNetName(part.name) : null;
   detachFromOtherNet(d, part, pin, cleaned);
+  if (own !== null && own.toLowerCase() === cleaned.toLowerCase()) return;
+  // A supply symbol given its supply by another name (`avdd` for the default supply).
+  if (part.kind === "vdd" && supplyKeyOf(env.pdk, cleaned) === (part.supply ?? env.pdk.defaultSupply)) return;
 
   // A stub this tool drew earlier (pin -> wire -> lone tag): retarget the tag.
   const atPin = (w: { x1: number; y1: number; x2: number; y2: number }) => (w.x1 === pin.x && w.y1 === pin.y) || (w.x2 === pin.x && w.y2 === pin.y);

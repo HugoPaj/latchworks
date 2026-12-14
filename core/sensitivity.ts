@@ -82,7 +82,16 @@ const finite = (v: number | null | undefined): v is number => v !== null && v !=
 /** Perturbs every parameter ±deltaPct around nominal and measures how the metrics move. */
 export async function runSensitivity(params: SensitivityParam[], evaluate: SensitivityEvaluator, opts: SensitivityOptions = {}): Promise<SensitivityResult> {
   const base: Record<string, number> = Object.fromEntries(params.map((p) => [p.name, p.nominal]));
-  const total = (opts.nominal ? 0 : 1) + 2 * params.length;
+  // The low and high values, each kept inside the parameter's bounds.
+  const stepsOf = (p: SensitivityParam) => {
+    const pct = (p.deltaPct ?? opts.deltaPct ?? 5) / 100;
+    const d = Math.abs(p.nominal) > 1e-30 ? Math.abs(p.nominal) * pct : pct;
+    return { lowParam: Math.max(p.min ?? -Infinity, p.nominal - d), highParam: Math.min(p.max ?? Infinity, p.nominal + d) };
+  };
+  const total = (opts.nominal ? 0 : 1) + params.reduce((n, p) => {
+    const { lowParam, highParam } = stepsOf(p);
+    return n + (lowParam === p.nominal ? 0 : 1) + (highParam === p.nominal ? 0 : 1);
+  }, 0);
   let done = 0;
   let stopped = false;
   const errors: SensitivityError[] = [];
@@ -112,12 +121,10 @@ export async function runSensitivity(params: SensitivityParam[], evaluate: Sensi
   const metrics = opts.metrics ?? Object.keys(nominal);
   const entries: Record<string, SensitivityEntry[]> = Object.fromEntries(metrics.map((m) => [m, []]));
   for (const p of params) {
-    const pct = (p.deltaPct ?? opts.deltaPct ?? 5) / 100;
-    const d = Math.abs(p.nominal) > 1e-30 ? Math.abs(p.nominal) * pct : pct;
-    const lowParam = Math.max(p.min ?? -Infinity, p.nominal - d);
-    const highParam = Math.min(p.max ?? Infinity, p.nominal + d);
-    const lo = stopped ? null : await run({ ...base, [p.name]: lowParam }, p.name);
-    const hi = stopped ? null : await run({ ...base, [p.name]: highParam }, p.name);
+    const { lowParam, highParam } = stepsOf(p);
+    // A step its bound holds at the nominal value (a minimum length) is the nominal run: not run again.
+    const lo = stopped ? null : lowParam === p.nominal ? nominal : await run({ ...base, [p.name]: lowParam }, p.name);
+    const hi = stopped ? null : highParam === p.nominal ? nominal : await run({ ...base, [p.name]: highParam }, p.name);
     for (const m of metrics) {
       const n = nominal[m] ?? null;
       const l = lo?.[m] ?? null;

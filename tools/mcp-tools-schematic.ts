@@ -59,6 +59,9 @@ export const schematicTools: ToolDef[] = [
   }),
   defTool("get_pdk_devices", (server, a) => {
     const pdk = pdkOf(a.pdk ?? server.store.read().pdk.id);
+    // An empty list would read as "this package has none": a kind it does not have is named with the ones it has.
+    const kinds = [...new Set(pdk.devices.map((d) => d.kind))];
+    if (a.kind && !kinds.includes(a.kind)) throw new ToolError(`${pdk.manifest.name} has no device of kind "${a.kind}": give one of ${kinds.join(", ")}, or leave kind out for every device.`);
     const devices = pdk.devices
       .filter((d) => !a.kind || d.kind === a.kind)
       .map((d) => ({
@@ -287,7 +290,11 @@ export const schematicTools: ToolDef[] = [
     const cell = cellOnTestbench(base, a.testbench, true);
     const specs = structuredClone(cell.specs ?? { measurements: [], matrix: {} });
     const lower = (s: string) => s.trim().toLowerCase();
-    for (const name of (a.remove ?? []) as string[]) specs.measurements = specs.measurements.filter((m) => lower(m.name) !== lower(name));
+    for (const name of (a.remove ?? []) as string[]) {
+      // A name with no spec (a typo) would otherwise read as removed.
+      if (!specs.measurements.some((m) => lower(m.name) === lower(String(name)))) throw new ToolError(`No spec called "${name}" on ${cell.name}${specs.measurements.length ? `: its specs are ${specs.measurements.map((m) => m.name).join(", ")}` : ": it has none"}. Nothing was changed.`);
+      specs.measurements = specs.measurements.filter((m) => lower(m.name) !== lower(String(name)));
+    }
     const numeric = ["at", "from", "to", "min", "max", "target", "nth"];
     for (const u of (a.upsert ?? []) as Record<string, unknown>[]) {
       const name = String(u.name ?? "").trim();
