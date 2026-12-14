@@ -568,7 +568,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   if (!pexKind) throw new UsageError(`Unknown extraction "${asked}". Choose ${PEX_KINDS.slice(0, -1).join(", ")} or ${PEX_KINDS[PEX_KINDS.length - 1]} (with --post-layout).`);
   if (a.flags.pex !== undefined && !a.flags["post-layout"]) throw new UsageError("--pex chooses the extraction of a post-layout run: add --post-layout.");
   if (pexKind === "magic") {
-    const why = magicPexUnavailableReason(pdk);
+    const why = magicPexUnavailableReason(pdk, "Leave out --pex magic to simulate the built-in distributed extraction.");
     if (why) throw new UsageError(why);
   }
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);

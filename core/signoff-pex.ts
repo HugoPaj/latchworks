@@ -28,10 +28,13 @@ export function magicPexAvailable(pdk: Pdk): boolean {
   return !!pdk.layout?.signoff?.magic;
 }
 
-/** Why the foundry extraction cannot run for this package, or null when it can. */
-export function magicPexUnavailableReason(pdk: Pdk): string | null {
+/**
+ * Why the foundry extraction cannot run for this package, or null when it can. `fix` is what to do
+ * instead where the caller asks (the app's own commands by default).
+ */
+export function magicPexUnavailableReason(pdk: Pdk, fix = "Use the built-in extraction (Extract), or import a PEX netlist from another tool (Import PEX SPICE…)."): string | null {
   if (magicPexAvailable(pdk)) return null;
-  return `The ${pdk.manifest.name} package declares no Magic start-up file (layout.signoff.magic), so its foundry extraction deck cannot be run here. Use the built-in extraction (Extract), or import a PEX netlist from another tool (Import PEX SPICE…).`;
+  return `The ${pdk.manifest.name} package declares no Magic start-up file (layout.signoff.magic), so its foundry extraction deck cannot be run here. ${fix}`;
 }
 
 function toBase64(bytes: Uint8Array): string {

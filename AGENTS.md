@@ -613,7 +613,10 @@ wired to, pins may reach past the outline, `source.snap` rounds the template's c
 `suggestHarnessConnections` wires the core's signal ports to the analog pins, and
 `placeInHarness` draws the outline, every frame pin, the wiring (the pad ring's router:
 `routeHookups`, `checkRouteWires` in `core/pad-ring-route.ts`) and the core's supply pins under
-the template's names, with `LayoutCell.harness` holding the choice; `harnessCore` takes the core
+the template's names, with `LayoutCell.harness` holding the choice (the core is placed flipped top
+to bottom, `mirror`, with a note, only when some wired pin cannot reach its core pin as drawn and
+every one can flipped: a symmetric floorplan's output leaves northward only, and Tiny Tapeout's analog
+pins are all on the south edge; `test/dogfood-ota-harness.test.ts`); `harnessCore` takes the core
 back and `harnessCircuit` gives the decks the schematic with the core's nets named as wired
 (`buildSignoffJob` uses it). The built-in LVS on a harness compares the core and adds
 `checkHarnessWiring` (`core/chip-ring.ts`); the precheck has a `harness` item and checks the

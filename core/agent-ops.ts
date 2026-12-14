@@ -529,6 +529,10 @@ function waveFields(kind: "pulse" | "sine", raw: Record<string, unknown>): Recor
 function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Partial<Part> {
   const out: Partial<Part> = {};
   const num = (v: unknown, fallback: number) => parseQuantity(v) ?? fallback;
+  // A source has one waveform: a DC level given beside a pulse, sine or PWL would be dropped.
+  const given = (["wave", "dc", "pulse", "sine", "pwl"] as const).filter((k) => props[k] !== undefined && props[k] !== null && (k !== "wave" || typeof props.wave === "object"));
+  if (given.length > 1)
+    throw new Error(`A source has one waveform, and this gives ${given.join(" and ")}. The operating point and the AC analysis read a pulse at its v1, a sine at its offset and a PWL at its first point: put the DC level there and leave out ${given.includes("dc") ? "dc" : given[0]}.`);
   if (props.wave && typeof props.wave === "object") out.wave = props.wave as Wave;
   if (props.dc !== undefined) {
     const expr = dcExpression(props.dc, pdk);

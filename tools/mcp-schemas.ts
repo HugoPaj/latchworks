@@ -911,6 +911,17 @@ export function unknownArgKeys(schema: Record<string, unknown> | undefined, valu
     if (props[k]) out.push(...unknownArgKeys(props[k], v, at));
     else if (schema.additionalProperties === false) {
       const near = Object.keys(props).map((n) => ({ n, d: editDistance(k, n) })).filter((x) => x.d <= Math.max(2, Math.floor(k.length / 3)) || x.n.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(x.n.toLowerCase())).sort((a, b) => a.d - b.d).slice(0, 2);
+      // A value given as a key: `add: [...]` where the schema takes `action: "add"`. Not when that
+      // key is given too, a one-letter key, or a key one edit from a property's name (`x` for
+      // `dx`, not `axis: "x"`); the value as the schema spells it.
+      const obj = value as Record<string, unknown>;
+      const hit = k.length > 1 && !near.some((x) => x.d <= 1)
+        ? Object.entries(props).flatMap(([name, p]) => (name in obj || !Array.isArray(p.enum) ? [] : (p.enum as unknown[]).filter((e): e is string => typeof e === "string" && e.toLowerCase() === k.toLowerCase()).map((e) => ({ name, e })))).at(0)
+        : undefined;
+      if (hit) {
+        out.push(`${at} (a value of ${path ? `${path}.${hit.name}` : hit.name}: give ${hit.name}: "${hit.e}"; known: ${Object.keys(props).join(", ")})`);
+        continue;
+      }
       if (near.length) out.push(`${at} (did you mean ${near.map((x) => (path ? `${path}.${x.n}` : x.n)).join(" or ")}?)`);
       else plain.push(at);
     } else if (typeof schema.additionalProperties === "object") out.push(...unknownArgKeys(schema.additionalProperties as Record<string, unknown>, v, at));

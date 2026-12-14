@@ -309,12 +309,24 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
       ax = near === "W" ? die.x1 + room0 : die.x2 - room0 - cw;
     }
   }
+  // The core as drawn, or flipped top to bottom when only that lets every wired pin reach its core
+  // pin: a generated core has no pin on its S edge, so a pin reached from the N side alone (the
+  // middle of a symmetric floorplan) cannot face a frame pin on the area's south edge.
+  const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
+  const drawn = pinApproaches(core, trackW);
+  const flipSide = (s: PadSide): PadSide => (s === "N" ? "S" : s === "S" ? "N" : s);
+  const wiredSides = [...Object.entries(opts.connections).map(([pin, net]) => ({ net, side: sideOf(boxOf(pinDecl.get(pin)!.box), die) })), ...framed.map((f) => ({ net: f.net, side: sideOf(boxOf(f.pin.box), die) }))];
+  const stuck = (flip: boolean) => wiredSides.filter(({ net, side }) => side && !(drawn.get(net) ?? []).some((s) => (flip ? flipSide(s) : s) !== opposite[side])).length;
+  const flip = stuck(false) > 0 && stuck(true) === 0;
+  const approaches = flip ? new Map([...drawn].map(([n, ss]) => [n, ss.map(flipSide)])) : drawn;
+  if (flip) notes.push(`The core is placed flipped top to bottom, since only that way can every wired pin of the ${h.label} reach its core pin.`);
   const x0 = opts.at ? snap(opts.at.x - cb.x1) : Math.ceil(ax / grid) * grid - cb.x1;
-  const y0 = opts.at ? snap(opts.at.y - cb.y1) : Math.ceil(ay / grid) * grid - cb.y1;
+  // Flipped, the core's top edge (cb.y2) lands at the bottom of its place.
+  const y0 = (opts.at ? snap(opts.at.y) : Math.ceil(ay / grid) * grid) + (flip ? cb.y2 : -cb.y1);
   const nets: Record<string, string> = Object.fromEntries(core.ports.map((p) => [p, p]));
   for (const [pin, net] of Object.entries(opts.connections)) nets[net] = pin;
   for (const [name, net] of Object.entries(power)) nets[net] = name;
-  const coreRef: LayoutRef = { id: "CORE", cell: core.name, x: x0, y: y0, rot: 0, nets };
+  const coreRef: LayoutRef = { id: "CORE", cell: core.name, x: x0, y: y0, rot: 0, ...(flip ? { mirror: true } : {}), nets };
   const coreBox = refBoxOf(coreRef, cb);
   const room = depth + channel;
   if (coreBox.x1 < die.x1 + room || coreBox.y1 < die.y1 + room || coreBox.x2 > die.x2 - room || coreBox.y2 > die.y2 - room) {
@@ -339,8 +351,6 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     const cp = core.pins.find((q) => q.net === f.net)!;
     hookups.push({ net: f.name, side, pin: b, layer: f.pin.layer as LayerName, what: `supply pin ${f.name}`, core: { ...cp, ...refBoxOf(coreRef, cp), net: f.name }, band: side });
   }
-  const approaches = pinApproaches(core, trackW);
-  const opposite: Record<PadSide, PadSide> = { S: "N", N: "S", E: "W", W: "E" };
   for (const k of hookups) {
     const net = wiredTo[k.net];
     const sides = approaches.get(net) ?? [];
