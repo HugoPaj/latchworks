@@ -210,6 +210,17 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
       if ((nodeDeviceCount.get(a.d) ?? 0) > 3) continue;
       // Two devices with their sources on a.d share it as a tail: a differential pair, not two cascodes.
       if (mos.filter((m) => m.s === a.d && m.kind === a.kind).length > 1) continue;
+      // A gate either device shares with an opposite device driving the stack's output is logic
+      // (a NAND's series pull-down, a clocked stage): a switch stack, not a cascode. The output is
+      // up the stack: a NAND3's lower pair reaches it through the device above.
+      const outs = new Set([b.d]);
+      for (let top = b, i = 0; i < 4; i++) {
+        const up = mos.filter((m) => m.kind === a.kind && m.s === top.d && !isRail(top.d));
+        if (up.length !== 1) break;
+        top = up[0];
+        outs.add(top.d);
+      }
+      if (mos.some((m) => m.kind !== a.kind && outs.has(m.d) && (m.g === a.g || m.g === b.g))) continue;
       motifs.push({ type: "cascode", devices: [a.name, b.name], nets: [a.d, b.d], note: `${a.kind.toUpperCase()} cascode: ${b.name} (gate ${b.g}) stacked on ${a.name} via ${a.d}, output ${b.d}` });
     }
 

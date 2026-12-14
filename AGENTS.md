@@ -438,7 +438,12 @@ The port pins' own routes do not go round (a pin moves along the edge instead: `
 does not bring out (a net its own test bench probed) stays the placement's own net (`X1/n1`,
 `blockUnit`), and the built-in LVS takes a modgen inside a placed cell as drawn in more fingers.
 `flattenLayout` copies the placements in (ids `X1/…`), and extraction, DRC, LVS, PEX and the
-ratsnest work on that; the schematic side is `flattenBlocks`. GDSII and OASIS keep one
+ratsnest work on that. A net whose current-carrying metal (a pin, a working transistor's source or
+drain, another device's terminal; not taps, guard rings or dummies) is in pieces joined only through
+an N-well or the substrate is a soft join (`Extraction.softJoins`, `pieces[].part`): Magic and
+Netgen take it as one net, Magic's extraction measures kΩ, so the ratsnest shows each piece and
+`routeOpenNets` wires them (blocks whose rails do not abut), and the built-in LVS reports one left
+(`netMismatches` kind `soft`; `test/dogfood-pfd-cp.test.ts`); the schematic side is `flattenBlocks`. GDSII and OASIS keep one
 structure per cell, but the foundry decks are given a flattened GDS. Placing, moving,
 turning, mirroring, arraying (`arrayRef`: rows x columns of one placement, each copy a real
 instance with its own name and, with `{r}`/`{c}`/`{i}` in `nets`, its own nets; `defaultRefPitch`
@@ -1366,7 +1371,9 @@ reports a transient SOA peak in the first steps of a `uic` run as a warning that
 the rest of the run overstresses on its own (`peak` in `core/analog-lint.ts`); a PWL on a supply net drawn by hand is a rail at its final
 level. The lint finds self-biased loops and their start-up injectors before the saturation rule, so
 the transistor driving an injector's gate (the start-up's switch, in triode by design) is info, and
-neither it nor the injector counts as a mirror copy (`startupDevice`).
+neither it nor the injector counts as a mirror copy (`startupDevice`). A current source in triode at
+the operating point only because the switch its current flows through is off there (a charge pump's)
+is a note, not a warning (`offSwitchOf`).
 `measurementProblem` in `app/src/model/specs.ts` says why a spec cannot be measured (an unknown kind,
 with the one meant: `pp` is `pkpk`; a kind its analysis does not give: `op` for a voltage at the
 operating point); MCP `set_specs` refuses such a spec and changes nothing, and a run says the same.

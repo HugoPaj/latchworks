@@ -36,7 +36,7 @@ export interface LvsReport {
   missingInLayout: LvsDevice[];
   extraInLayout: LvsDevice[];
   paramMismatches: { schematic: string; layout: string; param: string; schematicValue: number; layoutValue: number }[];
-  netMismatches: { kind: "short" | "open" | "terminal" | "missing"; nets: string[]; device?: string; message: string }[];
+  netMismatches: { kind: "short" | "open" | "soft" | "terminal" | "missing"; nets: string[]; device?: string; message: string }[];
   summary: string;
   counts: { schematicDevices: number; layoutDevices: number; schematicNets: number; layoutNets: number };
   extraction: Extraction;
@@ -721,6 +721,7 @@ export function runLvs(circuit: Circuit, layout: LayoutCell, env: LayoutEnv): Lv
   netMis.push(...macroPinMismatches(circuit, layout, ex, bound, usedLayNets));
   for (const sh of ex.shorts) netMis.push({ kind: "short", nets: sh.labels, message: `Nets ${sh.labels.join(" and ")} are shorted together in the layout.` });
   for (const op of ex.opens) netMis.push({ kind: "open", nets: op.parts, message: `Net ${op.label} is split into ${op.parts.length} unconnected pieces in the layout.` });
+  for (const j of ex.softJoins ?? []) netMis.push({ kind: "soft", nets: j.parts.map(canon), message: `Net ${canon(j.net)}'s metal is in ${j.parts.length} pieces joined only through ${j.via === "well" ? "an N-well" : "the substrate"}, kΩ apart, not wired. Wire them with metal: Route open nets.` });
   const schNets = new Set(sch.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
   const layNets = new Set(lay.flatMap((d) => Object.values(d.terms).filter((x): x is string => !!x)));
   for (const n of schNets) if (!layNets.has(n) && !ex.nets.some((x) => x.labels.includes(n))) netMis.push({ kind: "missing", nets: [n], message: `Net ${n} does not appear in the layout.` });

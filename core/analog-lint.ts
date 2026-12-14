@@ -10,7 +10,7 @@
 
 import { LAYER, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { resolveValue, type Circuit, type DeviceInstance, type SourceInstance } from "./netlist.ts";
-import { mosRegion, opPlan, readOp, type OpValues } from "./oppoint.ts";
+import { CUTOFF_CURRENT, mosRegion, opPlan, readOp, type OpValues } from "./oppoint.ts";
 import { findDevice, type Pdk, type PdkDevice } from "./pdk.ts";
 import { flattenCircuit, type FlatDevice } from "./sensitivity.ts";
 import type { PlotLike } from "./optimizer.ts";
@@ -474,6 +474,24 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // The drain alone counts only when the gate moves too (a Schmitt trigger's limiter follows its
   // input): a current source on a fixed bias in an oscillator is still held to saturation.
   const switches = (t: Mos) => span > 0 && (tranSwing(t.g) >= 0.8 * span || (autonomous && tranSwing(t.d) >= 0.8 * span && tranSwing(t.g) >= 0.1 * span));
+  // A current source whose drain current can only flow through a switch that is off at the
+  // operating point (a charge pump's sources, behind their up and down switches) carries no current
+  // there, so being in triode at that point says nothing about it.
+  const offSwitchOf = (t: Mos, id: number | undefined): Mos | undefined => {
+    // Only a measured current next to nothing, through a switch measured off.
+    if (isRail(t.d) || id === undefined || Math.abs(id) > CUTOFF_CURRENT) return undefined;
+    let sw: Mos | undefined;
+    for (const f of flat) {
+      if (f.path === t.path || !Object.values(f.nets).includes(t.d)) continue;
+      const o = mos.find((x) => x.path === f.path);
+      if (!o) return undefined;
+      if (o.d !== t.d && o.s !== t.d) continue;
+      const oOp = opBy.get(lc(o.path));
+      if (!switches(o) || oOp?.id === undefined || mosRegion(oOp) !== "cutoff") return undefined;
+      sw = o;
+    }
+    return sw;
+  };
   for (const t of mos) {
     if (switches(t)) continue;
     const op = opBy.get(lc(t.path));
@@ -488,6 +506,21 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const vg = vOf(t.g);
       const sw = vg !== undefined && Math.abs(vg - (t.kind === "nmos" ? highest : lowest)) < 1e-3 && !isRail(t.d);
       const holdsStartupOff = startupGates.has(t.d);
+      const off = sw || holdsStartupOff ? undefined : offSwitchOf(t, op.id);
+      if (off) {
+        add({
+          severity: "info",
+          category: "bias",
+          rule: "saturation",
+          device: name,
+          value: vds,
+          limit: vdsat,
+          unit: "V",
+          message: `${name} is in triode at the operating point only because ${off.path}, the switch its current flows through, is off there: a switched current source carries no current then.`,
+          fix: `Read ${name}'s VDS in the transient while ${off.path} is on: it needs at least ${formatVolts(vdsat)} there to hold its current.`,
+        });
+        continue;
+      }
       add({
         severity: sw || holdsStartupOff ? "info" : "warning",
         category: "bias",

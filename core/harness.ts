@@ -331,7 +331,11 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const room = depth + channel;
   if (coreBox.x1 < die.x1 + room || coreBox.y1 < die.y1 + room || coreBox.x2 > die.x2 - room || coreBox.y2 > die.y2 - room) {
     const needW = cb.x2 - cb.x1 + 2 * room, needH = cb.y2 - cb.y1 + 2 * room;
-    throw new Error(`The core (${um(cb.x2 - cb.x1)} × ${um(cb.y2 - cb.y1)}) ${opts.at ? "placed there leaves" : "leaves"} too little room in the ${h.label} (${um(die.x2 - die.x1)} × ${um(die.y2 - die.y1)}) for the wiring to its pins: it needs ${um(room)} on every side${needW > die.x2 - die.x1 || needH > die.y2 - die.y1 ? `, so the core must be at most ${um(die.x2 - die.x1 - 2 * room)} × ${um(die.y2 - die.y1 - 2 * room)}` : ""}. ${opts.at ? "Move the core towards the middle, or l" : "L"}ay the core out smaller, then place it again.`);
+    const maxW = die.x2 - die.x1 - 2 * room, maxH = die.y2 - die.y1 - 2 * room;
+    // Too wide but small enough: the same core folded into rows fits (a strip of blocks or devices).
+    const fold = cb.x2 - cb.x1 > maxW && cb.y2 - cb.y1 < maxH && (cb.x2 - cb.x1) * (cb.y2 - cb.y1) <= 0.6 * maxW * maxH;
+    const how = fold ? `It is too wide, not too big: generate it in rows no wider than ${um(maxW)} (a cell of blocks: maxWidthUm ${Math.floor(maxW / 1000)} or blockRows, or move its blocks into rows by hand; a cell of devices: floorplan 2d-rows), then place it again.` : `${opts.at ? "Move the core towards the middle, or l" : "L"}ay the core out smaller, then place it again.`;
+    throw new Error(`The core (${um(cb.x2 - cb.x1)} × ${um(cb.y2 - cb.y1)}) ${opts.at ? "placed there leaves" : "leaves"} too little room in the ${h.label} (${um(die.x2 - die.x1)} × ${um(die.y2 - die.y1)}) for the wiring to its pins: it needs ${um(room)} on every side${needW > die.x2 - die.x1 || needH > die.y2 - die.y1 ? `, so the core must be at most ${um(maxW)} × ${um(maxH)}` : ""}. ${how}`);
   }
 
   // Connections.

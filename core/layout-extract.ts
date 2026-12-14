@@ -81,8 +81,15 @@ export interface Extraction {
   devices: ExtractedDevice[];
   shorts: { labels: string[]; net: string }[];
   opens: { label: string; parts: string[] }[];
+  /**
+   * Nets whose metal comes in several pieces joined only through an N-well or the substrate (a
+   * soft connection: Magic and Netgen take it as one net, but it carries no current, tens of kΩ).
+   * `parts` names each metal piece (the largest keeps the net's name, then `<net>~2`, …), and
+   * `pieces[].part` says which one a piece belongs to, so the ratsnest and the router wire them.
+   */
+  softJoins?: { net: string; parts: string[]; via: "well" | "substrate" }[];
   /** Conductor pieces with their nets, for parasitic extraction. */
-  pieces: { id: string; shape: string; layer: LayerName; box: Box; net: string; channel?: boolean }[];
+  pieces: { id: string; shape: string; layer: LayerName; box: Box; net: string; channel?: boolean; part?: string }[];
   cuts: { shape: string; layer: LayerName; box: Box; net: string }[];
   substrate: string;
   /**
@@ -283,17 +290,27 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   const wellOf = (b: Box) => nwellIdx.query(b).find((p) => contains(p, cx(b), cy(b)));
   const inDevMark = (b: Box) => devMarksIdx.query(b).some((m) => contains(m, cx(b), cy(b)));
 
-  // Well taps and the substrate.
+  // Well taps and the substrate: soft joins, made after the metal's own connectivity is noted.
   const substrate = uf.make();
   let hasSubTap = false;
+  const soft: [number, number][] = [];
+  // Taps carry no current of their own; nor (below) a dummy transistor's source and drain.
+  const quiet = new Set<number>();
+  const sourceDrain = new Set<number>();
+  const activeSourceDrain = new Set<number>();
+  const gateShapes = new Set<LayoutRect>();
+  // Pieces that are a device's terminal on metal alone (a MIM plate, an inductor's lead, a foundry
+  // cell's pin): they carry current whatever else their group holds.
+  const carrier = new Set<number>();
   for (const p of pieces) {
     if (p.layer !== "DIFF" || inDevMark(p)) continue;
     const w = wellOf(p);
     const pType = isP(p);
     // N-type diffusion in an N-well is a tie of the well, under a gate too (a MOS varactor's).
-    if (w && !pType) uf.union(w.idx, p.idx);
+    if (w && !pType) (soft.push([w.idx, p.idx]), quiet.add(p.idx));
     if (!w && pType && !p.channel) {
-      uf.union(substrate, p.idx);
+      soft.push([substrate, p.idx]);
+      quiet.add(p.idx);
       hasSubTap = true;
     }
   }
@@ -304,7 +321,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       const p = op.pins.find((q) => q.name === name);
       const hit = p && byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
       if (hit) {
-        uf.union(substrate, hit.idx);
+        soft.push([substrate, hit.idx]);
         hasSubTap = true;
       }
     }
@@ -316,11 +333,15 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     for (const p of op.pins) {
       const hit = byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
       if (!hit) continue;
+      carrier.add(hit.idx);
       const k = first.get(p.name);
       if (k === undefined) first.set(p.name, hit.idx);
       else uf.union(k, hit.idx);
     }
   }
+  // Each piece's connectivity through drawn conductors alone (an N-well is a piece of its own).
+  const hardOf = pieces.map((p) => uf.find(p.idx));
+  for (const [a, b] of soft) uf.union(a, b);
 
   // Labels & pins.
   const labelsAt = new Map<number, Set<string>>();
@@ -433,6 +454,9 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       continue;
     }
     const [s, d] = [netOf(gt.left), netOf(gt.right)];
+    const g = netOf(gt.polyPiece), b = gt.p ? (well ? netOf(well) : "?") : subName;
+    gateShapes.add(gt.poly);
+    for (const q of [gt.left, gt.right]) if (q) (sourceDrain.add(q.idx), !(g === s && s === d && d === b) && activeSourceDrain.add(q.idx));
     const { device, flavors } = flavorsOfGate(gt, gt.poly.device);
     fings.push({
       kind: gt.p ? "pmos" : "nmos",
@@ -603,6 +627,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     // plate through its cuts, the lower one is the bottom plate.
     const stack = (["TOPMETAL2", "TOPMETAL1", "MET5", "MET4", "MET3", "MET2"] as LayerName[]).map((l) => byLayer.get(l)!.query(m).find((p) => overlaps(p, m))).filter((p): p is Piece => !!p);
     const [top, bot] = stack;
+    for (const p of [top, bot]) if (p) carrier.add(p.idx);
     if (bot) dielectrics.push({ box: { x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 }, below: bot.layer });
     const ld = m.device ? devById.get(m.device) : undefined;
     devices.push({
@@ -693,6 +718,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     const at = (p?: (typeof f.ports)[number]) => {
       if (!p) return "?";
       const hit = byLayer.get(p.layer)?.query(p.probe).find((q) => overlaps(q, p.probe));
+      if (hit) carrier.add(hit.idx);
       return hit ? netOf(hit) : "?";
     };
     const size = f.size ?? { w: 0, s: 0, d: 0, nr: 0 };
@@ -747,6 +773,41 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     } else merged.push(d);
   }
 
+  // Soft joins: a net whose current-carrying metal is in several pieces joined only through a
+  // well or the substrate. A piece holding only taps, a guard ring or dummy transistors carries
+  // no current, so its join through the substrate is how it is meant to work.
+  const softJoins: NonNullable<Extraction["softJoins"]> = [];
+  const partOf = new Map<number, string>();
+  const pinned = new Set<number>();
+  for (const pin of layout.pins) {
+    const hit = byLayer.get(pin.layer)?.query(pin).find((q) => contains(q, cx(pin), cy(pin)));
+    if (hit) pinned.add(hardOf[hit.idx]);
+  }
+  for (const [r, ps] of members) {
+    const groups = new Map<number, Piece[]>();
+    for (const p of ps) if (p.layer !== "NWELL") pushMap(groups, hardOf[p.idx], p);
+    if (groups.size < 2) continue;
+    // A piece carries current when it holds a pin, a working transistor's source or drain, or
+    // another device's terminal (diffusion other than a tap, poly other than a gate's, or metal
+    // alone: a capacitor's plate, a foundry cell's pin).
+    const carries = (h: number, g: Piece[]) => {
+      if (!g.some((p) => p.layer !== "DIFF" && p.layer !== "POLY")) return false;
+      if (pinned.has(h) || g.some((p) => activeSourceDrain.has(p.idx) || carrier.has(p.idx))) return true;
+      const gate = g.some((p) => gateShapes.has(p.shape));
+      const silicon = g.filter((p) => p.layer === "DIFF" || p.layer === "POLY");
+      if (!silicon.length) return true;
+      return silicon.some((p) => (p.layer === "DIFF" ? !quiet.has(p.idx) && !sourceDrain.has(p.idx) : !gate));
+    };
+    const carrying = [...groups.entries()].filter(([h, g]) => carries(h, g));
+    if (carrying.length < 2) continue;
+    // Pieces are pushed in index order, so a group's first piece is its lowest.
+    const metal = carrying.map(([, g]) => g).sort((a, b) => b.length - a.length || a[0].idx - b[0].idx);
+    const name = nameOf.get(r)!;
+    const parts = metal.map((_, i) => (i === 0 ? name : `${name}~${i + 1}`));
+    metal.forEach((g, i) => g.forEach((p) => partOf.set(p.idx, parts[i])));
+    softJoins.push({ net: name, parts, via: r === subRoot ? "substrate" : "well" });
+  }
+
   const netOfShape = new Map<string, string>();
   for (const p of pieces) if (!netOfShape.has(p.shape.id)) netOfShape.set(p.shape.id, netOf(p));
   const nets: ExtractedNet[] = [...members.entries()].map(([r, ps]) => ({ name: nameOf.get(r)!, labels: [...(labelsAt.get(r) ?? [])], shapes: [...new Set(ps.map((p) => p.shape.id))] }));
@@ -756,7 +817,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     devices: merged,
     shorts,
     opens,
-    pieces: pieces.map((p) => ({ id: `p${p.idx}`, shape: p.shape.id, layer: p.layer, box: { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 }, net: netOf(p), ...(p.channel ? { channel: true } : {}) })),
+    ...(softJoins.length ? { softJoins } : {}),
+    pieces: pieces.map((p) => ({ id: `p${p.idx}`, shape: p.shape.id, layer: p.layer, box: { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 }, net: netOf(p), ...(p.channel ? { channel: true } : {}), ...(partOf.has(p.idx) ? { part: partOf.get(p.idx) } : {}) })),
     cuts: cutList.map((c) => ({ shape: c.shape.id, layer: c.layer, box: c.shape, net: netOf(c.piece) })),
     substrate: subName,
     ...(dielectrics.length ? { dielectrics } : {}),
@@ -811,27 +873,40 @@ function buildNetMst(
     pushMap(byNet, net, { x, y, part, ...(layer && routingSet.has(layer) ? { layer } : {}) });
   };
 
+  // On a net joined only through a well or the substrate, a piece in no part (a tap, a dummy's
+  // terminal: it meets the rest there by design) is no anchor, rather than one of the first part's.
+  const softNets = new Set((extraction.softJoins ?? []).map((j) => j.net));
+  const quietOnSoft = (p?: { net: string; part?: string }) => !!p && !p.part && softNets.has(p.net);
   for (const t of layout.terminals) {
-    const part = pieceAt(t.layer, t.x, t.y)?.net ?? (includePinsAndShapes ? `term:${t.device}.${t.pin}` : `${t.device}.${t.pin}`);
+    const at = pieceAt(t.layer, t.x, t.y);
+    if (quietOnSoft(at)) continue;
+    const part = (at && (at.part ?? at.net)) ?? (includePinsAndShapes ? `term:${t.device}.${t.pin}` : `${t.device}.${t.pin}`);
     addAnchor(t.net, t.x, t.y, part, t.layer);
   }
   if (includePinsAndShapes) {
     for (const pin of layout.pins) {
       const px = cx(pin), py = cy(pin);
-      const part = pieceAt(pin.layer, px, py)?.net ?? `pin:${pin.name}:${px},${py}`;
+      const at = pieceAt(pin.layer, px, py);
+      if (quietOnSoft(at)) continue;
+      const part = (at && (at.part ?? at.net)) ?? `pin:${pin.name}:${px},${py}`;
       addAnchor(pin.net, px, py, part, pin.layer);
     }
     const terminalNets = new Set(layout.terminals.map((t) => t.net));
+    const partOfShape = new Map(extraction.pieces.filter((p) => p.part).map((p) => [p.shape, p.part!]));
     for (const s of layout.shapes) {
       // A hand-placed tap (no device of its own) is an anchor of its net even on a net devices
       // reach: it has to be wired to the rest, which the ratsnest and `routeOpenNets` then do.
       if (s.net && s.layer === "DIFF" && s.role === "tap" && !s.device) {
         // A route reaches it on the metal-1 pad over its contact.
-        addAnchor(s.net, cx(s), cy(s), extraction.netOfShape.get(s.id) ?? `shape:${s.id}`, pieceAt("MET1", cx(s), cy(s)) ? "MET1" : undefined);
+        const pad = pieceAt("MET1", cx(s), cy(s));
+        if (quietOnSoft(pad)) continue;
+        addAnchor(s.net, cx(s), cy(s), pad?.part ?? extraction.netOfShape.get(s.id) ?? `shape:${s.id}`, pad ? "MET1" : undefined);
         continue;
       }
       if (!s.net || !routingSet.has(s.layer) || terminalNets.has(s.net)) continue;
-      const part = extraction.netOfShape.get(s.id) ?? `shape:${s.id}`;
+      const shapeNet = extraction.netOfShape.get(s.id);
+      if (!partOfShape.has(s.id) && shapeNet && softNets.has(shapeNet)) continue;
+      const part = partOfShape.get(s.id) ?? shapeNet ?? `shape:${s.id}`;
       addAnchor(s.net, cx(s), cy(s), part, s.layer);
     }
   }

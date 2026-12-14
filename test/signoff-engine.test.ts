@@ -41,6 +41,9 @@ import { deviceSignoff } from "../core/device-offer.ts";
 import { circuitOf, twoTerminal } from "./layout-fixtures.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
 
+// The real decks run every time: a run reused from the cache would say so in its summary.
+process.env.LATCHWORKS_SIGNOFF_CACHE = "0";
+
 /**
  * Pad-ring results that are not clean for a reason outside Latchworks, by "<pdk>/<check>" (none
  * now). IHP's Magic DRC flags its own I/O cells where they abut, and its KLayout LVS compares the
