@@ -23,6 +23,7 @@ import { parseLef, parseLiberty } from "../core/macro-char.ts";
 import type { PdkIsolationConfig, PdkStdCellConfig } from "../core/pdk.ts";
 import type { LayoutCell } from "../core/layout-types.ts";
 import { findNgspice } from "../core/ngspice.ts";
+import { spicePorts } from "../core/model/cell-views.ts";
 
 // ---------- deep-N-well isolation ----------
 
@@ -306,6 +307,12 @@ test("emitXspiceDigitalSubckt maps gates, lookup tables, flops, latches, a clock
   assert.match(s.subckt, /^b_clk_in clk_xin 0 V = v\(clk,VGND\)\/max\(v\(VPWR,VGND\),1e-3\)$/m);
   assert.match(s.subckt, /^b_cnt_7_out cnt_7 VGND V = v\(VPWR,VGND\)\*v\(cnt_7_xout\)$/m);
   assert.equal(s.portMap["cnt[7]"], "cnt_7");
+  // Each port's direction as CDL writes it, so a cell made from the model gets input and output
+  // pins (a PWM's clock and reset read as "in", its output as "out"), not ones guessed from names.
+  assert.match(s.subckt, /^\.subckt counter8 [^\n]*\n\*\.PININFO clk:I en:I cnt_0:O cnt_1:O cnt_2:O cnt_3:O cnt_4:O cnt_5:O cnt_6:O cnt_7:O VPWR:P VGND:G AGND:B$/m);
+  assert.deepEqual(spicePorts(s.subckt).map((p) => `${p.name}:${p.dir}`), ["clk:in", "en:in", ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `cnt_${i}:out`), "VPWR:power", "VGND:ground", "AGND:inout"]);
+  // Without the line the names are guessed, as before; a nested subcircuit's PININFO is not read.
+  assert.deepEqual(spicePorts(".subckt b x y\n.subckt inner p\n*.PININFO x:O\n.ends inner\n.ends b\n").map((p) => p.dir), spicePorts(".subckt b x y\n.ends b\n").map((p) => p.dir));
   // per-instance delays override the Liberty's
   const o = emitXspiceDigitalSubckt(zooNetlist(), LIBS, { physicalCells: ["syn_diode_1"], instanceDelaysNs: { and3: { rise: 0.5, fall: 0.25 } } });
   assert.match(o.subckt, /d_and\(rise_delay=5e-10 fall_delay=2\.5e-10 /);

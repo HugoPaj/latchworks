@@ -849,27 +849,37 @@ function detourWindows(near: Box, ends: Box, maxDetour: number, pitch: number, o
  * Segments that fill the notches a route leaves against metal of its own net (each notch's gap,
  * across its width, made at least the layer's least width). Empty unless every problem is such a notch.
  */
-function sameNetBridges(layout: LayoutCell, segments: RouteSegmentOptions[], problems: DrcViolation[], net: string, grid: number): RouteSegmentOptions[] {
+export function sameNetBridges(layout: LayoutCell, segments: RouteSegmentOptions[], problems: DrcViolation[], net: string, grid: number): RouteSegmentOptions[] {
   if (!problems.length || !net || problems.some((p) => p.rule !== "notch" || !p.layer || !p.bbox)) return [];
   const flat = flattenLayout(applyRouteSegments(layout, segments));
   const netOf = new Map(flat.shapes.map((s) => [s.id, s.net]));
   if (problems.some((p) => p.shapes.some((id) => netOf.has(id) && netOf.get(id) !== net))) return [];
-  return problems.map((p) => {
+  const fills = problems.map((p) => {
     const b = p.bbox!;
     const minW = layout.rules.minWidth[p.layer!] ?? 0;
     const horizontalGap = b.x2 - b.x1 <= b.y2 - b.y1; // the gap runs across x: shapes left and right of it
     const across = horizontalGap ? b.x2 - b.x1 : b.y2 - b.y1;
     const grow = Math.ceil(Math.max(0, minW - across) / 2 / grid) * grid;
     const r = horizontalGap ? { x1: b.x1 - grow, x2: b.x2 + grow, y1: b.y1, y2: b.y2 } : { x1: b.x1, x2: b.x2, y1: b.y1 - grow, y2: b.y2 + grow };
-    // One straight segment whose drawn rectangle is exactly r (addRouteSegment adds half the width at each end).
-    const w = horizontalGap ? r.y2 - r.y1 : r.x2 - r.x1;
+    // One straight segment whose drawn rectangle is exactly r (addRouteSegment adds half the width
+    // at each end): along r's longer side, as wide as its shorter one.
+    const along = r.x2 - r.x1 >= r.y2 - r.y1;
+    const w = along ? r.y2 - r.y1 : r.x2 - r.x1;
     const lo = Math.floor(w / 2 / grid) * grid, hi = w - lo;
-    const points = horizontalGap
+    const points = along
       ? [{ x: r.x1 + lo, y: r.y1 + lo }, { x: r.x2 - hi, y: r.y1 + lo }]
       : [{ x: r.x1 + lo, y: r.y1 + lo }, { x: r.x1 + lo, y: r.y2 - hi }];
-    if (points[0].x === points[1].x && points[0].y === points[1].y) points[1] = { ...points[1], ...(horizontalGap ? { x: points[1].x + grid } : { y: points[1].y + grid }) };
-    return { net, layer: p.layer!, points, width: w, gridUm: grid / 1000 };
+    // A square: one grid step longer, so the segment has a direction (and the box checked is the one drawn).
+    const square = points[0].x === points[1].x && points[0].y === points[1].y;
+    if (square) points[1] = { ...points[1], ...(along ? { x: points[1].x + grid } : { y: points[1].y + grid }) };
+    const box = square ? { ...r, ...(along ? { x2: r.x2 + grid } : { y2: r.y2 + grid }) } : r;
+    return { seg: { net, layer: p.layer!, points, width: w, gridUm: grid / 1000 }, box };
   });
+  // A fill never lands on another net's metal (the DRC sees one piece of metal, not a short).
+  const others = flat.shapes.filter((s) => s.net && s.net !== net && s.role !== "keepout");
+  const touches = (a: Box, b: Box) => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2;
+  if (fills.some((f) => others.some((s) => s.layer === f.seg.layer && touches(s, f.box)))) return [];
+  return fills.map((f) => f.seg);
 }
 
 /** Draws route segments into a layout (one `addRouteSegment` each). */

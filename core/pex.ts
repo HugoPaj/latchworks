@@ -655,7 +655,16 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   }
 
   // Build the subcircuit. A loop break applies only when the caller brings its side out.
-  const wanted = opts.ports ?? layout.ports;
+  // A placed macro or standard cell the extraction holds (see below) brings out every net it
+  // shares with the rest of the circuit (a bench source driving its input), which ports
+  // counted from the schematic's devices alone leave inside.
+  const heldIds = [
+    ...(layout.opaque ?? []).filter((o) => o.foundry.macro).map((o) => o.id),
+    ...heldCellIds(circuit, pdk, lvs.matchedDevices),
+  ].filter((id) => circuit.instances.some((i) => "block" in i && i.id.toLowerCase() === id.toLowerCase()));
+  const heldNets = new Set(circuit.instances.filter((i) => "block" in i && heldIds.some((h) => h.toLowerCase() === i.id.toLowerCase())).flatMap((i) => ("nets" in i ? i.nets : [])));
+  const given = opts.ports ?? layout.ports;
+  const wanted = heldIds.length ? [...given, ...backAnnotatePorts(circuit, { held: heldIds, start: false }).filter((n) => heldNets.has(n) && !given.includes(n))] : given;
   const breaks = (opts.loopBreaks ?? loopBreaks(circuit)).filter((b) => b.terminals.length && wanted.includes(b.side) && !netList.includes(b.side));
   const ports = wanted.filter((p) => p !== ground && (netList.includes(p) || breaks.some((b) => b.side === p)));
   const instances: Subcircuit["instances"] = [];
@@ -863,8 +872,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   // SPICE view the schematic runs) on the extracted nets at its pins, so the run after layout keeps it.
   const schBlocks = new Map(flattenBlocks(joinProbeNets(circuit)).instances.filter((i): i is Extract<Circuit["instances"][number], { block: string }> => "block" in i).map((i) => [i.id.toLowerCase(), i]));
   // A standard cell placed in the cell itself: its transistors are in the extraction.
-  const readCells = rawDeviceSubckts(circuit, pdk);
-  const heldCells = circuit.instances.filter((i) => "block" in i && readCells.has(i.block.toLowerCase()) && lvs.matchedDevices.some((m) => m.schematic.startsWith(`${i.id}/`))).map((i) => i.id);
+  const heldCells = heldCellIds(circuit, pdk, lvs.matchedDevices);
   const macros: string[] = [];
   for (const op of layout.opaque ?? []) {
     if (!op.foundry.macro) continue;
@@ -1072,13 +1080,15 @@ export function observedNets(measurements: { signal?: string; reference?: string
   return [...out];
 }
 
-export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[]; observe?: string[]; start?: boolean } = {}): string[] {
+export function backAnnotatePorts(circuit: Circuit, opts: { loopBreaks?: LoopBreak[]; observe?: string[]; start?: boolean; held?: string[] } = {}): string[] {
   // A loop probe is a wire on the chip: the layout has its two nets as one, except where a
   // loop-gain analysis breaks the loop at it (its other side is then a port of its own).
   const breaks = (opts.loopBreaks ?? loopBreaks(circuit)).filter((b) => b.terminals.length);
   circuit = joinProbeNets(circuit, { keep: new Set(breaks.map((b) => b.probe)) });
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
-  const laid = (i: Circuit["instances"][number]) => "device" in i || ("block" in i && defined.has(i.block));
+  // A block the extraction holds (a placed macro, a standard cell placed in the cell: `held`) is laid out too.
+  const held = new Set((opts.held ?? []).map((h) => h.toLowerCase()));
+  const laid = (i: Circuit["instances"][number]) => "device" in i || ("block" in i && (defined.has(i.block) || held.has(i.id.toLowerCase())));
   const netsOf = (i: Circuit["instances"][number]) => ("nets" in i && Array.isArray(i.nets) ? i.nets : "conn" in i && i.conn ? Object.values(i.conn as Record<string, string>) : []);
   const inner = new Set(circuit.instances.filter(laid).flatMap(netsOf));
   const outer = new Set([...circuit.instances.filter((i) => !laid(i)), ...blockLoads(circuit)].flatMap(netsOf));
@@ -1119,6 +1129,12 @@ export function loopBreaks(circuit: Circuit): LoopBreak[] {
   return out;
 }
 
+/** The standard cells placed in the cell itself (blocks on a raw `.subckt` of package devices) whose transistors the layout holds. */
+function heldCellIds(circuit: Circuit, pdk: LayoutEnv["pdk"], matched: { schematic: string }[]): string[] {
+  const readCells = rawDeviceSubckts(circuit, pdk);
+  return circuit.instances.filter((i) => "block" in i && readCells.has(i.block.toLowerCase()) && matched.some((m) => m.schematic.startsWith(`${i.id}/`))).map((i) => i.id);
+}
+
 export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "ports" | "spice" | "macros" | "cells"> & { loopBreaks?: LoopBreak[] }): Circuit {
   // The layout draws a loop probe as a wire, so its two nets are one in the extraction too,
   // except a probe the extraction kept as a break (`PexResult.loopBreaks`): its loop-gain
@@ -1136,7 +1152,7 @@ export function backAnnotate(circuit: Circuit, pex: Pick<PexResult, "name" | "po
     if (!n) throw new Error(`The extracted cell has a port ${p} that the schematic does not have. Make the layout's pins match the schematic's ports (run LVS), then extract again.`);
     return n;
   });
-  const missing = backAnnotatePorts(circuit, { loopBreaks: kept, start: false }).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
+  const missing = backAnnotatePorts(circuit, { loopBreaks: kept, start: false, held: [...(pex.macros ?? []), ...(pex.cells ?? [])] }).filter((n) => !pex.ports.some((p) => p.toLowerCase() === sanitize(n).toLowerCase()));
   if (missing.length) throw new Error(`The extraction does not bring out ${missing.join(", ")}, which the rest of the circuit drives or loads. Extract with those nets as ports (and pins on them in the layout), then run again.`);
   const defined = new Set((circuit.subcircuits ?? []).map((s) => s.name));
   // A probe now on one net is the wire it stands for (a source shorted on itself stops the

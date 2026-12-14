@@ -22,7 +22,7 @@ import { macroSignoffStatus, type MacroPlacementAbstract, type MacroSignoffRecor
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { provideFoundryGds } from "../core/foundry-cells.ts";
 import { writeGds } from "../core/gds.ts";
-import { buildSignoffJob, macroLvsSchematic, signoffChecks } from "../core/signoff.ts";
+import { buildMagicPexJob, buildSignoffJob, macroLvsSchematic, signoffChecks } from "../core/signoff.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { listPdkIds, loadPdk, readTechFile } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -219,6 +219,33 @@ for (const pdk of PDKS) {
     assert.deepEqual(post.instances.filter((i) => "block" in i).map((i) => (i as { block: string }).block), [pex.name]);
   });
 }
+
+test("a bench source driving only a placed macro's input reaches it after layout: the extraction brings that net out", () => {
+  // A PWM DAC's top: its clock, reset and load drove nothing but the macro, so the extraction kept
+  // them inside, the macro in it saw floating inputs and its output never switched after layout.
+  const pdk = PDKS.find((p) => p.id === "sky130")!;
+  const base = parent(pdk);
+  const bench = { ...base, ports: ["in", "y0", "y1"], instances: [...base.instances, { id: "VEN", source: "voltage", conn: { p: "en", n: "0" }, dc: 1.8 }] } as unknown as Circuit;
+  const layout = generateLayoutFromCell(bench, { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abstractFor(pdk)) } });
+  // Ports counted from the schematic's laid-out devices alone (the inverter) leave en out ...
+  assert.ok(!backAnnotatePorts(bench).includes("en"));
+  assert.ok(backAnnotatePorts(bench, { held: ["XM"] }).includes("en"));
+  // ... and the extraction, which holds the macro, brings it out all the same.
+  const pex = extractParasiticSubckt(bench, layout, { pdk }, { ports: backAnnotatePorts(bench) });
+  assert.deepEqual(pex.macros, ["XM"]);
+  assert.ok(pex.ports.includes("en"), pex.ports.join(" "));
+  const post = backAnnotate(bench, pex);
+  const top = post.instances.find((i) => "block" in i && i.block === pex.name) as { nets: string[] };
+  assert.ok(top.nets.includes("en"), top.nets.join(" "));
+  // An extraction made without it (ports given by hand, no macro held) is refused, naming the net.
+  assert.throws(() => backAnnotate(bench, { ...pex, ports: pex.ports.filter((p) => p !== "en") }), /does not bring out en/);
+});
+
+test("Magic's extraction refuses a layout that places a hardened macro, naming it and the built-in extraction", () => {
+  const pdk = PDKS.find((p) => p.id === "sky130")!;
+  const layout = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abstractFor(pdk)) } });
+  assert.throws(() => buildMagicPexJob({ pdk, layout }), /XM is a hardened macro.*built-in extraction/);
+});
 
 test("MCP layout ports: a net only a macro block (a raw .subckt) uses is a port of the layout", () => {
   const pdk = loadPdk("ihp-sg13g2");

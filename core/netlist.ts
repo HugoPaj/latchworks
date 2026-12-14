@@ -38,6 +38,8 @@ export interface SourceInstance {
   sine?: { offset: Value; amplitude: number; freq: number; delay?: number; damping?: number; phase?: number };
   /** Piecewise linear: [time, value] points in rising time order. */
   pwl?: [number, number][];
+  /** Rises from 0 V to `dc` over this many seconds in a transient (a supply's power-up); other analyses see `dc`. */
+  ramp?: number;
   /** Small-signal stimulus for AC analysis: magnitude and phase in degrees. */
   ac?: { mag: number; phase?: number };
   /**
@@ -405,6 +407,7 @@ function deviceLines(inst: DeviceInstance, pdk: Pdk, net: (n: string) => string,
 function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string): string {
   const head = `${inst.source === "current" ? "I" : "V"}${inst.id} ${net(inst.conn.p)} ${net(inst.conn.n)}`;
   const ac = inst.ac && inst.ac.mag !== 0 ? ` ac ${fmt(inst.ac.mag)} ${fmt(inst.ac.phase ?? 0)}` : "";
+  if (inst.trnoise && inst.ramp && inst.ramp > 0) throw new Error(`${inst.id}: transient noise cannot ride on a supply that ramps up. Turn off Supply ramp, or put the noise on a separate DC source in series.`);
   if (inst.trnoise && (inst.pulse || inst.sine || inst.pwl)) throw new Error(`${inst.id}: transient noise goes on a DC source only. Put it on a separate DC source in series, or choose another source.`);
   if (inst.pulse) {
     const p = inst.pulse;
@@ -423,6 +426,11 @@ function sourceLine(inst: SourceInstance, pdk: Pdk, net: (n: string) => string):
       if (!(inst.pwl[i][0] > inst.pwl[i - 1][0])) throw new Error(`${inst.id}: point ${i + 1} of the piecewise-linear source must be later than point ${i}`);
     }
     return `${head}${ac} pwl(${inst.pwl.map(([t, v]) => `${fmt(t)} ${fmt(v)}`).join(" ")})`;
+  }
+  if (inst.ramp && inst.ramp > 0 && resolveValue(inst.dc ?? 0, pdk) !== 0) {
+    const v = fmt(resolveValue(inst.dc ?? 0, pdk));
+    // The DC value is what the operating point and DC sweeps see; the transient starts from 0 V.
+    return `${head} dc ${v}${ac} pwl(0 0 ${fmt(inst.ramp)} ${v})`;
   }
   const tn = inst.trnoise;
   if (tn) {

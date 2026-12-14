@@ -280,7 +280,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       cell: CELL,
       experiment: EXPERIMENT,
       testbench: TESTBENCH_EDIT,
-      tran: S.obj({ on: S.bool("Set false to disable (default true)."), stop: S.num("Stop time (s)."), step: S.num("Time step (s)."), uic: S.bool("Use initial conditions (.ic)."), maxStep: S.num("Max time step (s).") }, [], "Transient analysis settings."),
+      tran: S.obj({ on: S.bool("Set false to disable (default true)."), stop: S.num("Stop time (s)."), step: S.num("Time step (s)."), uic: S.bool("Use initial conditions (.ic)."), rampSupplies: S.num("Power-up test: every DC source (supplies, bias and load sources) rises from 0 to its level over this many seconds in the transient (op, dc, ac keep the level); 0 turns it off. Better than uic for start-up: uic starts every node not in .ic, the supply too, at 0 V."), maxStep: S.num("Max time step (s).") }, [], "Transient analysis settings."),
       op: S.bool("Operating point."),
       dc: S.obj({ on: S.bool("Set false to disable (default true)."), source: S.str("Source name or 'temp'."), start: S.num("Start value."), stop: S.num("Stop value."), step: S.num("Step size.") }, [], "DC sweep settings."),
       ac: S.obj({ on: S.bool("Set false to disable (default true)."), input: S.str("AC input source."), scale: FREQ_SCALE, start: S.num("Start frequency (Hz)."), stop: S.num("Stop frequency (Hz)."), points: S.num("Points per decade/octave or total.") }, [], "AC analysis settings."),
@@ -303,7 +303,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   set_specs: {
     title: "Set specs",
-    description: "Adds, updates or removes named spec measurements (by name) and the PVT matrix. Measurement fields: name, analysis (tran|dc|ac|noise|op|stb|sp|hb), kind (min max pkpk mean rms value cross freq period duty rise fall delay settle overshoot slew thd snr sndr sfdr enob current power op gain bandwidth peaking ugf pm gm gain_at phase_at noise noise_at sp_k sp_nf sp_nfmin sp_nf50 sp_rn sp_gopt sp_gopt_phase hb_fund hb_thd hb_power hb_imd3 hb_oip3 hb_iip3 hb_iip3_v hb_conv expr), signal (net, or source for current/power), reference, at, from, to, edge, expr (over other specs by lower_snake name and vmin(x) vmax(x) avg(x) rms(x) final(x) at(x,t)), unit, min, max, target. matrix: {corners, temperatures, supplies:[min,nom,max], mc, mcMode, sweep}. A net signal may be an expression: signal '=v(outp)-v(outn)'.",
+    description: "Adds, updates or removes named spec measurements (by name) and the PVT matrix. Measurement fields: name, analysis (tran|dc|ac|noise|op|stb|sp|hb), kind (min max pkpk mean rms value cross freq period duty rise fall delay settle overshoot slew thd snr sndr sfdr enob current power op gain bandwidth peaking ugf pm gm gain_at phase_at noise noise_at sp_k sp_nf sp_nfmin sp_nf50 sp_rn sp_gopt sp_gopt_phase hb_fund hb_thd hb_power hb_imd3 hb_oip3 hb_iip3 hb_iip3_v hb_conv expr), signal (net, or source for current/power), reference, at, from, to, edge, expr (over other specs by lower_snake name and vmin(x) vmax(x) avg(x) rms(x) final(x) at(x,t)), unit, min, max, target. matrix: {corners, temperatures, supplies:[min,nom,max], mc, mcMode, sweep}. A net signal may be an expression: signal '=v(outp)-v(outn)'. Kinds read in per cent (duty, overshoot, hb_thd, rf_pae) take their limits in per cent: 25 for a quarter, not 0.25.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,

@@ -307,6 +307,9 @@ export function SimSetupBody() {
                 <NumberField label="Time step" mode="eng" unit="s" value={sim.step} min={1e-18} max={sim.stop} onChange={(step) => setSim({ step })} />
               </div>
               <CheckRow label="Start" text="Skip the DC operating point" checked={!!sim.uic} onChange={(v) => setSim({ uic: v || undefined })} />
+              <div className="sim-grid" data-sim="ramp">
+                <OptionalNumber label="Supply ramp" unit="s" value={sim.rampSupplies} placeholder="none" onChange={(rampSupplies) => setSim({ rampSupplies: rampSupplies && rampSupplies > 0 ? rampSupplies : undefined })} />
+              </div>
               <CheckRow label="Noise" text="Add transient noise to a DC source" about="White noise up to the bandwidth rides on the source's DC value (ngspice trnoise), so jitter and noise show in the waveforms. The devices' own noise is not included: use the Noise analysis for that." checked={!!sim.tranNoise?.on} onChange={(v) => setSim({ tranNoise: { ...tnV, on: v } })} />
               {sim.tranNoise?.on && (
                 <>

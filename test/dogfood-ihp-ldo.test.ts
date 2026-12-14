@@ -113,7 +113,7 @@ test("a current spec takes a supply as the results name it, or by its net", () =
   const got = measureAll([m], contextOf(plots as never, { ...cell.sim, op: true }, sources));
   assert.equal(got.m1.value, 1e-4);
   const bad = measureAll([{ ...m, signal: "VX" }], contextOf(plots as never, { ...cell.sim, op: true }, sources));
-  assert.match(bad.m1.why!, /Choose one of CORE supply/);
+  assert.match(bad.m1.why!, /Choose one of "core" \(the core supply\)/);
 });
 
 test("describe_circuit shows where a spec is read: its point and window", () => {

@@ -298,10 +298,13 @@ test("Magic: DRC reads the masks it would rebuild as drawn; PEX builds the wire 
   const script = drc.files.map((f) => f.text ?? "").join("\n");
   assert.match(script, /^gds drccheck no\ngds maskhints yes$/m);
   const withR = magicPexScript("top");
-  for (const line of ["ext2sim labels on", "ext2sim", "extresist tolerance 10", "extresist", "ext2spice extresist on"]) assert.ok(withR.split("\n").includes(line), line);
-  assert.ok(withR.indexOf("extresist") > withR.indexOf("extract all") && withR.indexOf("ext2spice extresist on") < withR.indexOf("ext2spice -o"));
+  for (const line of ["extract do resistance", "ext2spice extresist on"]) assert.ok(withR.split("\n").includes(line), line);
+  // The network is built with the extraction, not by ext2sim and extresist after it, which crash
+  // Magic 8.3.709 on an NMOS dummy finger (gate, source and drain on the substrate's net).
+  assert.doesNotMatch(withR, /^(ext2sim|extresist)/m);
+  assert.ok(withR.indexOf("extract do resistance") < withR.indexOf("extract all") && withR.indexOf("ext2spice extresist on") < withR.indexOf("ext2spice -o"));
   const cOnly = magicPexScript("top", [], { resistance: false, out: "c.spice" });
-  assert.doesNotMatch(cOnly, /extresist|ext2sim/);
+  assert.doesNotMatch(cOnly, /extresist|ext2sim|do resistance/);
 });
 
 test("Netgen: failed pin matching names the pins each side lacks", () => {

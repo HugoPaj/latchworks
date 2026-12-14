@@ -244,13 +244,19 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
 
   // Supply rails: nets held by a DC voltage source against ground, plus ground itself.
   const railV = new Map<string, number>([["0", 0]]);
+  const supplyNames = new Set([...(input.circuit.globals ?? []), ...(o.supplyNets ?? [])].map(lc));
   for (const f of flat) {
     if (!("source" in f.inst)) continue;
     const src = f.inst as SourceInstance;
-    if (src.source !== "voltage" || src.pulse || src.sine || src.pwl) continue;
+    if (src.source !== "voltage" || src.pulse || src.sine) continue;
     const p = f.nets.p;
     const n = f.nets.n;
     if (n !== "0" || !p) continue;
+    if (src.pwl) {
+      // A supply net ramped by hand (a power-up): a rail at its final level. Any other PWL is a signal.
+      if (supplyNames.has(p) && src.pwl.length) railV.set(p, src.pwl[src.pwl.length - 1][1]);
+      continue;
+    }
     try {
       railV.set(p, resolveValue(src.dc ?? 0, pdk));
     } catch {
@@ -377,27 +383,89 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // A transistor whose gate swings across most of the rails in the transient is a switch (an
   // inverter's, a Schmitt trigger's, a latch's, an oscillator's): its region at the operating
   // point, often the unstable balance point of a loop, says nothing about it.
+  // A power-up (a supply ramp, or a PWL drawn on a supply net) lifts every net with the supply:
+  // swings count only once the supplies are up, or every device would look like a switch.
+  const supplyRamp = (f: (typeof flat)[number]) => {
+    const x = f.inst as SourceInstance;
+    if (!("source" in f.inst) || x.source !== "voltage" || f.nets.n !== "0" || !supplyNames.has(f.nets.p ?? "")) return 0;
+    return x.ramp && x.ramp > 0 ? x.ramp : x.pwl?.length ? x.pwl[x.pwl.length - 1][0] : 0;
+  };
+  const poweredFrom = Math.max(0, ...flat.map(supplyRamp));
+  let firstPowered = 0;
+  if (input.transient && poweredFrom > 0) while (firstPowered < input.transient.time.length - 1 && input.transient.time[firstPowered] < poweredFrom) firstPowered++;
   const tranSwing = (net: string | null): number => {
     const w = net && input.transient ? (input.transient.nets[net] ?? input.transient.nets[lc(net)]) : undefined;
     if (!w || !w.length) return 0;
     let mn = Infinity, mx = -Infinity;
-    for (let i = 0; i < w.length; i++) {
+    for (let i = firstPowered; i < w.length; i++) {
       if (w[i] < mn) mn = w[i];
       if (w[i] > mx) mx = w[i];
     }
     return mx - mn;
   };
+  // ---------- self-biased loops and their start-up (found before the saturation rule) ----------
+  const biasNets = new Set(mos.filter((t) => t.d === t.g).map((t) => t.g));
+  const edges = new Map<string, Set<string>>();
+  for (const t of mos) {
+    if (!biasNets.has(t.g) || !biasNets.has(t.d) || t.d === t.g) continue;
+    edges.set(t.g, new Set([...(edges.get(t.g) ?? []), t.d]));
+  }
+  const loops: string[][] = [];
+  const startupGates = new Set<string>();
+  const injectors = new Set<string>();
+  const seenLoop = new Set<string>();
+  for (const startNet of biasNets) {
+    // Depth-first search for a cycle back to startNet.
+    const stack: { net: string; path: string[] }[] = [{ net: startNet, path: [startNet] }];
+    while (stack.length) {
+      const { net, path } = stack.pop()!;
+      for (const nx of edges.get(net) ?? []) {
+        if (nx === startNet && path.length >= 2) {
+          const key = [...path].sort().join("|");
+          if (!seenLoop.has(key)) {
+            seenLoop.add(key);
+            loops.push(path);
+          }
+        } else if (!path.includes(nx) && path.length < 6) stack.push({ net: nx, path: [...path, nx] });
+      }
+    }
+  }
+  // Each loop's start-up injector, if any: a transistor whose gate is outside the loop feeding a
+  // loop net, or any other device on one. The transistors driving an injector's gate are the
+  // start-up's switch, which holds it off once the loop runs (in triode by design).
+  const loopStartup = loops.map((loop) => {
+    const nets = new Set(loop);
+    const members = new Set(mos.filter((t) => nets.has(t.g) && (nets.has(t.d) || !isRail(t.s))).map((t) => t.path));
+    let startup = false;
+    for (const f of flat) {
+      if (members.has(f.path)) continue;
+      const touching = Object.entries(f.nets).filter(([, n]) => nets.has(n));
+      if (!touching.length) continue;
+      if ("device" in f.inst) {
+        const t = mos.find((x) => x.path === f.path);
+        if (t) {
+          if ((nets.has(t.d) || nets.has(t.s)) && !nets.has(t.g)) {
+            startup = true;
+            injectors.add(t.path);
+            if (!isRail(t.g)) startupGates.add(t.g);
+          }
+        } else startup = true;
+      } else startup = true;
+    }
+    return { loop, nets, startup, members };
+  });
+
   // A circuit that swings across the rails with no time-varying source runs by itself (an
   // oscillator): its operating point is the loop's balance point, so a device whose drain swings
   // across the rails there is switching too (a Schmitt trigger's current-limiting device).
   const span = highest - lowest;
-  const driven = flat.some(({ inst: x }) => {
-    const w = x as { pulse?: unknown; sine?: unknown; pwl?: unknown };
-    return !!(w.pulse || w.sine || w.pwl);
+  const driven = flat.some((f) => {
+    const w = f.inst as { pulse?: unknown; sine?: unknown; pwl?: unknown };
+    return !!(w.pulse || w.sine || w.pwl) && !supplyRamp(f);
   });
   const autonomous = !driven && span > 0 && !!input.transient && Object.values(input.transient.nets).some((w) => {
     let mn = Infinity, mx = -Infinity;
-    for (let i = 0; i < w.length; i++) {
+    for (let i = firstPowered; i < w.length; i++) {
       if (w[i] < mn) mn = w[i];
       if (w[i] > mx) mx = w[i];
     }
@@ -419,15 +487,16 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       // switch or a MOS resistor: worth a note, not a warning. A bias voltage is not "fully on".
       const vg = vOf(t.g);
       const sw = vg !== undefined && Math.abs(vg - (t.kind === "nmos" ? highest : lowest)) < 1e-3 && !isRail(t.d);
+      const holdsStartupOff = startupGates.has(t.d);
       add({
-        severity: sw ? "info" : "warning",
+        severity: sw || holdsStartupOff ? "info" : "warning",
         category: "bias",
         rule: "saturation",
         device: name,
         value: vds,
         limit: vdsat,
         unit: "V",
-        message: `${name} is in triode: |VDS| = ${formatVolts(vds)} is below its VDSAT = ${formatVolts(vdsat)}${sw ? " (its gate is fully on: fine for a switch or a resistor)" : ", so it no longer acts as a current source or gain device"}.`,
+        message: `${name} is in triode: |VDS| = ${formatVolts(vds)} is below its VDSAT = ${formatVolts(vdsat)}${sw ? " (its gate is fully on: fine for a switch or a resistor)" : holdsStartupOff ? ` (it drives the start-up device's gate, ${t.d}, and holds it off once the loop runs: a switch)` : ", so it no longer acts as a current source or gain device"}.`,
         fix: `Give ${name} more VDS (move the voltage at ${t.d} away from ${t.s} or lower the VGS of the devices above it), or lower its VDSAT: a larger W/L, or less current through it. Check the other corners too.`,
       });
     } else if (region === "saturation" && !role && vds - vdsat < headroomMin) {
@@ -456,10 +525,11 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const r = net ? railV.get(net) : undefined;
       return r !== undefined && Number.isFinite(r) ? r : undefined;
     };
-    const peak = (a: string | null, b: string | null) => {
+    const peakFrom = (a: string | null, b: string | null, from: number) => {
       let best = -Infinity;
       let when = 0;
-      for (let i = 0; i < tr.time.length; i++) {
+      let index = 0;
+      for (let i = from; i < tr.time.length; i++) {
         const va = at(a, i);
         const vb = at(b, i);
         if (va === undefined || vb === undefined) return null;
@@ -467,10 +537,24 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         if (d > best) {
           best = d;
           when = tr.time[i];
+          index = i;
         }
       }
-      return Number.isFinite(best) ? { v: best, t: when } : null;
+      return Number.isFinite(best) ? { v: best, t: when, i: index } : null;
     };
+    // A run started with uic solves no operating point: every node without an .ic, the supply's
+    // too, starts at 0 V, and the first steps jump to reconcile them. A peak there is the start,
+    // not the circuit, so it is a warning that says so (a power-up is tested with a supply ramp).
+    const uic = input.circuit.analyses.some((a) => a.type === "tran" && a.uic);
+    // The peak to judge against `lim`: in a uic run whose peak is in the first steps, the rest of
+    // the run is judged on its own first, so a real overstress later is reported as one.
+    const peak = (a: string | null, b: string | null, lim: number) => {
+      const all = peakFrom(a, b, 0);
+      if (!all || !uic || all.i >= 3) return all && { ...all, start: false };
+      const late = peakFrom(a, b, 3);
+      return late && level(late.v, lim) ? { ...late, start: false } : { ...all, start: true };
+    };
+    const startNote = " The peak is at the first steps of a run that skips the DC operating point (uic), where nodes without an initial condition, the supply included, start at 0 V; it may be that start, not the circuit. Test power-up with a supply ramp instead (Transient → Supply ramp; MCP tran.rampSupplies) and run again.";
     for (const t of mos) {
       const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
       const vdsLim = t.dev.ratings.vdsMax ?? domainMax(t.dev);
@@ -483,11 +567,12 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         ["vsb", "|VSB|", t.s, t.b, vdsLim],
       ];
       for (const [key, label, a, b, lim] of pairs) {
-        const pk = peak(a, b);
+        const pk = peak(a, b, lim);
         if (!pk) continue;
         tranChecked = true;
-        const sev = level(pk.v, lim);
-        if (!sev) continue;
+        const lvl = level(pk.v, lim);
+        if (!lvl) continue;
+        const sev: LintSeverity = pk.start ? "warning" : lvl;
         add({
           severity: sev,
           category: "soa",
@@ -497,25 +582,37 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
           limit: lim,
           unit: "V",
           message: `${t.path} (${t.dev.label}): ${label} peaks at ${fmtV(pk.v)} at t = ${Number(pk.t.toPrecision(3))} s during the transient, above the ${fmtV(lim)} rating.`,
-          fix: `Limit the overshoot (slower edges, series resistance, clamp diode) or use a device rated above ${fmtV(pk.v)}.`,
+          fix: `Limit the overshoot (slower edges, series resistance, clamp diode) or use a device rated above ${fmtV(pk.v)}.${pk.start ? startNote : ""}`,
         });
       }
       if (t.b) {
-        let bestFwd = -Infinity;
-        let whenFwd = 0;
-        for (let i = 0; i < tr.time.length; i++) {
-          const vb = at(t.b, i);
-          if (vb === undefined) { bestFwd = -Infinity; break; }
-          const vd = t.d ? at(t.d, i) : undefined;
-          const vs = t.s ? at(t.s, i) : undefined;
-          const d1 = vd !== undefined ? (t.kind === "nmos" ? vb - vd : vd - vb) : -Infinity;
-          const d2 = vs !== undefined ? (t.kind === "nmos" ? vb - vs : vs - vb) : -Infinity;
-          const d = Math.max(d1, d2);
-          if (d > bestFwd) { bestFwd = d; whenFwd = tr.time[i]; }
+        const fwdFrom = (from: number) => {
+          let best = -Infinity, when = 0, index = 0;
+          for (let i = from; i < tr.time.length; i++) {
+            const vb = at(t.b!, i);
+            if (vb === undefined) return null;
+            const vd = t.d ? at(t.d, i) : undefined;
+            const vs = t.s ? at(t.s, i) : undefined;
+            const d1 = vd !== undefined ? (t.kind === "nmos" ? vb - vd : vd - vb) : -Infinity;
+            const d2 = vs !== undefined ? (t.kind === "nmos" ? vb - vs : vs - vb) : -Infinity;
+            const d = Math.max(d1, d2);
+            if (d > best) { best = d; when = tr.time[i]; index = i; }
+          }
+          return { best, when, index };
+        };
+        // As `peak`: a uic run's first steps are judged apart from the rest of the run.
+        let fwd = fwdFrom(0);
+        let fwdStart = false;
+        if (fwd && uic && fwd.index < 3) {
+          const late = fwdFrom(3);
+          if (late && late.best > 0.4) fwd = late;
+          else fwdStart = true;
         }
+        const bestFwd = fwd?.best ?? -Infinity;
+        const whenFwd = fwd?.when ?? 0;
         if (Number.isFinite(bestFwd)) {
           tranChecked = true;
-          const sev: LintSeverity | null = bestFwd > 0.6 ? "error" : bestFwd > 0.4 ? "warning" : null;
+          const sev: LintSeverity | null = bestFwd > 0.6 && !fwdStart ? "error" : bestFwd > 0.4 ? "warning" : null;
           if (sev) {
             add({
               severity: sev,
@@ -526,7 +623,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
               limit: 0.4,
               unit: "V",
               message: `${t.path} (${t.dev.label}): bulk-channel junction is forward-biased up to ${fmtV(bestFwd)} at t = ${Number(whenFwd.toPrecision(3))} s during the transient.`,
-              fix: `Tie ${t.path}'s bulk (${t.b}) properly or clamp the transient undershoot/overshoot so the junction stays below 0.4 V forward bias.`,
+              fix: `Tie ${t.path}'s bulk (${t.b}) properly or clamp the transient undershoot/overshoot so the junction stays below 0.4 V forward bias.${fwdStart ? startNote : ""}`,
             });
           }
         }
@@ -537,20 +634,21 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       const nets = ratedNets(x.dev, x.flat.nets);
       for (let i = 0; i < nets.length; i++) {
         for (let j = i + 1; j < nets.length; j++) {
-          const pk = peak(nets[i], nets[j]);
+          const pk = peak(nets[i], nets[j], lim);
           if (!pk) continue;
           tranChecked = true;
-          const sev = level(pk.v, lim);
-          if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vmax", device: x.flat.path, value: pk.v, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) peaks at ${fmtV(pk.v)} during the transient; rated ${fmtV(lim)}.`, fix: "Reduce the swing across this device or choose a higher-voltage device." });
+          const lvl = level(pk.v, lim);
+          if (lvl) add({ severity: pk.start ? "warning" : lvl, category: "soa", rule: "soa-tran-vmax", device: x.flat.path, value: pk.v, limit: lim, unit: "V", message: `${x.flat.path} (${x.dev.label}) peaks at ${fmtV(pk.v)} during the transient; rated ${fmtV(lim)}.`, fix: `Reduce the swing across this device or choose a higher-voltage device.${pk.start ? startNote : ""}` });
         }
       }
       const iso = isolationJunction(x.dev, x.flat.nets);
-      const pk = iso && peak(iso.n, iso.sub);
+      const subLim = x.dev.ratings.vSubMax ?? highestRating;
+      const pk = iso && peak(iso.n, iso.sub, subLim);
       if (iso && pk) {
         tranChecked = true;
-        const subLim = x.dev.ratings.vSubMax ?? highestRating;
-        const sev = level(pk.v, subLim);
-        if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vsub", device: x.flat.path, value: pk.v, limit: subLim, unit: "V", message: `${x.flat.path} (${x.dev.label}): its ${iso.pin} peaks ${fmtV(pk.v)} from the substrate during the transient; the isolation is rated ${fmtV(subLim)}.`, fix: `Reduce the swing on ${iso.n} or use a device whose isolation is rated higher.` });
+        const lvl = level(pk.v, subLim);
+        const sev = lvl && pk.start ? "warning" : lvl;
+        if (sev) add({ severity: sev, category: "soa", rule: "soa-tran-vsub", device: x.flat.path, value: pk.v, limit: subLim, unit: "V", message: `${x.flat.path} (${x.dev.label}): its ${iso.pin} peaks ${fmtV(pk.v)} from the substrate during the transient; the isolation is rated ${fmtV(subLim)}.`, fix: `Reduce the swing on ${iso.n} or use a device whose isolation is rated higher.${pk.start ? startNote : ""}` });
       }
     }
   }
@@ -558,8 +656,11 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   // ---------- matching: mirrors and differential pairs ----------
   const maxRatio = o.maxMirrorRatio ?? 20;
   const groups = new Map<string, Mos[]>();
+  // The start-up's devices (an injector, and the switch sensing the loop that holds its gate off)
+  // only have to overpower one another: no copy ratio to match.
+  const startupDevice = (t: Mos) => injectors.has(t.path) || startupGates.has(t.d ?? "");
   for (const t of mos) {
-    if (isRail(t.g)) continue;
+    if (isRail(t.g) || startupDevice(t)) continue;
     const k = `mirror|${t.kind}|${t.g}|${t.s}`;
     groups.set(k, [...(groups.get(k) ?? []), t]);
   }
@@ -593,7 +694,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     tails.set(k, [...(tails.get(k) ?? []), t]);
   }
   for (const [k, g] of tails) {
-    const pairs = g.filter((t) => t.d !== t.g);
+    // Not halves of a pair: a diode, a MOS capacitor or dummy switch (drain on source), a switch.
+    const pairs = g.filter((t) => t.d !== t.g && t.d !== t.s && !switches(t));
     const gates = new Set(pairs.map((t) => t.g));
     const drains = new Set(pairs.map((t) => t.d));
     if (pairs.length < 2 || gates.size < 2 || drains.size < 2) continue;
@@ -665,49 +767,9 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   rfChecks(input, flat, railV, ports, drivers, mos, add);
 
   // ---------- startup risk of self-biased loops ----------
-  const biasNets = new Set(mos.filter((t) => t.d === t.g).map((t) => t.g));
-  const edges = new Map<string, Set<string>>();
-  for (const t of mos) {
-    if (!biasNets.has(t.g) || !biasNets.has(t.d) || t.d === t.g) continue;
-    edges.set(t.g, new Set([...(edges.get(t.g) ?? []), t.d]));
-  }
-  const loops: string[][] = [];
-  const seenLoop = new Set<string>();
-  for (const startNet of biasNets) {
-    // Depth-first search for a cycle back to startNet.
-    const stack: { net: string; path: string[] }[] = [{ net: startNet, path: [startNet] }];
-    while (stack.length) {
-      const { net, path } = stack.pop()!;
-      for (const nx of edges.get(net) ?? []) {
-        if (nx === startNet && path.length >= 2) {
-          const key = [...path].sort().join("|");
-          if (!seenLoop.has(key)) {
-            seenLoop.add(key);
-            loops.push(path);
-          }
-        } else if (!path.includes(nx) && path.length < 6) stack.push({ net: nx, path: [...path, nx] });
-      }
-    }
-  }
-  for (const loop of loops) {
-    const nets = new Set(loop);
-    const members = new Set(mos.filter((t) => nets.has(t.g) && (nets.has(t.d) || !isRail(t.s))).map((t) => t.path));
-    let startup = false;
-    for (const f of flat) {
-      if (members.has(f.path)) continue;
-      const touching = Object.entries(f.nets).filter(([, n]) => nets.has(n));
-      if (!touching.length) continue;
-      if ("device" in f.inst) {
-        const t = mos.find((x) => x.path === f.path);
-        // A transistor whose gate is outside the loop injecting into a loop net, or any other device.
-        if (t) {
-          if ((nets.has(t.d) || nets.has(t.s)) && !nets.has(t.g)) startup = true;
-        } else startup = true;
-      } else startup = true;
-      if (startup) break;
-    }
+  for (const { loop, startup, members } of loopStartup) {
     if (!startup) {
-      const devs = mos.filter((t) => nets.has(t.g)).map((t) => t.path);
+      const devs = [...members];
       add({ id: `bias-startup-${[...loop].sort().join("-")}`, severity: "warning", category: "bias", rule: "startup", net: loop[0], devices: devs, device: devs[0], message: `Self-biased loop through ${loop.join(" → ")} → ${loop[0]} (${devs.join(", ")}) has a stable zero-current state and no startup path; the bias can power up dead.`, fix: "Add a startup circuit: a transistor or resistor that injects current into a loop gate net at power-up and turns off once the loop conducts." });
     }
   }

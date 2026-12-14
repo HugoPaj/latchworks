@@ -6,7 +6,7 @@
 // backends run it (`runSignoffJob` in core/physical-tools.ts, `signoff.rs` in the desktop app).
 // Pure; nothing here names a PDK.
 
-import { exportGds, type LayoutCell } from "./layout.ts";
+import { exportGds, flattenLayout, type LayoutCell } from "./layout.ts";
 import { deviceLineWords, deviceModelNames } from "./netlist.ts";
 import type { Pdk } from "./pdk.ts";
 import { PEX_DEVICES_TAG, parsePexStats, type PexStats } from "./pex.ts";
@@ -68,11 +68,12 @@ export function magicPexScript(cell: string, rename: string[] = [], opts: { resi
     "extract do capacitance",
     "extract do coupling",
     "extract do adjust",
+    // The wire resistance network is built with the extraction (Magic 8.3.597 on: the `.res.ext`
+    // beside the `.ext`), which ext2spice then writes in place of each net's node. The older way,
+    // ext2sim then `extresist`, gives the same network but crashes Magic 8.3.709 on any transistor
+    // whose gate, source and drain are all on the substrate's net (an NMOS dummy finger).
+    ...(resistance ? ["extract do resistance"] : []),
     "extract all",
-    // The wire resistance is a network `extresist` builds over the extraction (from the `.sim`
-    // file ext2sim writes), which ext2spice then writes in place of each net's node; `extract do
-    // resistance` alone gives only a lumped value per net, which ext2spice leaves out.
-    ...(resistance ? ["ext2sim labels on", "ext2sim", "extresist tolerance 10", "extresist"] : []),
     "ext2spice lvs",
     "ext2spice format ngspice",
     "ext2spice cthresh 0",
@@ -87,8 +88,8 @@ export function magicPexScript(cell: string, rename: string[] = [], opts: { resi
 /**
  * The job that runs the package's Magic extraction on a layout. Throws with what to do when it has
  * none. It runs Magic twice: the capacitances alone first, then with the resistance network, since
- * Magic 8.3's resistance extraction crashes on some layouts (one with a foundry bipolar cell beside
- * resistors and a MIM capacitor), and the first netlist is then still a result.
+ * Magic 8.3's resistance extraction has crashed on some layouts (one with a foundry bipolar cell
+ * beside resistors and a MIM capacitor), and the first netlist is then still a result.
  */
 export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): SignoffJob {
   const { pdk, layout } = input;
@@ -96,6 +97,9 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
   if (why) throw new Error(why);
   const t = pdk.layout!.signoff!.magic!;
   const cell = signoffCellName(layout);
+  const macros = magicPexMacros(layout);
+  if (macros.length)
+    throw new Error(`${macros.join(", ")} ${macros.length === 1 ? "is a hardened macro" : "are hardened macros"}, which Magic's extraction would give at transistor level without a netlist a simulator can solve. Use the built-in extraction for this cell (leave out --pex), which keeps the macro as its model with the wiring around it.`);
   const unextracted = magicPexUnextracted(pdk, layout);
   if (unextracted.length)
     throw new Error(`Magic's extraction of the ${pdk.manifest.name} package leaves a terminal of ${unextracted.join(", ")} unconnected inside the foundry's cell (its sign-off compares ${unextracted.length === 1 ? "it" : "them"} as closed boxes), so a netlist from it would not simulate ${unextracted.length === 1 ? "that device" : "those devices"}. Use the built-in extraction for this cell (leave out --pex), or extract the blocks without it with Magic.`);
@@ -114,6 +118,17 @@ export function buildMagicPexJob(input: { pdk: Pdk; layout: LayoutCell }): Signo
     steps: ["pex-c.tcl", "pex.tcl"].map((script) => ({ tool: "magic" as const, args: ["-dnull", "-noconsole", "-rcfile", `{tech}/${t.file}`, script], env: { ...(t.env ?? {}) } })),
     outputs: [MAGIC_PEX_OUT, MAGIC_PEX_CAP_OUT],
   };
+}
+
+/**
+ * The hardened macros a layout places (placement ids). Magic would extract each at transistor
+ * level from its GDS, its standard cells as subcircuits whose inner nodes the parent's capacitance
+ * corrections reach by name only (a node held by nothing but a negative C), which no simulator
+ * solves; so its extraction refuses such a layout and the built-in one, which keeps the macro as
+ * its block's model, is used.
+ */
+export function magicPexMacros(layout: LayoutCell): string[] {
+  return (flattenLayout(layout).opaque ?? []).filter((o) => o.foundry.macro).map((o) => o.id);
 }
 
 export interface SignoffPex {
@@ -147,11 +162,28 @@ export function readMagicPexNetlist(text: string, cell: string, pdk: Pdk): Signo
   const top = joined[anyAt].trim().split(/\s+/)[1];
   const name = `${top.replace(/[^A-Za-z0-9_]/g, "_")}_signoff_pex`;
   const ports = joined[anyAt].trim().split(/\s+/).slice(2).filter((p) => !p.includes("="));
-  const body = joined.map((l) =>
-    l
-      .replace(new RegExp(`^(\\s*\\.subckt\\s+)${top.replace(/[$]/g, "\\$")}(\\s|$)`, "i"), `$1${name}$2`)
-      .replace(new RegExp(`^(\\s*\\.ends\\s+)${top.replace(/[$]/g, "\\$")}\\s*$`, "i"), `$1${name}`),
-  );
+  // Every other subcircuit Magic wrote (a placed macro's top cell, the standard cells inside it)
+  // is renamed under the extraction's name, so none meets a schematic subcircuit of the same name
+  // (a macro's XSPICE model is `.subckt pwm` too, and ngspice keeps the first of two).
+  const inner = new Set(joined.flatMap((l) => {
+    const w = l.trim().split(/\s+/);
+    return w[0]?.toLowerCase() === ".subckt" && w[1] && w[1].toLowerCase() !== top.toLowerCase() ? [w[1].toLowerCase()] : [];
+  }));
+  const own = (sub: string) => `${name}__${sub.replace(/[^A-Za-z0-9_]/g, "_")}`;
+  const body = joined.map((l) => {
+    const w = l.trim().split(/\s+/);
+    const d = w[0]?.toLowerCase() ?? "";
+    if (d === ".subckt" || d === ".ends") {
+      if (w[1]?.toLowerCase() === top.toLowerCase()) return l.replace(new RegExp(`^(\\s*\\${w[0]}\\s+)${top.replace(/[$]/g, "\\$")}(\\s|$)`, "i"), `$1${name}$2`);
+      if (w[1] && inner.has(w[1].toLowerCase())) return [w[0], own(w[1]), ...w.slice(2)].join(" ");
+      return l;
+    }
+    if (!/^x/i.test(d)) return l;
+    // An instance: its subcircuit is the last word that is not a parameter.
+    let k = w.length - 1;
+    while (k > 0 && w[k].includes("=")) k--;
+    return k > 0 && inner.has(w[k].toLowerCase()) ? [...w.slice(0, k), own(w[k]), ...w.slice(k + 1)].join(" ") : l;
+  });
   const words = deviceLineWords(text);
   const devices = pdk.devices.filter((d) => deviceModelNames(d).some((m) => words.some((w) => m.test(w)))).map((d) => d.id);
   const spice = [`* Foundry parasitic extraction of ${top} with Magic (${pdk.id} ${pdk.version})`, `${PEX_DEVICES_TAG} ${devices.join(" ")}`, ...body.filter((l) => !/^\s*\.end\s*$/i.test(l))].join("\n").trimEnd() + "\n";

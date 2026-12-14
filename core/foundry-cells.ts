@@ -91,7 +91,7 @@ export function foundryStructures(pdkId: string, f: Pick<LayoutFoundry, "file" |
   if (hit) return hit.cells;
   const bytes = foundryGdsBytes(pdkId, f.file);
   if (!bytes && f.macro)
-    throw new Error(`${f.cell}'s GDS was not loaded. Export from the project folder.`);
+    throw new Error(`The macro ${f.cell}'s GDS is not loaded. Run from the project folder, so its macros/${f.cell}/ files are read, or harden or import the macro again.`);
   if (!bytes)
     throw new Error(`The foundry cell ${f.structure} needs ${f.file} from the ${pdkId} package, which is not installed. Run \`npm run setup ${pdkId}\` (or reinstall the PDK in the app), then export again.`);
   const tree = gdsStructureTree(bytes, f.structure);

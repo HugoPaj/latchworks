@@ -690,7 +690,11 @@ export function emitXspiceDigitalSubckt(netlist: StaNetlist, liberty: LibertyLib
     if (cur) out.push(cur);
     return out;
   };
-  const text = [...head, ...wrap(`.subckt ${name} ${allPins.join(" ")}`), ...modelLines, ...bridges.flatMap(wrap), ...lines.flatMap(wrap), `.ends ${name}`, ""].join("\n");
+  // Each port's direction, as CDL writes it (I, O, B; P and G the supplies), for a cell made from this model.
+  const dirOf = new Map<string, string>([...signal.map((p) => [portMap[p.name], p.direction === "input" ? "I" : p.direction === "inout" ? "B" : "O"] as const), ...(supply ? [[supply.power, "P"], [supply.ground, "G"]] as const : [])]);
+  const pinInfo: string[] = [];
+  for (let i = 0; i < allPins.length; i += 16) pinInfo.push(`*.PININFO ${allPins.slice(i, i + 16).map((p) => `${p}:${dirOf.get(p) ?? "B"}`).join(" ")}`);
+  const text = [...head, ...wrap(`.subckt ${name} ${allPins.join(" ")}`), ...pinInfo, ...modelLines, ...bridges.flatMap(wrap), ...lines.flatMap(wrap), `.ends ${name}`, ""].join("\n");
   return {
     name,
     subckt: text,

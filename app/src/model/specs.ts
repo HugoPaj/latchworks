@@ -116,6 +116,30 @@ export const KINDS: KindDef[] = [
 
 export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.id === id);
 
+/** Names people reach for, by the kind that measures it. */
+const KIND_ALIASES: Record<string, string> = { pp: "pkpk", p2p: "pkpk", peak_to_peak: "pkpk", final: "value", last: "value", avg: "mean", average: "mean", frequency: "freq", f: "freq", settling: "settle", slewrate: "slew", slew_rate: "slew", bw: "bandwidth", phase_margin: "pm", gain_margin: "gm", dcgain: "gain", dc_gain: "gain", i: "current", idd: "current", dc: "op", operating_point: "op" };
+
+/**
+ * Why a spec cannot be measured as written (an unknown kind, or one its analysis does not give),
+ * with the kind or analysis to use instead; null when it can.
+ */
+export function measurementProblem(m: { kind: string; analysis: string }): string | null {
+  const k = kindOf(m.kind);
+  if (!k) {
+    const key = m.kind.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const near = (Object.hasOwn(KIND_ALIASES, key) ? KIND_ALIASES[key] : undefined) ?? KINDS.find((x) => x.id === key || x.label.toLowerCase() === m.kind.trim().toLowerCase())?.id;
+    const hint = near === "value" ? ` Use kind "value" with at set to the time (the run's stop time for the end of a transient).` : near ? ` Use kind "${near}" (${kindOf(near)!.label}).` : "";
+    return `There is no measurement kind "${m.kind}".${hint || ` The kinds are: ${KINDS.map((x) => x.id).join(", ")}.`}`;
+  }
+  if (!Object.hasOwn(RESULT_LABEL, m.analysis)) return `There is no analysis "${m.analysis}" to measure from. Use one of: ${Object.keys(RESULT_LABEL).join(", ")}.`;
+  if (!k.analyses.includes(m.analysis as ResultKind)) {
+    const from = k.analyses.map((x) => RESULT_LABEL[x].toLowerCase()).join(" or ");
+    const opHint = m.analysis === "op" && k.signal === "net" ? ` For a net's voltage at the operating point, use kind "op".` : "";
+    return `"${k.label}" (${k.id}) is read from the ${from} analysis, not the ${RESULT_LABEL[m.analysis as ResultKind].toLowerCase()} one.${opHint}`;
+  }
+  return null;
+}
+
 const X_UNIT: Record<ResultKind, string> = { tran: "s", dc: "V", ac: "Hz", noise: "Hz", op: "", stb: "Hz", sp: "Hz", hb: "Hz" };
 
 /** Unit a measurement's value is in. */
@@ -286,20 +310,35 @@ const zeros = (n: number) => new Float64Array(n);
 /** The sources a measurement can name, for a message. */
 const sourceHint = (sources: EvalContext["sources"]) => {
   const ids = Object.keys(sources);
-  return ids.length ? ` Choose one of ${ids.slice(0, 6).map((id) => src(id)).join(", ")}.` : "";
+  // As a spec names them: a supply by its key ("core"), any other source by its name.
+  const named = (id: string) => (id.startsWith("supply_") ? `"${id.slice(7)}" (the ${id.slice(7)} supply)` : `"${id}"`);
+  return ids.length ? ` Choose one of ${ids.slice(0, 6).map(named).join(", ")}.` : "";
 };
 
 /**
- * The source a measurement names: its id, or a supply as the results show it ("core supply",
- * "supply_core") or by its net ("vdd").
+ * The source a measurement names: its id, or a supply by its key ("core"), as the results show it
+ * ("core supply", "supply_core") or by its net ("vdd").
  */
 export function sourceId(sources: EvalContext["sources"], raw: string): string | null {
   const name = raw.trim().toLowerCase();
   if (sources[name]) return name;
+  if (sources[`supply_${name}`]) return `supply_${name}`;
   const word = /^(?:i\()?\s*(\w+)\s+supply\s*\)?$/.exec(name)?.[1];
   if (word && sources[`supply_${word}`]) return `supply_${word}`;
   const byNet = Object.keys(sources).filter((k) => k.startsWith("supply_") && sources[k].p === name && sources[k].n === "0");
   return byNet.length === 1 ? byNet[0] : null;
+}
+
+/**
+ * `i(VL)`, `i(core)` or `i(vdd)` in a signal or expression: the current of that source as the
+ * results name it (`i(vvl)`, the netlist's element; `i(vsupply_core)`). A name that is no source
+ * is kept as written.
+ */
+export function sourceCurrentNames(text: string, sources: EvalContext["sources"]): string {
+  return text.replace(/\bi\(\s*([^()]+?)\s*\)/gi, (all, name: string) => {
+    const id = sourceId(sources, name);
+    return id ? `i(v${id})` : all;
+  });
 }
 
 /** v(p) − v(n) of a source over an analysis, and the current through it. */
@@ -509,8 +548,13 @@ function measurePowerSweep(m: Measurement, ctx: EvalContext): Measured {
 
 function measureOne(m: Measurement, ctx: EvalContext): Measured {
   const k = kindOf(m.kind);
-  if (!k) return none("This kind of measurement is not known to this version of Latchworks.");
-  if (!k.analyses.includes(m.analysis)) return none(`${k.label} cannot be read from the ${RESULT_LABEL[m.analysis].toLowerCase()} analysis.`);
+  const problem = measurementProblem(m);
+  if (!k || problem) return none(problem ?? `There is no measurement kind "${m.kind}".`);
+  // A net signal may name a source's current as i(<source>); a source kind names the source itself.
+  if (k.signal !== "source") {
+    const names = (x: string | undefined) => x && sourceCurrentNames(x, ctx.sources);
+    m = { ...m, signal: names(m.signal), reference: names(m.reference) };
+  }
   const from = m.from ?? -Infinity;
   const to = m.to ?? Infinity;
 
@@ -818,7 +862,7 @@ function replaceSignalCalls(text: string, value: (fn: string, signal: string, ar
 }
 
 function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, number | null>): Measured {
-  const text = (m.expr ?? "").trim();
+  const text = sourceCurrentNames((m.expr ?? "").trim(), ctx.sources);
   if (!text) return none("Enter an expression.");
   let failure: string | null = null;
   const set = ctx.sets.find((s) => s.kind === m.analysis);
@@ -908,6 +952,34 @@ export function passes(m: Measurement, value: number | null): boolean {
   if (!hasLimits(m)) return true;
   if (value === null) return false;
   return (m.min === undefined || value >= m.min) && (m.max === undefined || value <= m.max);
+}
+
+/**
+ * Why a source's current or power fails only on its sign: it counts what the source delivers, so a
+ * source that takes it in (a load, a compliance source on an output) reads negative.
+ */
+export function sourceSignNote(m: Measurement, value: number | null): string | null {
+  if ((m.kind !== "current" && m.kind !== "power") || value === null || !(value < 0) || passes(m, value) || !passes(m, -value)) return null;
+  const what = m.kind === "current" ? "current" : "power";
+  return `${m.signal ?? "The source"} takes ${what} in, so its ${what} (what a source delivers) is negative. Give the limits as negative values${m.kind === "current" ? `, or measure i(${m.signal ?? "source"}) as a signal` : ""}.`;
+}
+
+/**
+ * Why a measurement in per cent fails when its limits read as fractions (0.24 … 0.26 for a duty
+ * cycle of 25 %): the value is in per cent, so the limits are too. Null otherwise.
+ */
+export function percentScaleNote(m: Measurement, value: number | null): string | null {
+  if (unitOf(m) !== "%" || value === null || !Number.isFinite(value) || passes(m, value)) return null;
+  // Both bounds as fractions: a lone upper bound under 1 % is a real limit (0.5 % THD, 1 % overshoot).
+  if (m.min === undefined || m.max === undefined || !(m.min > 0) || m.max > 1 || !passes(m, value / 100)) return null;
+  const scaled = (b: number | undefined) => (b === undefined ? undefined : +(b * 100).toPrecision(6));
+  const lim = [scaled(m.min), scaled(m.max)];
+  return `${kindOf(m.kind)?.label ?? m.kind} is in per cent, so its limits are too: ${limitsText(m)} reads as a fraction of one per cent. Give min ${lim[0]} and max ${lim[1]}.`;
+}
+
+/** A note on why a measurement failed that the limits, not the circuit, explain. */
+export function measurementNote(m: Measurement, value: number | null): string | null {
+  return sourceSignNote(m, value) ?? percentScaleNote(m, value);
 }
 
 /** How far outside its limits a value is; negative is the margin left inside them. */
@@ -1125,7 +1197,7 @@ export interface Summary {
   n: number;
   min: number | null;
   max: number | null;
-  /** Value at the typical condition. */
+  /** Value at the typical condition; with Monte Carlo, the median of its runs there (each run is a sample, none nominal). */
   typ: number | null;
   /** The run furthest outside the limits, or closest to them when all pass. */
   /** The run furthest from the limits; `why` says why it has no value (no unity-gain crossing...). */
@@ -1138,6 +1210,17 @@ export interface Summary {
   sigma: number | null;
   /** Process capability index Cpk relative to spec limits. */
   cpk: number | null;
+}
+
+/** The value at the typical condition: its run's, or the median of its Monte Carlo runs. */
+function typicalValue(vals: { r: RunResult; v: number | null }[]): number | null {
+  const nom = vals.find((x) => x.r.nominal) ?? vals[0];
+  if (!nom) return null;
+  if (nom.r.sub?.kind !== "mc") return nom.v;
+  const same = vals.filter((x) => x.r.sub?.kind === "mc" && x.r.corner === nom.r.corner && x.r.temperature === nom.r.temperature && x.r.supply === nom.r.supply && x.v !== null).map((x) => x.v as number).sort((a, b) => a - b);
+  if (!same.length) return null;
+  const h = same.length >> 1;
+  return same.length % 2 ? same[h] : (same[h - 1] + same[h]) / 2;
 }
 
 export function summarise(measurements: Measurement[], runs: RunResult[]): { rows: Summary[]; verdict: string; tone: "pass" | "fail" | "none"; specs: number; passing: number } {
@@ -1164,7 +1247,7 @@ export function summarise(measurements: Measurement[], runs: RunResult[]): { row
       n: nums.length,
       min: d ? d.min : null,
       max: d ? d.max : null,
-      typ: (vals.find((x) => x.r.nominal) ?? vals[0])?.v ?? null,
+      typ: typicalValue(vals),
       worst,
       passed: limited ? vals.length - failed : 0,
       failed,

@@ -723,6 +723,34 @@ test("Magic's netlist is read back as a subcircuit to simulate, renamed, with it
   assert.match(empty.summary, /wrote no extracted netlist/);
 });
 
+test("Magic's own subcircuits (standard cells placed in the cell) are renamed under the extraction's, so none meets the schematic's", () => {
+  // The schematic netlist defines the library's sky130_fd_sc_hd__inv_1 too (its own port order):
+  // ngspice keeps the first of two definitions, so Magic's would be dropped.
+  const pdk = loadPdk("sky130");
+  const text = `* NGSPICE file created from top.ext
+.subckt sky130_fd_sc_hd__inv_1 VGND VPWR A Y VPB VNB
+X0 Y A VGND VNB sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+X1 Y A VPWR VPB sky130_fd_pr__pfet_01v8 w=1 l=0.15
+.ends sky130_fd_sc_hd__inv_1
+
+.subckt top in out vdd vss
+Xsky130_fd_sc_hd__inv_1_0 vss vdd in out vdd vss sky130_fd_sc_hd__inv_1
+X2 out vss vss vss sky130_fd_pr__nfet_01v8 w=1 l=0.15
+C0 in out 0.2f
+.ends top
+.end
+`;
+  const pex = readMagicPexNetlist(text, "top", pdk)!;
+  assert.match(pex.spice, /^\.subckt top_signoff_pex__sky130_fd_sc_hd__inv_1 VGND VPWR A Y VPB VNB$/m);
+  assert.match(pex.spice, /^\.ends top_signoff_pex__sky130_fd_sc_hd__inv_1$/m);
+  assert.match(pex.spice, /^Xsky130_fd_sc_hd__inv_1_0 vss vdd in out vdd vss top_signoff_pex__sky130_fd_sc_hd__inv_1$/m);
+  assert.match(pex.spice, /^\.subckt top_signoff_pex in out vdd vss$/m);
+  // The package's device models keep their names.
+  assert.match(pex.spice, /^X2 out vss vss vss sky130_fd_pr__nfet_01v8 w=1 l=0.15$/m);
+  assert.match(pex.spice, /^X0 Y A VGND VNB sky130_fd_pr__nfet_01v8 w=0.65 l=0.15$/m);
+  assert.doesNotMatch(pex.spice, /^\.subckt sky130_fd_sc_hd__inv_1\b/m);
+});
+
 // ---------- the view configuration ----------
 
 test("view configuration: per-instance and per-cell views, netlisted without touching the schematic", () => {

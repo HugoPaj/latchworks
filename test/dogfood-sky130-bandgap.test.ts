@@ -221,7 +221,7 @@ test("MCP: analyses and specs on a named testbench, sources named as drawn, the 
   assert.ok(!tb.isError, tb.content[0].text);
   assert.equal(tb.structuredContent.testbench, "startup");
   assert.equal(tb.structuredContent.testbenches.length, 2);
-  const spec = await call("set_specs", { cell: "bgr", testbench: "startup", upsert: [{ name: "vfinal", analysis: "tran", kind: "final", signal: "vref" }] });
+  const spec = await call("set_specs", { cell: "bgr", testbench: "startup", upsert: [{ name: "vfinal", analysis: "tran", kind: "value", at: 1e-5, signal: "vref" }] });
   assert.ok(!spec.isError, spec.content[0].text);
   // Without a name: still the testbench that was being worked on before, with its own specs.
   const back = await call("set_specs", { cell: "bgr", upsert: [] });

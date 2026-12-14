@@ -251,7 +251,7 @@ test("a measurement that cannot be read says why, in plain words", () => {
   assert.match(why(m("tran", "max", { signal: "nowhere" })), /NOWHERE is not in the transient results/i);
   assert.match(why(m("tran", "delay", { signal: "y" })), /Choose the signal the delay starts from/);
   assert.match(why(m("tran", "freq", { signal: "vdd" })), /no two rising edges/);
-  assert.match(why(m("ac", "rise", { signal: "a" })), /cannot be read from/);
+  assert.match(why(m("ac", "rise", { signal: "a" })), /"Rise time" \(rise\) is read from the transient analysis, not the ac one/);
   // A noise measurement with no signal reads the output noise; every other kind without inputs says what is missing.
   for (const k of KINDS) for (const an of k.analyses) if (k.signal !== "noise") assert.ok(typeof measureAll([m(an, k.id)], ctx)[`m${next - 1}`].why === "string", `${k.id} without inputs explains itself`);
 });

@@ -45,7 +45,9 @@ Make risky changes in an experiment (below), not on the live design.
    `mismatch` (matching, at the selected corner) or `process`; `list_pdks` lists the modes a
    PDK offers (`monteCarloModes`). An oscillator with no time-varying source needs a kick:
    `ic: [{net, value}]` starts the transient there (`nodeset` guides the operating point),
-   and the run after layout keeps it. Check the OP table. Every amplifying device should be `sat`, and nothing
+   and the run after layout keeps it. To test start-up (a bandgap, a bias loop), power up with
+   `tran: {rampSupplies: 5e-6}` rather than `uic`: the supplies and every other DC source rise from 0 in the transient
+   while `op` and `dc` keep them, and `uic` starts every node, the supply too, at 0 V. Check the OP table. Every amplifying device should be `sat`, and nothing
    should sit in `triode` or `off` by accident. Pass `testbench` to `run_sim` when a cell
    defines multiple testbenches; `set_analyses` and `set_specs` with a new `testbench` name
    add one (a copy of the analyses, no specs) and edit it without changing which one later
@@ -213,6 +215,9 @@ Make risky changes in an experiment (below), not on the live design.
 - Measures read SI suffixes too: `at(v(out), 5n)`, and take a wave expression inside the
   call: `at(v(outp)-v(outn), 50n)`, `vmax(v(outp)-v(outn))`. An `op` spec takes one too
   (`"=(v(outp)+v(outn))/2"` for a common mode).
+- A source's current is the signal `i(VL)` (any analysis: `op`, `value` at a sweep point). Kind
+  `current` counts what a source delivers, so a load source on an output reads negative.
+- `duty` and `overshoot` are in per cent: a quarter is `min: 24, max: 26`, not 0.24.
 - A pulse takes `delay, rise, fall, width, period` or SPICE's `td, tr, tf, pw, per`; any
   other field is refused. A patch that removes a net a spec measures warns: repoint it.
 - A cell placed as a block keeps its own ideal parts, a 1 pF it was tested into too (also

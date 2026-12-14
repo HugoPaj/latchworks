@@ -15,6 +15,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { cleanNetName, uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
 import { connectivity } from "../core/model/connectivity.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
+import { measurementProblem } from "../app/src/model/specs.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, optNum, target, cellArg, cellOnTestbench, runtimeOf, replaceCell, presence } from "./mcp-core.ts";
 
 /** `edited` back on the testbench `base` was working on: editing a named testbench does not change which one later calls use. */
@@ -99,7 +100,7 @@ export const schematicTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const rt = server.runtime.get(t.key(cell.name));
     const d = describeCircuit(t.project, cell, t.env, { op: rt?.op?.devices ?? null, lint: rt?.lint ?? null });
-    const text = formatDigestText(d) + (STARTER_TEMPLATES.length && !cell.parts.length ? `\n\nEmpty cell. Start from a template (patch_schematic insert_template): ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}` : "");
+    const text = formatDigestText(d) + (STARTER_TEMPLATES.length && !cell.parts.length && !cell.views?.length ? `\n\nEmpty cell. Start from a template (patch_schematic insert_template): ${STARTER_TEMPLATES.map((x) => x.id).join(", ")}` : "");
     if (a.format === "json") return { json: d };
     if (a.format === "both") return { text, json: d };
     return { text };
@@ -204,6 +205,12 @@ export const schematicTools: ToolDef[] = [
         if (o.step !== undefined) sim.step = num(o.step, "tran.step");
         else if (o.stop !== undefined) sim.step = sim.stop / 1000;
         if (o.uic !== undefined) sim.uic = !!o.uic;
+        if (o.rampSupplies !== undefined) {
+          const t = num(o.rampSupplies, "tran.rampSupplies");
+          if (!(t >= 0)) throw new ToolError("tran.rampSupplies is the supplies' rise time in seconds: give 0 (off) or more.");
+          if (t > 0) sim.rampSupplies = t;
+          else delete sim.rampSupplies;
+        }
         if (o.maxStep !== undefined) sim.options = { ...(sim.options ?? {}), maxStep: num(o.maxStep, "tran.maxStep") };
       }
     }
@@ -292,12 +299,13 @@ export const schematicTools: ToolDef[] = [
         else fields[k] = numeric.includes(k) ? num(v, `${name}.${k}`) : v;
       }
       const i = specs.measurements.findIndex((m) => lower(m.name) === lower(name));
-      if (i >= 0) specs.measurements[i] = JSON.parse(JSON.stringify({ ...specs.measurements[i], ...fields }));
-      else {
-        const m = { id: uid("m"), ...fields, name } as Measurement;
-        if (!m.analysis || !m.kind) throw new ToolError(`New spec "${name}" needs analysis and kind.`);
-        specs.measurements.push(JSON.parse(JSON.stringify(m)));
-      }
+      const m = (i >= 0 ? { ...specs.measurements[i], ...fields } : { id: uid("m"), ...fields, name }) as Measurement;
+      if (!m.analysis || !m.kind) throw new ToolError(`New spec "${name}" needs analysis and kind.`);
+      // Refused here, not at the run: nothing is changed and the reply says what to use.
+      const problem = measurementProblem(m);
+      if (problem) throw new ToolError(`Spec "${name}": ${problem} Nothing was changed.`);
+      if (i >= 0) specs.measurements[i] = JSON.parse(JSON.stringify(m));
+      else specs.measurements.push(JSON.parse(JSON.stringify(m)));
     }
     if (a.matrix && typeof a.matrix === "object") specs.matrix = { ...specs.matrix, ...(a.matrix as SpecMatrix) };
     t.save(replaceCell(t.project, keepActive({ ...cell, specs }, base)));

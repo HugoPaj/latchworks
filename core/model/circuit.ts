@@ -597,13 +597,17 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
   // Every global supply used at any depth gets one automatic DC source, unless the cell already
   // drives that net from ground with its own voltage source (two would be a loop ngspice cannot
   // solve; the checks say which one is used).
+  const ownSupplies = new Set<string>();
   for (const key of ctx.supplies) {
-    if (ownSupplySource(top, supplyNetName(key, env.pdk))) continue;
+    const own = ownSupplySource(top, supplyNetName(key, env.pdk));
+    if (own) ownSupplies.add(own);
+    if (own) continue;
     top.push({ id: `supply_${key}`, source: "voltage", conn: { p: supplyNetName(key, env.pdk), n: "0" }, dc: { supply: key } });
   }
 
   const { analyses, options, acInput } = toAnalyses(cell.sim);
   const tn = cell.sim.tranNoise?.on && cell.sim.tran ? cell.sim.tranNoise : null;
+  const ramp = cell.sim.tran && cell.sim.rampSupplies && cell.sim.rampSupplies > 0 ? cell.sim.rampSupplies : 0;
   const stimulated = top.map((i) => {
     // An RF port chosen as the AC or noise input gets the unit stimulus too.
     if ("port" in i) return acInput && i.id === acInput && !i.ac ? { ...i, ac: { mag: 1, phase: 0 } } : i;
@@ -614,6 +618,12 @@ export function toCircuit(cell: Cell, env: Env): { circuit: Circuit; conn: Conne
     let out = ((acInput && i.id === acInput) || drivesPz) && !i.ac ? { ...i, ac: { mag: 1, phase: 0 } } : i;
     // Transient noise rides on the chosen DC source (see core/pole-zero.ts for the conversion).
     if (tn && i.id === tn.source && tn.density >= 0 && tn.fmax > 0) out = { ...out, trnoise: trnoiseFromDensity(tn.density, tn.fmax) };
+    // A power-up starts from 0 V everywhere: every DC source (the supplies, a cell's own supply
+    // source, bias and load voltages and currents) rises over the ramp, so no junction is biased
+    // by a source that is up before the supply. Waveform sources keep their own shape. Transient
+    // noise rides on a steady source only: a supply carrying it (the automatic one or the cell's
+    // own) is refused at the netlist (it has to ramp), any other keeps its level.
+    if (ramp && !out.pulse && !out.sine && !out.pwl && (!out.trnoise || out.id.startsWith("supply_") || ownSupplies.has(out.id))) out = { ...out, ramp };
     return out;
   });
 

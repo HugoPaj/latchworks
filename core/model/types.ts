@@ -217,6 +217,12 @@ export interface SimSettings {
   step: number;
   /** Transient: start from .ic initial conditions instead of solving DC operating point. */
   uic?: boolean;
+  /**
+   * Transient: every DC source (the automatic supplies, a supply source of the cell's own, bias
+   * and load sources) starts at 0 and reaches its level after this many seconds (a power-up, to
+   * test start-up); the operating point, DC, AC and noise keep the level.
+   */
+  rampSupplies?: number;
   op: boolean;
   /** DC sweep of a source or of temperature, optionally nested in a second sweep. */
   dc?: { on: boolean; second?: { on: boolean } & DcRange } & DcRange;
@@ -356,7 +362,7 @@ export interface Measurement {
   analysis: "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp" | "hb";
   /** Key of a kind in model/specs.ts, e.g. "rise", "delay", "bandwidth", "expr". */
   kind: string;
-  /** A net name, or a literal variable such as "i(vv1)"; for current and power, a source name. */
+  /** A net name, or a literal variable such as "i(vv1)" or "i(V1)" (a source named as drawn); for current and power, a source name. */
   signal?: string;
   /** Delay: the signal that starts the clock. */
   reference?: string;

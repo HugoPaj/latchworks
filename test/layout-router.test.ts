@@ -29,6 +29,7 @@ import {
   routeWidthOn,
   routingStack,
   runDrc,
+  sameNetBridges,
   runLvs,
   spacingBetween,
   symmetryAxisOf,
@@ -401,3 +402,35 @@ for (const pdk of PDKS) {
     void LAYER;
   });
 }
+
+test("a notch fill is the notch's own box: a wide, short gap does not grow into the next net's wire", () => {
+  // A PWM DAC beside its hardened macro: a 20 nm notch between two 1.15 µm-wide ground wires was
+  // filled with a 1.15 × 2.16 µm square across the supply's wire 0.3 µm above, shorting it to ground.
+  const pdk = loadPdk("sky130");
+  const rules = deriveRules(pdk);
+  const g = rules.grid ?? 5;
+  const base: LayoutCell = { name: "t", pdk: pdk.id, lambda: rules.lambda, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], refs: [], library: {}, notes: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules };
+  const shapes: LayoutRect[] = [
+    { id: "lo", layer: "MET2", x1: 0, y1: 0, x2: 1150, y2: 360, net: "0", role: "route" },
+    { id: "hi", layer: "MET2", x1: 0, y1: 380, x2: 1150, y2: 740, net: "0", role: "route" },
+    { id: "vdd", layer: "MET2", x1: 0, y1: 1030, x2: 360, y2: 3000, net: "vdd", role: "route" },
+  ];
+  const l = { ...base, shapes };
+  const notch = { rule: "notch", layer: "MET2" as LayerName, bbox: { x1: 0, y1: 360, x2: 1150, y2: 380 }, shapes: ["lo", "hi"], message: "", fix: "", severity: "error" } as unknown as Parameters<typeof sameNetBridges>[2][number];
+  const fill = sameNetBridges(l, [], [notch], "0", g);
+  assert.equal(fill.length, 1);
+  const drawn = applyRouteSegments(l, fill).shapes.filter((s) => !shapes.some((o) => o.id === s.id));
+  const minW = rules.minWidth.MET2 ?? 0;
+  const grow = Math.ceil(Math.max(0, minW - 20) / 2 / g) * g;
+  assert.deepEqual(drawn.map((s) => [s.x1, s.y1, s.x2, s.y2]), [[0, 360 - grow, 1150, 380 + grow]]);
+  // A fill that would land on another net's metal is not drawn at all.
+  const crowded = { ...base, shapes: [...shapes, { id: "x", layer: "MET2" as LayerName, x1: 1100, y1: 300, x2: 1500, y2: 1000, net: "x", role: "route" as const }] };
+  assert.deepEqual(sameNetBridges(crowded, [], [notch], "0", g), []);
+  // A square notch is drawn one grid step longer; another net just past the square, where that
+  // step lands, refuses the fill too.
+  const sq = { ...notch, bbox: { x1: 0, y1: 360, x2: minW, y2: 380 } };
+  assert.equal(20 + 2 * grow, minW, "the grown notch is minW square on SKY130's metal 2");
+  const next = { ...base, shapes: [...shapes.slice(0, 2), { id: "x", layer: "MET2" as LayerName, x1: minW + g, y1: 0, x2: minW + 400, y2: 740, net: "x", role: "route" as const }] };
+  assert.deepEqual(sameNetBridges(next, [], [sq], "0", g), []);
+  assert.equal(sameNetBridges({ ...next, shapes: next.shapes.map((s) => (s.id === "x" ? { ...s, x1: minW + 3 * g } : s)) }, [], [sq], "0", g).length, 1);
+});

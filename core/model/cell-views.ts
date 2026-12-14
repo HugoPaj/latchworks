@@ -113,11 +113,35 @@ export function verilogPorts(code: string): CellPort[] {
   });
 }
 
-/** Ports of the first `.subckt` (or the one `subckt` names) in SPICE text, without `param=value` tokens. */
+/** CDL's `*.PININFO name:I name:O name:B` (P and G the supplies) lines of a subcircuit, before any nested one. */
+function pinInfo(raw: string): Map<string, PinDir> {
+  const dirs = new Map<string, PinDir>();
+  const of: Record<string, PinDir> = { I: "in", O: "out", B: "inout", P: "power", G: "ground" };
+  for (const line of raw.split("\n").slice(1)) {
+    if (/^\s*\.subckt\b/i.test(line)) break;
+    const m = /^\s*\*+\s*\.?PININFO\s+(.*)$/i.exec(line);
+    if (!m) continue;
+    for (const tok of m[1].trim().split(/\s+/)) {
+      const at = tok.lastIndexOf(":");
+      const dir = at > 0 ? of[tok.slice(at + 1).toUpperCase()] : undefined;
+      if (dir) dirs.set(tok.slice(0, at).toLowerCase(), dir);
+    }
+  }
+  return dirs;
+}
+
+/**
+ * Ports of the first `.subckt` (or the one `subckt` names) in SPICE text, without `param=value`
+ * tokens: each with the direction a `*.PININFO` line gives it (as CDL and the hardened macro's
+ * XSPICE model write it), else guessed from its name.
+ */
 export function spicePorts(code: string, subckt?: string): CellPort[] {
   const list = parseSpiceSubckts(code);
   const chosen = (subckt ? list.find((s) => s.name.toLowerCase() === subckt.toLowerCase()) : undefined) ?? list[0];
-  if (chosen) return chosen.ports.filter((p) => !p.includes("=")).map((name) => ({ name, dir: dirFromName(name) }));
+  if (chosen) {
+    const info = pinInfo(chosen.raw);
+    return chosen.ports.filter((p) => !p.includes("=")).map((name) => ({ name, dir: info.get(name.toLowerCase()) ?? dirFromName(name) }));
+  }
   // A header without its .ends yet (being typed): read the line itself.
   const line = /^\s*\.subckt\s+(.*)$/im.exec(code);
   if (!line) return [];

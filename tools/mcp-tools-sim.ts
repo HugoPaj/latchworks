@@ -10,7 +10,7 @@ import { enabledAnalyses } from "../core/model/analyses.ts";
 import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
 import { chipScope } from "../core/chip-parts.ts";
 import type { PdkParam } from "../core/pdk.ts";
-import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
+import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, measurementNote, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { Cell, Measurement, Part, Project, SupplyLevel } from "../core/model/types.ts";
@@ -138,7 +138,9 @@ export function defaultSensitivityTargets(cell: Cell, env: Env, max = 24): { tar
   const pkg = devs.filter((d) => knobOf(d));
   // Pairs: exactly two of one size that share a net (a MOS gate or source; a passive's either pin).
   // A gate or source on a rail is no tie: two sinks of one size on ground are two knobs.
-  const shares = (a: Dev, b: Dev) => (a.kind === "nmos" || a.kind === "pmos" ? (a.conn.g === b.conn.g && !rails.has(a.conn.g)) || (a.conn.s === b.conn.s && !rails.has(a.conn.s)) : Object.values(a.conn).some((n) => Object.values(b.conn).includes(n) && !rails.has(n)));
+  // A MOS capacitor or dummy switch (drain on source) pairs only with another one.
+  const shorted = (d: Dev) => d.conn.d !== undefined && d.conn.d === d.conn.s;
+  const shares = (a: Dev, b: Dev) => (a.kind === "nmos" || a.kind === "pmos" ? shorted(a) === shorted(b) && ((a.conn.g === b.conn.g && !rails.has(a.conn.g)) || (a.conn.s === b.conn.s && !rails.has(a.conn.s))) : Object.values(a.conn).some((n) => Object.values(b.conn).includes(n) && !rails.has(n)));
   const pairs: [Dev, Dev][] = [];
   const paired = new Set<string>();
   for (const group of [mos, pkg]) {
@@ -298,6 +300,7 @@ export const simTools: ToolDef[] = [
       ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passOf(m) } : {}),
       ...("worstRun" in meas && meas.worstRun[m.name] ? { run: meas.worstRun[m.name] } : {}),
       ...(meas.why[m.name] ? { why: meas.why[m.name] } : {}),
+      ...(measurementNote(m, meas.values[m.name] ?? null) ? { note: measurementNote(m, meas.values[m.name] ?? null) } : {}),
     }));
     presence(server, cell, [], "probe");
     const lp = sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(r.plots, cell, t.env, sim)) : null;

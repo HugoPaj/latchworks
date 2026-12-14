@@ -11,6 +11,7 @@ import { enabledAnalyses } from "./model/analyses.ts";
 import { runChecks, type Issue } from "./model/checks.ts";
 import { connectivity, type Connectivity } from "./model/connectivity.ts";
 import { cellPorts, localPins, supplyNetName, type Env } from "./model/symbols.ts";
+import { defaultCellView } from "./model/cell-views.ts";
 import { cleanNetName, type Cell, type Part, type Project, type Volt } from "./model/types.ts";
 
 export interface DigestCompactIssue {
@@ -52,6 +53,8 @@ export interface CircuitDigest {
   op?: { device: string; region?: string; values: Record<string, number> }[];
   lint?: { errors: number; warnings: number; findings: { severity: string; rule: string; device?: string; message: string }[] };
   otherCells: string[];
+  /** The cell's views (SPICE, extracted, behavioural); `default` the one a block netlists when the cell has no schematic. */
+  views?: { id: string; kind: string; subckt?: string; default?: boolean }[];
 }
 
 export interface DigestOptions {
@@ -359,6 +362,7 @@ export function describeCircuit(project: Project, cell: Cell, env: Env, opts: Di
     })),
     checks: { errors: issues.filter((i) => i.severity === "error").length, warnings: issues.filter((i) => i.severity === "warning").length, issues: issues.slice(0, max).map((i) => compactIssueDigest(i, cell)) },
     otherCells: project.cells.filter((c) => c.id !== cell.id).map((c) => c.name),
+    ...(cell.views?.length ? { views: cell.views.map((v) => ({ id: v.id, kind: v.kind, ...(v.subckt ? { subckt: v.subckt } : {}), ...(v.id === defaultCellView(cell)?.id ? { default: true } : {}) })) } : {}),
   };
   const ops = opts.op ? (opts.op instanceof Map ? [...opts.op.values()] : opts.op) : null;
   if (ops?.length) {
@@ -387,6 +391,7 @@ export function formatDigestText(d: CircuitDigest): string {
   L.push(`Supplies: ${Object.entries(d.pdk.supplies).map(([k, v]) => `${k}=${v} V`).join(", ")}${d.otherCells.length ? ` · other cells: ${d.otherCells.join(", ")}` : ""}`);
   if (Object.keys(d.vars).length) L.push(`Vars: ${Object.entries(d.vars).map(([k, v]) => `${k}=${v}`).join(", ")}`);
   if (d.ports.length) L.push(`Ports: ${d.ports.map((p) => `${p.name}(${p.dir})`).join(", ")}`);
+  if (d.views?.length) L.push(`Views: ${d.views.map((v) => `${v.id} (${v.kind}${v.subckt ? `, .subckt ${v.subckt}` : ""})${v.default ? ": a block of this cell netlists it, the cell having no schematic" : ""}`).join("; ")}`);
   L.push(`## Devices (${d.devices.length}) · ${d.nets.count} nets`);
   for (const dv of d.devices) {
     const params = dv.params ? Object.entries(dv.params).filter(([k]) => ["w", "l", "nf", "m"].includes(k) || dv.kind === "block").map(([k, v]) => `${k}=${fmtParam(v)}`).join(" ") : "";

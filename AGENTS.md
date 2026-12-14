@@ -699,7 +699,9 @@ extraction that keeps a schematic net inside (Magic's brings out the layout's pi
 `backAnnotate` add that node to its ports, on the net of that name (`innerNodes`: a net Magic's
 resistance pass split into `y.t0`, `y.n1`, … on its most-connected node), so specs, plots, `.ic` and
 `.nodeset` read it after layout; a placed hardened macro is written into the extraction as an instance of its block's model on
-the nets at its pins, `PexResult.macros`, and `backAnnotate` drops that block from the parent),
+the nets at its pins, `PexResult.macros`, and `backAnnotate` drops that block from the parent; the extraction brings out every
+net such a macro, or a standard cell placed in the cell, shares with the rest of the circuit (`backAnnotatePorts`' `held`: a
+bench source driving only the macro's clock), which ports counted from the laid-out devices alone would keep inside),
 `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
 `comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
@@ -747,7 +749,7 @@ is written as that many copies (`m`) with the islands' own SA/SB (`LdeDevice.isl
 `test/back-annotation-engine.test.ts` shows the delay growing through ngspice,
 `test/post-layout-engine.test.ts` runs `cli sim --post-layout` (`postLayout` in `tools/cli.ts`: the
 cell's saved layout, the core of one in a harness or inside a pad ring, else a generated one, placing the saved layouts
-of the cells its blocks use, `blockLayouts`; a block the run simulates on an extracted view, an
+of the cells its blocks use and the project's hardened macros, `blockLayouts`, whose files Magic's extraction is handed; a block the run simulates on an extracted view, an
 author's own extraction, is left out of a generated layout and keeps its view; by default (`--pex distributed`)
 it simulates the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's
 terminal joins every finger of its own diffusion of the net, or the poly over each gate finger, so a
@@ -764,9 +766,14 @@ and the fast budget; Magic's SKY130 deck orders the MIM plane after the metals a
 plate's strap over the bottom plate again, about 46 fF on a 22 µm capacitor).
 `--pex magic` simulates the
 package's Magic extraction, `core/signoff-pex.ts`, which refuses a layout with a device cell Magic
-leaves a terminal of open, `magicPexUnextracted`; the job extracts capacitance only first
-(`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`ext2sim`, `extresist`, `ext2spice
-extresist on`; `extract do resistance` alone writes none; that pass writes every device's substrate
+leaves a terminal of open, `magicPexUnextracted`, and one that places a hardened macro (`magicPexMacros`: Magic
+gives it at transistor level, its standard cells' inner nodes held at the top by negative corrections only; the
+built-in extraction keeps it as its model); every subcircuit of Magic's netlist other than the top is renamed under
+the extraction's name (a standard cell's `.subckt` would meet the schematic's own); the job extracts capacitance only first
+(`MAGIC_PEX_CAP_OUT`), then with the wire resistance network (`extract do resistance` before
+`extract all`, `ext2spice extresist on`; the older ext2sim and `extresist` give the same network but
+crash Magic 8.3.709 on an NMOS dummy finger, whose gate, source and drain are on the substrate's net;
+that pass writes every device's substrate
 terminal as the node `error`, which `withLostTerminals` takes from the first netlist's same device,
 refusing the run when it cannot), and `readMagicPexRun` adopts the first netlist,
 saying it has no wire resistance, when Magic's resistance pass crashes, as Magic 8.3.709 does on a
@@ -950,7 +957,8 @@ editor, results dock and Layout too); the split view keeps one frame.
 
 Interactive routing and editing (pure, in `core/`): `pushViaStack` and `addRouteSegment` put an
 N x M array of cuts under a wide wire (`cutsAcross`, `cutBetween`). `core/layout-router.ts`
-(re-exported by `layout.ts`) holds the routing aids:
+(re-exported by `layout.ts`) holds the routing aids (a route that stops just short of its own net's metal fills
+the notch with exactly the notch's box, never onto another net's metal: `sameNetBridges`):
 - `drdSnapAndHalos`: the other nets' spacing halos around a moving box, and the box snapped to
   exactly the minimum spacing.
 - `assistRoute`: A* on the track lattice of the package's metal stack (`routingStack`), with via
@@ -1328,6 +1336,37 @@ Tests: `test/inductor-device.test.ts`, `test/inductor-engine.test.ts` (every IHP
 four turns, at 2 µm, centre-tapped and beside a transistor; other turns or diameter, or a centre
 tap on the wrong net, failing KLayout LVS).
 
+## Power-up tests and spec checks
+
+`SimSettings.rampSupplies` (Transient → Supply ramp; MCP `set_analyses` `tran.rampSupplies`) powers a
+transient up: every DC source (the automatic supplies, a supply source of the cell's own, bias and
+load sources; not a pulse, sine or PWL, nor one carrying transient noise other than a supply, which
+is refused) is written `dc V pwl(0 0 t V)` (`SourceInstance.ramp`, set in `toCircuit`; `sourceLine` in
+`core/netlist.ts`), so the transient starts at 0 everywhere (no junction biased by a load source up
+before the supply) and the operating point, DC, AC and noise keep the level, and a supply corner or
+sweep moves both. A start-up test is that, not `uic`,
+whose start is not physical (every node without an `.ic`, the supply too, starts at 0 V): the lint
+reports a transient SOA peak in the first steps of a `uic` run as a warning that says so, unless
+the rest of the run overstresses on its own (`peak` in `core/analog-lint.ts`); a PWL on a supply net drawn by hand is a rail at its final
+level. The lint finds self-biased loops and their start-up injectors before the saturation rule, so
+the transistor driving an injector's gate (the start-up's switch, in triode by design) is info, and
+neither it nor the injector counts as a mirror copy (`startupDevice`).
+`measurementProblem` in `app/src/model/specs.ts` says why a spec cannot be measured (an unknown kind,
+with the one meant: `pp` is `pkpk`; a kind its analysis does not give: `op` for a voltage at the
+operating point); MCP `set_specs` refuses such a spec and changes nothing, and a run says the same.
+A spec names a supply by its key (`core`), its results name or its net, and a net signal names a
+source's current as drawn, `i(VL)` or `i(core)` (`sourceCurrentNames`: `i(vvl)` in the results). A
+"Supply current" or power counts what a source delivers, so a load reads negative; when only the
+sign fails, MCP `run_sim` gives the measurement a `note` (`sourceSignNote`), as it does a per-cent
+measurement (duty, overshoot) whose limits read as fractions (`percentScaleNote`; `measurementNote` gives
+either). A matrix's typical value
+is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). Tests:
+`test/dogfood-bandgap.test.ts`, `test/dogfood-bandgap-engine.test.ts` (a GF180MCU bandgap powering
+up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and
+`test/dogfood-beta-multiplier-engine.test.ts` (a SKY130 beta multiplier powering up with its load
+source, its mirrors matched with NMOS dummies through Magic's wire resistance), and
+`test/dogfood-pwm-dac.test.ts` (a hardened PWM's XSPICE view as a cell, a duty-cycle spec given as a fraction).
+
 ## Interactive tuning
 
 `app/src/model/tuning.ts` (pure: the open cell's tunables (variables, device parameters, passive
@@ -1532,7 +1571,8 @@ macro's ground may differ from the parent's. `core/digital-cosim.ts` (pure) comp
 cell's `function` through `parseLibertyBool` / `evalLibertyBool` / `libertyTruthTable`; `d_dff` and
 `d_dlatch` from `ff` / `latch`, clock gates as a latch and a gate, tie cells as pull-ups; physical
 cells left out, anything else refused); `hardenDigitalBlock` with `xspice` writes it as
-`files.xspice` / `xspiceModelFile` (`checkMacroXspiceModel`; not in the content hash). Tests:
+`files.xspice` / `xspiceModelFile` (`checkMacroXspiceModel`; not in the content hash), each port's direction on
+`*.PININFO` lines as CDL writes them, which `spicePorts` reads, so a cell made from the view gets input and output pins. Tests:
 `test/digital-cosim-isolation.test.ts` (the ngspice runs skip without ngspice).
 read by `core/addons.ts` (pure: `addonSource`, `checkAddonArchive`, `safeEntryPath`,
 `safeLinkTarget`, `AddonStatus`), `core/addons-node.ts` (`listAddons`, `installAddon`,

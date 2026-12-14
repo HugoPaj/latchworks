@@ -485,7 +485,7 @@ export interface PostLayout {
  * break; `distributed` draws each net as an RC network instead of one R) or by the package's
  * Magic deck. Throws with what to do when Magic cannot run.
  */
-export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob } = {}): PostLayout {
+export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?: typeof runSignoffJob; dir?: string } = {}): PostLayout {
   const pdk = env.pdk as LoadedPdk;
   const saved = cell.layout;
   // A block the run simulates on an extracted view is after layout already (an author's own
@@ -509,7 +509,12 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   // A cell with no layout of its own (a testbench around a block) is generated with each block's
   // saved layout in place (its core), so the run sees the layout that block is signed off with.
   const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
-  const layout = saved ? coreOf(saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(blocks.length ? { blockLayouts: Object.fromEntries(blocks.map((c) => [baseSubcktName(c), coreOf(c.layout!)])) } : {}) });
+  // A block that is a hardened macro of the project (its folder's macros/) is placed as the macro.
+  const macros = !saved && opts.dir ? projectMacroCells(opts.dir, pdk).cells : {};
+  const blockLayouts = { ...macros, ...Object.fromEntries(blocks.map((c) => [baseSubcktName(c), coreOf(c.layout!)])) };
+  const layout = saved ? coreOf(saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(Object.keys(blockLayouts).length ? { blockLayouts } : {}) });
+  // The macros it places hand their GDS and CDL to Magic's extraction.
+  if (opts.dir) provideMacroFiles(opts.dir, layout, pdk);
   const from: PostLayout["summary"]["layout"] = saved ? (saved.chip ? "pad ring core" : saved.harness ? "harness core" : "saved") : "generated";
   // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
   const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
@@ -580,7 +585,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       let transform: ((c: Circuit) => Circuit) | undefined;
       let post: PostLayout | undefined;
       if (a.flags["post-layout"]) {
-        post = postLayout(cell, env, { pex: pexKind });
+        post = postLayout(cell, env, { pex: pexKind, dir: a.dir });
         transform = post.transform;
       }
       // The testbench's saved view configuration is applied by planRuns, as in the app.

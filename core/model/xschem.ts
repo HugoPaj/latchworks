@@ -111,6 +111,8 @@ export function xschemAnalyses(cell: Cell, env: Env): { lines: string[]; notExpo
       notExported.push(`the parameter sweep of ${s.target} (a device size cannot be stepped from the simulation commands)`);
     }
   }
+  if (sim.tran && sim.rampSupplies && sim.rampSupplies > 0) notExported.push(`the supply ramp (${fmt(sim.rampSupplies)} s): the sources start at their DC level`);
+  if (sim.tran && sim.tranNoise?.on) notExported.push(`transient noise on ${sim.tranNoise.source}`);
   if (sim.mc?.on) {
     lines.push(`* Monte Carlo, ${sim.mc.runs} runs, seed ${sim.mc.seed}: choose the PDK's statistical models in the corner block and repeat the run.`);
     notExported.push(`Monte Carlo (${sim.mc.runs} runs)`);
