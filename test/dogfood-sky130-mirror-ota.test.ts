@@ -113,9 +113,12 @@ test("a mirror's copy built from its diode's finger width keeps the ratio exact"
 test("an argument a tool does not take names the tool that does its work", async () => {
   const server = await createMcpServer({ project: otaProject(pdk), appLink: false, log: () => {} });
   const call = async (name: string, args: Record<string, unknown>) => (await handleJsonRpc(server, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } as JsonRpcMessage)) as { result: { isError?: boolean; content: { text: string }[] } };
-  const post = await call("run_sim", { cell: "ota", postLayout: true });
+  const post = await call("run_sim", { cell: "ota", afterLayout: true });
   assert.ok(post.result.isError);
-  assert.match(post.result.content[0].text, /does not take the argument postLayout .*generate_and_verify_layout with simulate: true/);
+  assert.match(post.result.content[0].text, /does not take the argument afterLayout .*postLayout: true.*generate_and_verify_layout with simulate: true/);
+  const mode = await call("run_sim", { cell: "ota", pexMode: "lumped" });
+  assert.ok(mode.result.isError);
+  assert.match(mode.result.content[0].text, /pexMode chooses the extraction of a post-layout run: add postLayout: true/);
   const create = await call("patch_schematic", { cell: "new", create: true, ops: [] });
   assert.match(create.result.content[0].text, /creates a cell that does not exist yet/);
   // Another tool's argument: named with the tools that take it.

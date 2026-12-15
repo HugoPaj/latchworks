@@ -66,4 +66,17 @@ test("wired the right way round it meets its specs, and loses a little bandwidth
   assert.equal(lay.lvs.clean, true);
   const ugf = (lay.prePost.rows as { name: string; pct: number; passPost: boolean }[]).find((r) => r.name === "UGF")!;
   assert.ok(ugf.pct < 0 && ugf.pct > -20 && ugf.passPost, JSON.stringify(ugf));
+  // run_sim after layout simulates the same extraction of the session's layout: the same figures.
+  const after = await call(server, "run_sim", { cell: "ota", postLayout: true });
+  assert.equal(after.postLayout.layout, "session");
+  assert.equal(after.postLayout.extraction, "distributed");
+  assert.match(after.postLayout.text, /session's layout \(not saved\)/);
+  const postUgf = (after.measurements as Measured[]).find((x) => x.name === "UGF")!.value!;
+  assert.ok(Math.abs(postUgf / (ugf as unknown as { post: number }).post - 1) < 1e-3, `${postUgf} vs ${JSON.stringify(ugf)}`);
+  assert.equal(after.op, undefined, "no devices' table after layout");
+  // The lint reads the schematic's devices: it simulates again rather than read the post-layout plots.
+  const relint = await call(server, "run_analog_lint", { cell: "ota" });
+  assert.deepEqual((relint.findings as { severity: string }[]).filter((f) => f.severity !== "info"), []);
+  const lumped = await call(server, "run_sim", { cell: "ota", postLayout: true, pexMode: "lumped" });
+  assert.equal(lumped.postLayout.extraction, "lumped");
 });

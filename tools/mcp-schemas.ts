@@ -363,7 +363,9 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       supply: S.str("Every supply at this end of its range, as run_specs_matrix runs it (default nom).", { enum: ["min", "nom", "max"] }),
       measures: S.arr(S.str("Extra measurement expression such as '=vmax(out)-vmin(out)' or 'tran: tr = rise(out)'."), "Extra measurements for this run only."),
       signals: S.arr(S.str("Signal name."), "Signals to summarize (nets such as out, or vectors such as i(vsupply_core))."),
-      op: S.bool("Also compute the DC operating point (default true)."),
+      op: S.bool("Also compute the DC operating point (default true; the devices' table is the schematic's, so a post-layout run gives the nodes' voltages only)."),
+      postLayout: S.bool("Simulate after layout, as cli sim --post-layout does: the extraction of the session's layout, else the saved one (the core of one in a pad ring or harness), else a generated one, in place of the laid-out devices. generate_and_verify_layout with simulate: true compares before and after."),
+      pexMode: S.str("The extraction a postLayout run simulates (default distributed: each net an RC network; lumped: one R and C per net; magic: the package's Magic deck).", { enum: ["distributed", "lumped", "magic"] }),
     }),
   },
   run_specs_matrix: {
@@ -374,6 +376,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       experiment: EXPERIMENT,
       testbench: TESTBENCH,
       matrix: MATRIX_SCHEMA,
+      engine: S.str("Simulator engine for this matrix (default: the cell's).", { enum: [...SIMULATOR_ENGINES] }),
       maxRuns: S.num("Refuse matrices larger than this (default 300)."),
     }),
   },
@@ -668,6 +671,16 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       ["op"],
     ),
   },
+  import_xschem: {
+    title: "Import xschem",
+    description: "Imports xschem schematics into the project as cells, as cli import-xschem does: the package's symbols and variants, standard cells as imported subcircuits, a testbench's .control analyses, an instance's spice_sym_def as a view. Give paths (.sch files or folders of them, relative to the project folder; the symbols they place are found beside them, then in lib folders) or sources (each file's text by its name, for an agent on another computer). A cell the project already has is refused. Returns the cells made and what was left out or changed (warnings).",
+    inputSchema: S.obj({
+      paths: S.arr(S.str("A .sch file or a folder of them (relative paths start at the project folder)."), "The schematics to import."),
+      lib: S.arr(S.str("A folder of .sym files inside the project folder."), "Where to look for the symbols the schematics place that were not given."),
+      sources: S.map("string", "File name -> its text, e.g. {\"amp.sch\": \"v {xschem version=3.4.5 ...\"}; .sym files and included netlists by the name the schematic uses."),
+      experiment: EXPERIMENT,
+    }),
+  },
   import_gds: {
     title: "Import GDS",
     description: "Reads a GDSII or OASIS file onto the PDK's layout layers, as the layout editor's Import GDS does: mapped layers become editable shapes, placements stay placements, labels become pins, and the built-in DRC runs. Returns the layer report (unmapped layers, whose shapes are kept as drawn and whose labels are lost, each with what to do; derived layers the export makes again), the counts and the DRC findings. Without into it only reports (pdk picks the package, default the project's). With into=<cell> the imported layout becomes that cell's session layout (render_view_svg, edit_layout, export_design use it) and LVS runs against its schematic; save=true also stores it as the cell's layout in the project. Give the file as a path (relative paths start at the project folder) or as gdsBase64.",
@@ -725,6 +738,19 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       outDir: S.str("Folder for the macro's files, SPEF, report and SDF (must stay inside the project or configured --out folder). A relative path starts at the output folder (--out, else <project>/tapeout)."),
       save: S.bool("Write macros/<top>/ (files and macro.json) into the project folder."),
       signoff: S.bool("Then sign the saved macro off with the package's DRC and LVS decks (as signoff_macro); needs save. ok is false unless every deck is clean."),
+    }),
+  },
+  signoff: {
+    title: "Sign off layout",
+    description: "Runs the PDK's foundry decks (Magic, KLayout, Netgen) on the cell's layout as it stands, as cli signoff does: the session's layout (edits, a pad ring, fill), else the saved one, else a generated one. By default every DRC, LVS and antenna deck, and density too on a die, with fill or on a chip with its pad ring (density limits are the whole chip's); checks picks some. dieUm and fill apply to this run only. Returns the built-in DRC and LVS, each deck's summary and its first findings placed on the layout with what to do, and clean. A deck whose inputs match an earlier finished run is not run again (cache: false runs it).",
+    inputSchema: S.obj({
+      cell: CELL,
+      experiment: EXPERIMENT,
+      checks: S.str("Comma-separated checks, e.g. drc-magic,lvs-netgen (default: every DRC, LVS and antenna deck of the package; density as above)."),
+      dieUm: S.num("Check on a square die of this side (µm) around the layout: its boundary, and the density decks."),
+      fill: S.bool("Add dummy fill for this run, as cli signoff --fill (add_fill with save: true keeps it)."),
+      timeoutMinutes: S.num("Minutes each deck may run (default 60; a whole chip with fill takes longer)."),
+      cache: S.bool("Reuse a deck's earlier run when its inputs are the same (default true)."),
     }),
   },
   signoff_macro: {
@@ -910,7 +936,7 @@ const editDistance = (a: string, b: string): number => {
 
 /** Arguments agents give one tool that another does the work of, keyed by tool, then the argument's letters in lower case. */
 const MISPLACED_ARGS: Record<string, Record<string, string>> = {
-  run_sim: Object.fromEntries(["postlayout", "pex", "afterlayout"].map((k) => [k, "For figures after layout, call generate_and_verify_layout with simulate: true (the specs before and after layout, with the deltas)."])),
+  run_sim: Object.fromEntries(["pex", "afterlayout", "extraction"].map((k) => [k, "run_sim simulates after layout with postLayout: true (pexMode chooses the extraction); generate_and_verify_layout with simulate: true gives the specs before and after layout, with the deltas."])),
   patch_schematic: { create: "patch_schematic creates a cell that does not exist yet: give its name as cell alone." },
   // Other tools' list verbs (set_specs' upsert): this one takes an action and the list.
   set_layout_constraints: Object.fromEntries(["upsert", "add", "set", "items", "constraint", "update"].map((k) => [k, 'set_layout_constraints takes action ("add", "update", "replace", "remove" or "clear") and constraints: [...] (ids for remove).'])),
@@ -1095,6 +1121,26 @@ export function missingArgs(schema: Record<string, unknown> | undefined, value: 
  * values it may take: "matrix.supplies[0] = 3 (one of min, nom, max)". A value the tool would
  * otherwise drop silently is refused instead.
  */
+/**
+ * `value` with each enum value in the schema's own spelling: `badEnumArgs` takes "LUMPED" for
+ * "lumped", so a tool comparing with === reads what was meant instead of falling to its default.
+ */
+export function canonicalEnums(schema: Record<string, unknown> | undefined, value: unknown): unknown {
+  if (!schema || value === null || value === undefined) return value;
+  if (Array.isArray(schema.enum)) {
+    if (typeof value !== "string") return value;
+    const hit = (schema.enum as unknown[]).find((e) => typeof e === "string" && e.toLowerCase() === value.toLowerCase());
+    return hit ?? value;
+  }
+  if (Array.isArray(value)) {
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.map((v) => canonicalEnums(items, v)) : value;
+  }
+  if (typeof value !== "object" || schema.type !== "object") return value;
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, props[k] ? canonicalEnums(props[k], v) : v]));
+}
+
 export function badEnumArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
   if (!schema || value === null || value === undefined) return [];
   if (Array.isArray(schema.enum)) {

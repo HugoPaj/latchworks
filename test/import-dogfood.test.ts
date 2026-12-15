@@ -7,10 +7,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { postLayout, runCli, writeProjectDir } from "../tools/cli.ts";
+import { createMcpServer, handleJsonRpc, type JsonRpcMessage } from "../tools/mcp-server.ts";
+import { readXschemFiles } from "../tools/xschem-import.ts";
 import { importXschem } from "../core/model/xschem.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { runChecks } from "../core/model/checks.ts";
@@ -177,6 +179,50 @@ test("CLI: import-xschem reads the netlist an instance includes from beside the 
     const g = await runCli(["import-gds", gds, "--project", proj, "--into", "inv", "--save"]);
     assert.match(g.stdout, /saved as the layout of inv/);
     assert.ok(JSON.parse(readFileSync(join(proj, "cells", "inv.cell.json"), "utf8")).layout.shapes.length > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP import_xschem: the same import from the project folder or from text; a path outside, a clash and nothing given are refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-import-"));
+  try {
+    const proj = join(dir, "proj");
+    writeProjectDir(proj, { format: "latchworks.project/0", name: "p", pdk: { id: sky.id, version: sky.version }, corner: sky.simulator.ngspice.defaultCorner, cells: [] });
+    mkdirSync(join(proj, "xschem"));
+    mkdirSync(join(proj, "mag"));
+    const inv = `${SCH}C {devices/ipin.sym} 0 0 0 0 {name=p1 lab=in}\nC {devices/opin.sym} 200 0 0 0 {name=p2 lab=out}\n`;
+    const sym = "v {xschem version=3.4.5 file_version=1.2}\nK {type=subcircuit}\nB 5 -2.5 -2.5 2.5 2.5 {name=in dir=in}\nB 5 97.5 -2.5 102.5 2.5 {name=out dir=out}\n";
+    writeFileSync(join(proj, "xschem", "inv.sch"), inv);
+    writeFileSync(join(proj, "xschem", "inv.sym"), sym);
+    writeFileSync(join(proj, "xschem", "bench.sch"), `${SCH}C {inv.sym} 0 0 0 0 {name=x1 schematic=inv_parax.sim spice_sym_def="tcleval(.include [file normalize ../mag/inv.sim.spice])"}\n`);
+    writeFileSync(join(proj, "mag", "inv.sim.spice"), "* NGSPICE file created from inv_parax.ext - technology: sky130A\n.subckt inv_parax in out\nR0 in out 1k\n.ends\n");
+    writeFileSync(join(dir, "outside.sch"), inv);
+    const server = await createMcpServer({ projectDir: proj, appLink: false, log: () => {} });
+    let id = 1;
+    const call = async (args: Record<string, unknown>) => ((await handleJsonRpc(server, { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "import_xschem", arguments: args } } as JsonRpcMessage)) as { result: { isError?: boolean; content: { text: string }[]; structuredContent: any } }).result;
+    const none = await call({});
+    assert.ok(none.isError);
+    assert.match(none.content[0].text, /Give the \.sch files to import/);
+    const out = await call({ paths: [join(dir, "outside.sch")] });
+    assert.ok(out.isError);
+    assert.match(out.content[0].text, /outside the project folder.*sources/);
+    const r = await call({ paths: ["xschem"] });
+    assert.ok(!r.isError, r.content[0].text);
+    assert.deepEqual(r.structuredContent.cells.map((c: { name: string }) => c.name).sort(), ["bench", "inv"]);
+    // As the CLI: the netlist the bench's instance includes is the cell's extracted view, saved in the folder.
+    const saved = JSON.parse(readFileSync(join(proj, "cells", "inv.cell.json"), "utf8"));
+    assert.deepEqual(saved.views.map((v: { name: string; kind: string }) => [v.name, v.kind]), [["inv_parax", "extracted"]]);
+    const again = await call({ paths: ["xschem/inv.sch"] });
+    assert.ok(again.isError);
+    assert.match(again.content[0].text, /already has "inv"/);
+    // From text alone (an agent on another computer).
+    const text = await call({ sources: { "inv2.sch": inv, "lib/x.sym": sym } });
+    assert.ok(!text.isError, text.content[0].text);
+    assert.deepEqual(text.structuredContent.cells.map((c: { name: string }) => c.name), ["inv2"]);
+    const bad = await call({ sources: { "../evil.sch": inv } });
+    assert.ok(bad.isError);
+    assert.match(bad.content[0].text, /relative path ending in \.sch/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -408,4 +454,15 @@ Final result: Netlists do not match.
   assert.ok(msgs.includes("The layout has pins the schematic does not: right_cap."), msgs.join("\n"));
   assert.ok(msgs.includes("The schematic has pins the layout does not: vss."), msgs.join("\n"));
   assert.match(r.findings.find((f) => /layout has pins/.test(f.message))!.fix, /a label alone names a net without making it a pin/);
+});
+
+test("xschem import: a broken link in the folder is passed over, not a failed import", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-import-"));
+  try {
+    writeFileSync(join(dir, "inv.sch"), `${SCH}C {devices/ipin.sym} 0 0 0 0 {name=p1 lab=in}\n`);
+    symlinkSync(join(dir, "nowhere.sym"), join(dir, "stale.sym"));
+    assert.deepEqual(Object.keys(readXschemFiles([dir])), ["inv.sch"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

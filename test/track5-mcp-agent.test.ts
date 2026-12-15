@@ -12,6 +12,7 @@ import { describeCircuit, detectAnalogMotifs, ExperimentManager, formatDigestTex
 import { renderLayoutSvg, renderPlotSvg, renderSchematicSvg } from "../core/agent-svg.ts";
 import { generateLayoutFromCell, runDrc } from "../core/layout.ts";
 import { loadPdk } from "../core/pdk-node.ts";
+import { signoffChecks } from "../core/signoff.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { connectivity } from "../core/model/connectivity.ts";
 import { runChecks } from "../core/model/checks.ts";
@@ -299,8 +300,8 @@ test("MCP in-process: initialize, tools, resources, prompts and errors", async (
 
   const tools = (await rpc(server, "tools/list")).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
   const names = tools.map((t) => t.name);
-  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring", "harness", "get_layout_constraints", "set_layout_constraints", "patch_layout", "inspect_layout_digest", "layout_experiment", "rf_layout", "em_extract", "signoff_macro", "import_gds"]) assert.ok(names.includes(n), n);
-  assert.equal(names.length, 38);
+  for (const n of ["list_pdks", "get_pdk_devices", "describe_circuit", "render_view_svg", "patch_schematic", "set_analyses", "set_specs", "run_sim", "run_specs_matrix", "size_with_gmid", "optimize_circuit", "analyze_sensitivity_and_noise", "run_analog_lint", "generate_and_verify_layout", "rank_parasitic_nets", "edit_layout", "check_density", "add_fill", "run_digital_flow", "build_tapeout_bundle", "export_design", "migrate_pdk", "experiment", "diff_versions", "review_comments", "pad_ring", "harness", "get_layout_constraints", "set_layout_constraints", "patch_layout", "inspect_layout_digest", "layout_experiment", "rf_layout", "em_extract", "signoff_macro", "import_gds", "signoff", "import_xschem"]) assert.ok(names.includes(n), n);
+  assert.equal(names.length, 40);
   assert.deepEqual(TOOL_NAMES, names);
   const checkStrictSchema = (node: Record<string, unknown>, path: string) => {
     assert.equal(typeof node.type, "string", `${path} must have a single string type`);
@@ -451,7 +452,7 @@ test("MCP stdio transport: newline-delimited and Content-Length framing", async 
   const body2Start = Buffer.byteLength(out.slice(0, start));
   const framed = JSON.parse(Buffer.from(out).subarray(body2Start, body2Start + Number(m[1])).toString());
   assert.equal(framed.id, 2);
-  assert.equal(framed.result.tools.length, 38);
+  assert.equal(framed.result.tools.length, 40);
   const afterFramed = Buffer.from(out).subarray(body2Start + Number(m[1])).toString();
   const m2 = /Content-Length: (\d+)\r\n\r\n/.exec(afterFramed)!;
   assert.ok(m2, afterFramed);
@@ -673,4 +674,50 @@ test("MCP layout tools: save=true persists cell.layout and a fresh server falls 
   const dens = (await callTool(s3, "check_density", {})).structuredContent;
   assert.ok(Array.isArray(dens.layers));
   assert.equal(dens.areaUm.length, 4);
+});
+
+test("signoff: the decks on the cell's layout as it stands, refused with what to do on a bad check, die or timeout", async () => {
+  const server = await createMcpServer({ project: inverterProject(), log: () => {} });
+  const refused = async (args: Record<string, unknown>, re: RegExp) => {
+    const r = await callTool(server, "signoff", { cell: "inv", ...args });
+    assert.equal(r.isError, true, JSON.stringify(r.structuredContent));
+    assert.match(r.content[0].text!, re);
+  };
+  await refused({ checks: "drc-nonsense" }, /no "drc-nonsense" check.*drc-magic/);
+  await refused({ timeoutMinutes: 0 }, /timeoutMinutes is the minutes each deck may run/);
+  await refused({ dieUm: 1e6 }, /30 mm|30000|reticle/i);
+  // The decks' programs hidden: each deck says what to install, and the built-in checks still run.
+  const saved = { tools: process.env.LATCHWORKS_SIGNOFF_TOOLS, path: process.env.PATH, cache: process.env.LATCHWORKS_SIGNOFF_CACHE, magic: process.env.LATCHWORKS_MAGIC, klayout: process.env.LATCHWORKS_KLAYOUT, netgen: process.env.LATCHWORKS_NETGEN };
+  process.env.LATCHWORKS_SIGNOFF_TOOLS = "";
+  process.env.LATCHWORKS_SIGNOFF_CACHE = "0";
+  process.env.PATH = "/nonexistent";
+  for (const k of ["LATCHWORKS_MAGIC", "LATCHWORKS_KLAYOUT", "LATCHWORKS_NETGEN"]) delete process.env[k];
+  try {
+    const r = (await callTool(server, "signoff", { cell: "inv", checks: "drc-klayout,lvs-netgen" })).structuredContent;
+    assert.equal(r.layout, "generated");
+    assert.deepEqual(r.decks.map((d: { check: string }) => d.check), ["drc-klayout", "lvs-netgen"]);
+    assert.ok(r.decks.every((d: { status: string; fix?: string }) => d.status === "missing" && d.fix), JSON.stringify(r.decks));
+    assert.equal(r.clean, false);
+    assert.equal(r.builtin.drc.violations, 0);
+    assert.equal(r.builtin.lvs.clean, true);
+    // The generated layout became the session's: a second call reports it as such, and density runs on a die.
+    const die = (await callTool(server, "signoff", { cell: "inv", dieUm: 100 })).structuredContent;
+    assert.equal(die.layout, "session");
+    assert.deepEqual(die.dieUm, [100, 100]);
+    const checksOf = (x: { decks: { check: string }[] }) => x.decks.map((d) => d.check);
+    assert.deepEqual(checksOf(die), signoffChecks(pdk).map((c) => c.check), "on a die, every deck, density among them");
+    const block = (await callTool(server, "signoff", { cell: "inv" })).structuredContent;
+    assert.deepEqual(checksOf(block), signoffChecks(pdk).filter((c) => c.kind !== "density").map((c) => c.check), "a block alone is not held to the chip's density");
+    // A run of some decks adds to what the others found on the same layout (the tapeout precheck reads them all).
+    await callTool(server, "signoff", { cell: "inv", checks: "drc-klayout" });
+    assert.deepEqual(server.runtime.get("live:inv")!.signoff!.runs.map((r) => r.check).sort(), signoffChecks(pdk).filter((c) => c.kind !== "density").map((c) => c.check).sort());
+    // An enum in another case is read as the schema's own value (the tool compares with ===).
+    const upper = await callTool(server, "harness", { cell: "inv", op: "PLAN" });
+    assert.ok(!upper.isError && upper.structuredContent.harnesses, upper.content[0].text);
+  } finally {
+    for (const [k, v] of [["LATCHWORKS_SIGNOFF_TOOLS", saved.tools], ["PATH", saved.path], ["LATCHWORKS_SIGNOFF_CACHE", saved.cache], ["LATCHWORKS_MAGIC", saved.magic], ["LATCHWORKS_KLAYOUT", saved.klayout], ["LATCHWORKS_NETGEN", saved.netgen]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

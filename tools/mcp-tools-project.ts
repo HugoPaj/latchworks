@@ -6,7 +6,8 @@ import { addComment, anchorText, replyTo, setResolved, threads } from "../app/sr
 import { diffCells } from "../core/model/diff.ts";
 import type { Env } from "../core/model/symbols.ts";
 import type { Comment, CommentAnchor, Project } from "../core/model/types.ts";
-import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName, resolveInputFile } from "./mcp-core.ts";
+import { importXschemInto, readXschemFiles } from "./xschem-import.ts";
 
 /** Spec metrics at the nominal condition (for experiment comparison). */
 async function nominalMetrics(project: Project, cellName: string | undefined): Promise<Record<string, number | null>> {
@@ -18,6 +19,39 @@ async function nominalMetrics(project: Project, cellName: string | undefined): P
 }
 
 export const projectTools: ToolDef[] = [
+  defTool("import_xschem", (server, a) => {
+    // xschem schematics into the project, as cli import-xschem does: from files in the project
+    // folder (the symbols and included netlists found beside them or in lib folders inside it),
+    // or given as text (an agent on another computer).
+    const t = target(server, a);
+    const sources = a.sources && typeof a.sources === "object" ? (a.sources as Record<string, unknown>) : {};
+    const paths = Array.isArray(a.paths) ? (a.paths as unknown[]) : [];
+    if (!paths.length && !Object.keys(sources).length) throw new ToolError("Give the .sch files to import: paths (files or folders in the project folder), or sources ({\"amp.sch\": \"<its text>\"}, with the .sym files it uses).");
+    for (const [name, text] of Object.entries(sources)) {
+      if (typeof text !== "string") throw new ToolError(`sources["${name}"] must be the file's text.`);
+      if (!/^[\w.+-]+(\/[\w.+-]+)*\.(sch|sym|spice|spi|cir|sp|cdl)$/i.test(name) || name.split("/").includes("..")) throw new ToolError(`sources["${name}"]: name each file as a relative path ending in .sch, .sym or a netlist's extension, like "amp.sch" or "lib/nfet.sym".`);
+    }
+    const inside = (p: string) => {
+      try {
+        resolveInputFile(server, p);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let files: Record<string, string> = {};
+    try {
+      const give = "give the files' text as sources";
+      if (paths.length) files = readXschemFiles(paths.map((p) => resolveInputFile(server, p, give, "Each of paths")), (Array.isArray(a.lib) ? (a.lib as unknown[]) : []).map((d) => resolveInputFile(server, d, give, "Each of lib")), inside);
+      files = { ...files, ...(sources as Record<string, string>) };
+      const res = importXschemInto(t.project, t.pdk, files);
+      t.save(res.project);
+      return { json: { cells: res.cells.map((c) => ({ name: c.name, parts: c.parts.filter((p) => p.kind !== "label" && p.kind !== "gnd").length })), ...(res.libraries.length ? { libraries: res.libraries } : {}), ...(res.warnings.length ? { warnings: res.warnings } : {}), note: "The cells are in the project: describe_circuit or render_view_svg to look at them, set_analyses and set_specs to test them." } };
+    } catch (e) {
+      if (e instanceof ToolError) throw e;
+      throw new ToolError((e as Error).message);
+    }
+  }),
   defTool("experiment", async (server, a) => {
     const em = server.experiments;
     switch (a.action) {

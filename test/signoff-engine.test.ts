@@ -40,6 +40,7 @@ import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { deviceSignoff } from "../core/device-offer.ts";
 import { circuitOf, twoTerminal } from "./layout-fixtures.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
+import { createMcpServer, handleJsonRpc, type JsonRpcMessage } from "../tools/mcp-server.ts";
 
 // The real decks run every time: a run reused from the cache would say so in its summary.
 process.env.LATCHWORKS_SIGNOFF_CACHE = "0";
@@ -941,6 +942,39 @@ for (const id of ids) {
       assert.equal(ran.status, "pass", ran.detail);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+// MCP signoff: the decks on the cell's layout as it stands (generated, then a saved one with a
+// spacing error), as cli signoff runs them.
+for (const id of ids) {
+  const pdk = loadPdk(id);
+  const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
+  const absent = [...new Set(decks.flatMap((c) => c.tools.filter((t) => !toolPath(t))))];
+  test(`[${id}] MCP signoff: the generated inverter is clean on every DRC and LVS deck; a saved layout with a spacing error fails DRC`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, async () => {
+    const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [inverterCell(pdk)] };
+    const checks = decks.map((c) => c.check).join(",");
+    const call = async (p: Project) => {
+      const server = await createMcpServer({ project: p, appLink: false, log: () => {} });
+      const r = (await handleJsonRpc(server, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "signoff", arguments: { cell: "inverter", checks } } } as JsonRpcMessage)) as { result: { isError?: boolean; content: { text: string }[]; structuredContent: any } };
+      assert.ok(!r.result.isError, r.result.content[0].text);
+      return r.result.structuredContent;
+    };
+    const clean = await call(project);
+    assert.equal(clean.layout, "generated");
+    assert.ok(clean.decks.every((d: { status: string; clean: boolean }) => d.status === "ran" && d.clean), JSON.stringify(clean.decks.map((d: { summary: string }) => d.summary)));
+    assert.equal(clean.clean, true);
+    const circuit = toCircuit(project.cells[0], { pdk, project }).circuit;
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    const lam = layout.lambda, y = layout.bbox.y2 + 20 * lam;
+    const broken = { ...layout, shapes: [...layout.shapes, { id: "ea", layer: "MET1" as const, x1: 0, y1: y, x2: 40 * lam, y2: y + 4 * lam, net: "ea" }, { id: "eb", layer: "MET1" as const, x1: 0, y1: y + 4 * lam + 20, x2: 40 * lam, y2: y + 8 * lam + 20, net: "eb" }] };
+    const bad = await call({ ...project, cells: [{ ...project.cells[0], layout: broken }] });
+    assert.equal(bad.layout, "saved");
+    assert.equal(bad.clean, false);
+    for (const d of bad.decks.filter((x: { check: string }) => decks.find((c) => c.check === x.check)?.kind === "drc")) {
+      assert.equal(d.clean, false, d.summary);
+      assert.ok(d.findings.some((f: { atUm?: number[] }) => f.atUm && f.atUm[1] >= y / 1000 - 0.01), JSON.stringify(d.findings.slice(0, 3)));
     }
   });
 }

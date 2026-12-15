@@ -29,6 +29,7 @@ import { planRuns } from "../app/src/model/run.ts";
 import { contextOf, measureAll, sourcesOf } from "../app/src/model/specs.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings } from "../core/model/types.ts";
+import type { Circuit } from "../core/netlist.ts";
 import { postLayout, runPlannedHeadless } from "./cli.ts";
 import { projectMacroCells, provideMacroFiles } from "../core/digital-macro-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -80,6 +81,8 @@ export interface SavedLayoutSeen {
 
 export interface Runtime {
   plots?: PlotData[];
+  /** `plots` came from a post-layout run: the analog lint, which reads the schematic's devices, simulates again. */
+  plotsAfterLayout?: boolean;
   op?: ReturnType<typeof opSnapshot>;
   lint?: AnalogLintReport;
   layout?: LayoutCell;
@@ -286,13 +289,13 @@ export interface SimOut {
   phaseNoise?: TransientPhaseNoise;
 }
 
-export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; engine?: SimulatorEngine; temperature?: number; sim?: SimSettings; signal?: AbortSignal } = {}): Promise<SimOut> {
+export async function simulateCell(cell: Cell, env: Env, o: { corner?: string; engine?: SimulatorEngine; temperature?: number; sim?: SimSettings; signal?: AbortSignal; transform?: (c: Circuit) => Circuit } = {}): Promise<SimOut> {
   const engine = o.engine ?? cell.sim.engine ?? "ngspice";
   const corner = o.corner ?? env.project.corner;
   if (!env.pdk.simulator.ngspice.corners[corner]) throw new ToolError(`${env.pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(env.pdk.simulator.ngspice.corners).join(", ")}.`);
   let plan;
   try {
-    plan = planRuns(cell, env, { corner, engine, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}), ...(o.sim ? { sim: o.sim } : {}) });
+    plan = planRuns(cell, env, { corner, engine, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}), ...(o.sim ? { sim: o.sim } : {}), ...(o.transform ? { transform: o.transform } : {}) });
   } catch (e) {
     throw new ToolError(`Cannot simulate ${cell.name}: ${(e as Error).message}`);
   }
@@ -567,18 +570,18 @@ function isInsideOrEqual(root: string, candidate: string): boolean {
 
 /** An input file an agent names, kept inside the project folder or the server's output folder
  * (symbolic links followed), like `resolveOutDir`. */
-export function resolveInputFile(server: McpServer, requested: unknown): string {
-  if (typeof requested !== "string" || requested === "" || requested.includes("\0")) throw new ToolError("file must be a valid path string.");
+export function resolveInputFile(server: McpServer, requested: unknown, instead = "pass gdsBase64", what = "file"): string {
+  if (typeof requested !== "string" || requested === "" || requested.includes("\0")) throw new ToolError(`${what} must be a valid path string.`);
   const roots: string[] = [];
   if (server.opts.projectDir) roots.push(resolve(server.opts.projectDir));
   if (server.opts.outDir) roots.push(resolve(server.opts.outDir));
   const folder = projectFolderOf(server);
   if (folder && !roots.includes(resolve(folder))) roots.push(resolve(folder));
-  if (!roots.length) throw new ToolError("This server has no project folder to read from. Pass the file as gdsBase64.");
+  if (!roots.length) throw new ToolError(`This server has no project folder to read from: ${instead}.`);
   const candidate = isAbsolute(requested) ? resolve(requested) : resolve(roots[0], requested);
   const real = deepestRealPath(candidate);
   if (!roots.some((r) => isInsideOrEqual(r, candidate) && isInsideOrEqual(deepestRealPath(r), real))) {
-    throw new ToolError(`${requested} is outside the project folder. Copy it into the project, or pass gdsBase64.`);
+    throw new ToolError(`${requested} is outside the project folder. Copy it into the project, or ${instead}.`);
   }
   return real;
 }

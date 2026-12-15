@@ -88,7 +88,8 @@ import { caceTemplateName, contextOf, finishRun, formatValue, keepsSweepPlots, m
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
-import { exportXschem, importXschem, xschemLeftOut } from "../core/model/xschem.ts";
+import { exportXschem, xschemLeftOut } from "../core/model/xschem.ts";
+import { importXschemInto, readXschemFiles, type XschemImportResult } from "./xschem-import.ts";
 
 // ---------- project folders ----------
 
@@ -573,7 +574,7 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
     return {
       layout,
       transform: (c) => backAnnotate(c, pex),
-      summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${report.note?.startsWith("Magic's resistance extraction crashed") ? "; Magic's resistance extraction crashed on this layout, so it has the wiring capacitance only" : ""}${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with the built-in extraction: leave out --pex)" : ""}` },
+      summary: { layout: from, extraction: "magic", loopBreaks: [], text: `Magic's extraction of ${where} (${pex.stats.resistors} R, ${pex.stats.capacitors} C)${report.note?.startsWith("Magic's resistance extraction crashed") ? "; Magic's resistance extraction crashed on this layout, so it has the wiring capacitance only" : ""}${stb ? "; Magic's netlist has a loop probe's two nets as one wire, so the loop-gain analysis is left out (run it with the built-in extraction, the default)" : ""}` },
     };
   }
   const distributed = opts.pex !== "lumped";
@@ -1192,7 +1193,6 @@ function cmdImportXschem(a: Args, io: Io): number {
   const isNew = !existsSync(join(dir, "project.json"));
   if (isNew && typeof a.flags.pdk !== "string") throw new UsageError(`${dir} holds no project yet. Start one with --pdk ${listPdkIds().join("|")}.`);
   if (isNew && !listPdkIds().includes(a.flags.pdk as string)) throw new UsageError(`No PDK "${a.flags.pdk}". Installed: ${listPdkIds().join(", ")}.`);
-  if (!a.rest.length) throw new UsageError("Name the .sch files to import, or a folder of them.");
   const { project, pdk } = isNew
     ? (() => {
         const pdk = loadPdk(a.flags.pdk as string);
@@ -1200,60 +1200,18 @@ function cmdImportXschem(a: Args, io: Io): number {
         return { project, pdk };
       })()
     : load(dir);
-  const files: Record<string, string> = {};
-  const folders: string[] = [];
-  for (const arg of a.rest) {
-    const path = resolve(arg);
-    if (!existsSync(path)) throw new UsageError(`There is no ${path}. Give .sch files or a folder of them.`);
-    const list = statSync(path).isDirectory() ? readdirSync(path).filter((n) => /\.(sch|sym)$/i.test(n)).map((n) => join(path, n)) : [path];
-    folders.push(statSync(path).isDirectory() ? path : dirname(path));
-    for (const f of list) files[relative(folders[folders.length - 1], f).replace(/\\/g, "/")] = readFileSync(f, "utf8");
+  const libs = typeof a.flags.lib === "string" ? a.flags.lib.split(new RegExp(`[,${delimiter === ";" ? ";" : ":"}]`)).filter(Boolean) : [];
+  let res: XschemImportResult;
+  try {
+    res = importXschemInto(project, pdk, readXschemFiles(a.rest, libs));
+  } catch (e) {
+    throw new UsageError((e as Error).message);
   }
-  if (!Object.keys(files).some((f) => /\.sch$/i.test(f))) throw new UsageError("No .sch file among those given.");
-  // The symbols the schematics use that were not given: from the schematics' folders, then each --lib folder.
-  const libs = typeof a.flags.lib === "string" ? a.flags.lib.split(new RegExp(`[,${delimiter === ";" ? ";" : ":"}]`)).filter(Boolean).map((d) => resolve(d)) : [];
-  const given = new Set(Object.keys(files).map((f) => f.split("/").pop()!.toLowerCase()));
-  for (const text of Object.entries(files).filter(([f]) => /\.sch$/i.test(f)).map(([, t]) => t)) {
-    for (const m of text.matchAll(/^C \{([^}]+\.sym)\}/gm)) {
-      const sym = m[1].trim();
-      const base = sym.split("/").pop()!.toLowerCase();
-      if (given.has(base)) continue;
-      const found = [...folders, ...libs].map((d) => join(d, sym)).find((p) => existsSync(p) && statSync(p).isFile());
-      if (found) {
-        files[sym] = readFileSync(found, "utf8");
-        given.add(base);
-      }
-    }
-  }
-  // A netlist an instance includes in place of its cell's schematic (`spice_sym_def`), from the schematics' folders.
-  for (const text of Object.entries(files).filter(([f]) => /\.sch$/i.test(f)).map(([, t]) => t)) {
-    for (const m of text.matchAll(/spice_sym_def\s*=\s*"[^"]*?\.include\s+(?:\[file\s+normalize\s+)?["']?([^\s\]"')]+)/gi)) {
-      const inc = m[1].replace(/\\/g, "/");
-      // Only beside the schematics: a schematic does not read any file on the computer.
-      if (files[inc] !== undefined || isAbsolute(inc)) continue;
-      const found = folders.map((d) => resolve(d, inc)).find((p) => existsSync(p) && statSync(p).isFile());
-      if (found) files[inc] = readFileSync(found, "utf8");
-    }
-  }
-  const cfg = pdk.layout?.stdCells;
-  const cdl = cfg ? readTechFile(pdk, cfg.cdl) : null;
-  const res = importXschem(files, pdk, cdl ? { stdCellNetlist: new TextDecoder().decode(cdl), stdCellSource: cfg!.libraryName } : {});
-  const clash = res.cells.filter((c) => project.cells.some((o) => o.name.toLowerCase() === c.name.toLowerCase()));
-  if (clash.length) throw new UsageError(`The project already has ${clash.map((c) => `"${c.name}"`).join(", ")}. Rename the schematic, or import into another project.`);
-  const libraries = [...(project.libraries ?? [])];
-  const libId = new Map<string, string>();
-  for (const lib of res.libraries) {
-    const old = libraries.find((l) => l.name.toLowerCase() === lib.name.toLowerCase());
-    if (old) libId.set(lib.id, old.id);
-    else libraries.push(lib);
-  }
-  const cells = res.cells.map((c) => ({ ...c, parts: c.parts.map((p) => (p.kind === "extsubckt" && p.subcktId && libId.has(p.subcktId) ? { ...p, subcktId: libId.get(p.subcktId)! } : p)) }));
-  const next: Project = { ...project, cells: [...project.cells, ...cells], ...(libraries.length ? { libraries } : {}) };
   mkdirSync(dir, { recursive: true });
-  writeProjectDir(dir, next, { prune: false });
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, cells: cells.map((c) => ({ name: c.name, parts: c.parts.filter((p) => p.kind !== "label" && p.kind !== "gnd").length })), libraries: res.libraries.map((l) => l.name), warnings: res.warnings }, null, 2));
+  writeProjectDir(dir, res.project, { prune: false });
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, cells: res.cells.map((c) => ({ name: c.name, parts: c.parts.filter((p) => p.kind !== "label" && p.kind !== "gnd").length })), libraries: res.libraries, warnings: res.warnings }, null, 2));
   else {
-    io.out.push(`Imported ${cells.map((c) => c.name).join(", ")} into ${dir}${res.libraries.length ? `, with ${res.libraries.length} standard cell${res.libraries.length === 1 ? "" : "s"}` : ""}.`);
+    io.out.push(`Imported ${res.cells.map((c) => c.name).join(", ")} into ${dir}${res.libraries.length ? `, with ${res.libraries.length} standard cell${res.libraries.length === 1 ? "" : "s"}` : ""}.`);
     for (const w of res.warnings) io.out.push(`  ${w}`);
   }
   return 0;

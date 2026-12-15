@@ -87,7 +87,10 @@ Make risky changes in an experiment (below), not on the live design.
    PDK's own decks (Magic DRC, KLayout DRC, Netgen LVS) when those programs are installed,
    and returns each violation with its place and a fix. A check reported as `missing` did
    not run; tell the user what to install rather than calling the layout clean.
-   `signoffNote` names devices whose shape is a placeholder, not the foundry's.
+   `signoffNote` names devices whose shape is a placeholder, not the foundry's. After hand edits,
+   a pad ring or fill, **`signoff`** runs the decks on the layout as it stands (without
+   regenerating it; `dieUm` and `fill` for the chip's density decks), and **`run_sim`** with
+   `postLayout: true` simulates that layout's extraction (`pexMode`).
    **Layout copilot** (the `layout-analog-block` prompt walks it): set intent first with
    `set_layout_constraints` (matched groups such as a `common-centroid-2d` quad, symmetry
    pairs, diff-pair / shielded / supply nets, per-device overrides; saved on the cell) and

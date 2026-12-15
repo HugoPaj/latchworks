@@ -10,7 +10,7 @@ import { addRouteSegment, dieSizeProblem, layoutExtentProblem, MAX_DIE_UM, addSu
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import { checkParasiticMismatch, couplingKey } from "../core/pex-budget.ts";
 import type { Circuit } from "../core/netlist.ts";
-import { techDir } from "../core/pdk-node.ts";
+import { techDir, type LoadedPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { buildSignoffJob, buildSignoffJobs, readSignoffRun, signoffChecks, signoffGdsShare, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
@@ -25,7 +25,7 @@ import { joinProbeNets, probeJoinedNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
-import { benchSpecsWithLayout, specBenchOf, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
+import { benchSpecsWithLayout, specBenchOf, type McpServer, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
@@ -144,6 +144,45 @@ export function pexPortsOf(circuit: Circuit, layout: Pick<LayoutCell, "ports">):
   return out;
 }
 
+/** One deck's result for an agent: the summary, what to do, and its first findings placed on the layout. */
+export interface DeckOut {
+  check: SignoffCheck;
+  status: SignoffReport["status"];
+  clean: boolean;
+  summary: string;
+  fix?: string;
+  note?: string;
+  findings: Record<string, unknown>[];
+  more?: number;
+}
+
+/**
+ * The package's decks `checks` on `layout`: each deck's job first (one that cannot take this
+ * layout fails alone, the rest still run), then the decks side by side, one GDS export shared.
+ */
+export async function runDecks(server: McpServer, pdk: LoadedPdk, layout: LayoutCell, circuit: Circuit, checks: ReturnType<typeof signoffChecks>, o: { signal?: AbortSignal; timeoutMs?: number; cache?: boolean } = {}): Promise<DeckOut[]> {
+  let dir = "";
+  try {
+    dir = techDir(pdk);
+  } catch {}
+  withMacroFiles(server, layout, pdk);
+  const share = signoffGdsShare();
+  const built = checks.map((c) => {
+    try {
+      return { job: buildSignoffJob(c.check, { pdk, layout, circuit, share }) };
+    } catch (e) {
+      return { failed: { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] } };
+    }
+  });
+  const jobs = built.flatMap((b) => (b.job ? [b.job] : []));
+  const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir, ...(o.signal ? { signal: o.signal } : {}), ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.cache === false ? { cache: false } : {}) }) : [];
+  return built.map((b): DeckOut => {
+    if (!b.job) return b.failed!;
+    const r = readSignoffRun(b.job, runs[jobs.indexOf(b.job)]);
+    return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+  });
+}
+
 export const layoutTools: ToolDef[] = [
   defTool("generate_and_verify_layout", async (server, a, signal) => {
     const t = target(server, a);
@@ -242,30 +281,8 @@ export const layoutTools: ToolDef[] = [
     } else if (a.simulate) out.prePost = { note: "simulate needs the extraction: leave pex on." };
     if (a.signoff) {
       // The foundry's own decks; a program that is not installed is reported with what to install.
-      let dir = "";
-      try {
-        dir = techDir(t.pdk);
-      } catch {}
-      withMacroFiles(server, layout, t.pdk);
       // Density is the whole chip's (check_density with decks=true runs it on a die, after add_fill).
-      // Each deck's job first (one that cannot take this layout fails alone), then the decks side by side.
-      const decks = signoffChecks(t.pdk).filter((c) => c.kind !== "density");
-      const share = signoffGdsShare();
-      const built = decks.map((c) => {
-        try {
-          return { job: buildSignoffJob(c.check, { pdk: t.pdk, layout, circuit, share }) };
-        } catch (e) {
-          // A deck that cannot take this layout (two options of one process step) fails alone; the rest still run.
-          return { failed: { check: c.check, status: "failed" as const, clean: false, summary: `${c.title}: not run. ${(e as Error).message}`, findings: [] } };
-        }
-      });
-      const jobs = built.flatMap((b) => (b.job ? [b.job] : []));
-      const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir, ...(signal ? { signal } : {}) }) : [];
-      out.signoff = built.map((b) => {
-        if (!b.job) return b.failed!;
-        const r = readSignoffRun(b.job, runs[jobs.indexOf(b.job)]);
-        return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, t.pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
-      });
+      out.signoff = await runDecks(server, t.pdk, layout, circuit, signoffChecks(t.pdk).filter((c) => c.kind !== "density"), { ...(signal ? { signal } : {}) });
       // Kept for build_tapeout_bundle's precheck while this layout stays the session's.
       runtimeOf(server, t.key(cell.name)).signoff = { layout, runs: (out.signoff as { check: SignoffCheck; status: SignoffReport["status"]; clean: boolean; summary: string }[]).map((r) => ({ check: r.check, status: r.status, clean: r.clean, summary: r.summary })) };
       const note = signoffCoverageNote(t.pdk, layout);
@@ -298,6 +315,69 @@ export const layoutTools: ToolDef[] = [
     }
     presence(server, cell, [], "probe");
     return { json: out };
+  }),
+  defTool("signoff", async (server, a, signal) => {
+    // The foundry's decks on the cell's layout as it stands, as cli signoff runs them: the session's
+    // layout, else the saved one, else a generated one (kept as the session's).
+    const t = target(server, a);
+    const cell = cellArg(t.project, a.cell);
+    const rt = runtimeOf(server, t.key(cell.name));
+    const circuit = layoutCircuit(cell, t.env).circuit;
+    const all = signoffChecks(t.pdk);
+    const want = typeof a.checks === "string" ? a.checks.split(",").map((c: string) => c.trim()).filter(Boolean) : [];
+    const bad = want.filter((w: string) => !all.some((c) => c.check === w));
+    if (bad.length) throw new ToolError(`The ${t.pdk.manifest.name} package has no ${bad.map((b: string) => `"${b}"`).join(", ")} check. Its sign-off checks: ${all.map((c) => c.check).join(", ") || "none (the package declares no layout.signoff)"}.`);
+    const minutes = optNum(a.timeoutMinutes, "timeoutMinutes") ?? 60;
+    if (!(minutes > 0 && minutes <= 24 * 60)) throw new ToolError(`timeoutMinutes is the minutes each deck may run, more than 0 and at most a day (1440); got ${minutes}.`);
+    const dieUm = optNum(a.dieUm, "dieUm");
+    if (dieUm !== undefined) {
+      const size = dieSizeProblem(Math.round(dieUm * 1000));
+      if (size) throw new ToolError(size);
+    }
+    const from = rt.layout ? (rt.layout === cell.layout ? "saved" : "session") : cell.layout ? "saved" : "generated";
+    if (!rt.layout && !cell.layout) {
+      const macros = macroCellsOf(server, t.pdk);
+      rt.layout = generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_"), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}), ...(Object.keys(macros).length ? { blockLayouts: macros } : {}) });
+    }
+    const layout = rt.layout ?? cell.layout!;
+    // A die or fill for this run only, as cli signoff --die / --fill: the session's layout keeps neither (add_fill keeps fill).
+    const area = dieUm !== undefined ? dieAround(layout, Math.round(dieUm * 1000)) : undefined;
+    const checked = a.fill ? addFill(layout, t.pdk, area ? { area } : {}).layout : area ? { ...layout, shapes: [...layout.shapes.filter((s) => s.layer !== "BOUNDARY"), { id: "die", layer: "BOUNDARY" as const, ...area, role: "cell" as const }] } : layout;
+    // Density limits are the whole chip's: run by default only on a die, with fill, or on a chip with its pad ring.
+    const wholeChip = dieUm !== undefined || !!a.fill || !!checked.chip || checked.shapes.some((s) => s.role === "fill");
+    const checks = all.filter((c) => (want.length ? want.includes(c.check) : c.kind !== "density" || wholeChip));
+    const drc = runDrc(checked);
+    const lvs = runLvs(circuit, checked, { pdk: t.pdk });
+    const decks = await runDecks(server, t.pdk, checked, circuit, checks, { ...(signal ? { signal } : {}), timeoutMs: minutes * 60_000, cache: a.cache !== false });
+    // Kept for build_tapeout_bundle's precheck while this layout stays the session's (not a run on a die or fill of its own).
+    // A run of some decks adds to the earlier runs of the others on the same layout.
+    if (checked === layout) {
+      const runs = decks.map((r) => ({ check: r.check, status: r.status, clean: r.clean, summary: r.summary }));
+      const earlier = rt.signoff?.layout === layout ? rt.signoff.runs.filter((r) => !runs.some((n) => n.check === r.check)) : [];
+      rt.signoff = { layout, runs: [...earlier, ...runs] };
+    }
+    const unfilled = !a.fill && !checked.shapes.some((s) => s.role === "fill") && decks.some((r) => all.find((c) => c.check === r.check)?.kind === "density" && r.status === "ran" && !r.clean);
+    const notes = [
+      signoffCoverageNote(t.pdk, checked),
+      ...signoffRemarks(t.pdk, checked).map((r) => `${r.label}: ${r.note}`),
+      unfilled ? "The layout has no dummy fill: run again with fill: true, or add_fill (save: true) to keep it in the layout." : null,
+      !all.length ? `The ${t.pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.` : null,
+    ].filter((n): n is string => !!n);
+    const failing = drc.length > 0 || !lvs.clean || decks.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean));
+    const missing = decks.some((r) => r.status === "missing");
+    return {
+      json: {
+        cell: cell.name,
+        layout: from,
+        ...(area ? { dieUm: [(area.x2 - area.x1) / 1000, (area.y2 - area.y1) / 1000] } : {}),
+        ...(a.fill ? { fill: true } : {}),
+        clean: !failing && !missing,
+        builtin: { drc: { violations: drc.length, first: drc.slice(0, 5).map((v) => `${v.message} ${v.fix}`) }, lvs: { clean: lvs.clean, verdict: lvs.verdict, summary: lvs.summary } },
+        decks,
+        ...(notes.length ? { notes } : {}),
+        ...(missing ? { missing: "A deck's program is not installed: each such deck says what to install." } : {}),
+      },
+    };
   }),
   defTool("rank_parasitic_nets", async (server, a, signal) => {
     const t = target(server, a);

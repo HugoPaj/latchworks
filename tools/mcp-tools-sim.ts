@@ -16,9 +16,12 @@ import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { Cell, Measurement, Part, Project, SupplyLevel } from "../core/model/types.ts";
 import type { PlotData } from "../app/src/bridge.ts";
-import { runPlannedHeadless } from "./cli.ts";
+import type { LayoutCell } from "../core/layout.ts";
+import type { SimulatorEngine } from "../core/simulators.ts";
+import { postLayout, runPlannedHeadless, type PexKind, type PostLayout } from "./cli.ts";
+import { magicPexUnavailableReason } from "../core/signoff.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, projectFolderOf, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
 
 /** Spec kinds read over every run of a power sweep at once, not run by run. */
 const SWEEP_WIDE = SWEEP_WIDE_KINDS;
@@ -331,6 +334,17 @@ function currentValue(cell: Cell, env: Env, target: string): number | undefined 
   return typeof v === "number" ? v : undefined;
 }
 
+/** What a post-layout run simulated, naming the session's layout when it is not the saved one. */
+function postSummary(post: PostLayout, session: LayoutCell | undefined, saved: LayoutCell | undefined) {
+  const unsaved = !!session && session !== saved;
+  return {
+    layout: unsaved ? "session" : post.summary.layout,
+    extraction: post.summary.extraction,
+    text: unsaved ? post.summary.text.replace(/the (core of the )?saved layout/, (_m, core) => `the ${core ?? ""}session's layout (not saved)`) : post.summary.text,
+    ...(post.summary.loopBreaks.length ? { loopBreaks: post.summary.loopBreaks } : {}),
+  };
+}
+
 export const simTools: ToolDef[] = [
   defTool("run_sim", async (server, a, signal) => {
     const t = target(server, a);
@@ -345,7 +359,25 @@ export const simTools: ToolDef[] = [
     const sim = wantOp && !cell.sim.op ? { ...cell.sim, op: true } : cell.sim;
     const supply = (a.supply ?? "nom") as SupplyLevel;
     if (supply !== "nom") t.env = { ...t.env, pdk: atSupply(t.env.pdk, supply) as typeof t.env.pdk };
-    const r = await simulateCell(cell, t.env, { corner: a.corner, engine: a.engine, temperature: optNum(a.temperature, "temperature"), sim });
+    // After layout: the extraction of the session's layout (else the saved one, else a generated
+    // one) in place of the laid-out devices, as cli sim --post-layout runs it.
+    if (a.pexMode !== undefined && !a.postLayout) throw new ToolError("pexMode chooses the extraction of a post-layout run: add postLayout: true.");
+    let post: PostLayout | undefined;
+    if (a.postLayout) {
+      const mode = (a.pexMode ?? "distributed") as PexKind;
+      if (mode === "magic") {
+        const why = magicPexUnavailableReason(t.pdk, "Leave out pexMode to simulate the built-in distributed extraction.");
+        if (why) throw new ToolError(why);
+      }
+      const session = runtimeOf(server, t.key(cell.name)).layout;
+      const dir = projectFolderOf(server);
+      try {
+        post = postLayout(session ? { ...cell, layout: session } : cell, t.env, { pex: mode, ...(dir ? { dir } : {}) });
+      } catch (e) {
+        throw new ToolError((e as Error).message);
+      }
+    }
+    const r = await simulateCell(cell, t.env, { corner: a.corner, engine: a.engine, temperature: optNum(a.temperature, "temperature"), sim, ...(post ? { transform: post.transform } : {}) });
     if (signal?.aborted) throw new ToolError("Cancelled.");
     const extra = ((a.measures ?? []) as unknown[]).map((m, i) => customMeasure(m, i, { ...cell, sim }));
     const ms = [...(cell.specs?.measurements ?? []), ...extra];
@@ -367,12 +399,15 @@ export const simTools: ToolDef[] = [
       }
     const passOf = (m: Measurement) => (byRun.length > 1 && !SWEEP_WIDE.has(m.kind) ? perRun.every((x) => passes(m, x.meas.values[m.name] ?? null)) : passes(m, meas.values[m.name] ?? null));
     const firstPlots = byRun.length > 1 ? byRun[0].plots : r.plots;
-    const withOp = wantOp ? await withDeviceOp(cell, t.env, firstPlots, { corner: a.corner, temperature: optNum(a.temperature, "temperature"), sim }) : { plots: firstPlots, snap: null };
+    // The devices' operating point is the schematic's: after layout only the nodes' voltages are the run's.
+    const withOp = wantOp && !post ? await withDeviceOp(cell, t.env, firstPlots, { corner: a.corner, temperature: optNum(a.temperature, "temperature"), sim }) : { plots: firstPlots, snap: null };
     const snap = withOp.snap;
     const rt = runtimeOf(server, t.key(cell.name));
     // Every run's plots stay for render_view_svg; the operating point is the first run's.
     rt.plots = byRun.length > 1 ? [...withOp.plots, ...r.plots.filter((p) => !firstPlots.includes(p))] : withOp.plots;
-    rt.op = snap;
+    rt.plotsAfterLayout = !!post;
+    // The layout tools' EM and IR checks read the devices' currents: a post-layout run keeps the schematic's.
+    if (!post) rt.op = snap;
     const results = ms.map((m) => ({
       name: m.name,
       value: sig(meas.values[m.name]),
@@ -391,6 +426,7 @@ export const simTools: ToolDef[] = [
         corner: a.corner ?? t.project.corner,
         ...(supply !== "nom" ? { supply, supplyVolts: supplyVolts(t.env.pdk, t.env.pdk.defaultSupply, "nom") } : {}),
         engine: a.engine ?? cell.sim.engine ?? "ngspice",
+        ...(post ? { postLayout: postSummary(post, runtimeOf(server, t.key(cell.name)).layout, cell.layout) } : {}),
         analyses: enabledAnalyses(sim),
         runs: r.runs,
         seconds: sig(r.seconds, 3),
@@ -419,6 +455,8 @@ export const simTools: ToolDef[] = [
     }
     if (!cell.specs?.measurements.length) throw new ToolError(`${cell.name} has no specs; add them with set_specs.`);
     if (a.matrix) cell = { ...cell, specs: { ...cell.specs, matrix: { ...cell.specs.matrix, ...a.matrix } } };
+    // Another engine for this matrix only, as cli verify --engine runs it: every run is planned for it.
+    if (a.engine) cell = { ...cell, sim: { ...cell.sim, engine: a.engine as SimulatorEngine } };
     const env: Env = { ...t.env, project: replaceCell(t.project, cell) };
     const matrix = planMatrix(cell, env);
     const max = optNum(a.maxRuns, "maxRuns") ?? 300;
@@ -442,7 +480,7 @@ export const simTools: ToolDef[] = [
     const s = specRows(cell, runs);
     runtimeOf(server, t.key(cell.name)).specs = s.rows.map((r) => ({ name: r.name, unit: r.unit, min: r.limits.min ?? null, max: r.limits.max ?? null, typ: r.typ, worst: null, cpk: r.cpk, status: r.status }));
     const failed = runs.filter((r) => r.status === "failed");
-    return { json: { cell: cell.name, ...(a.testbench ? { testbench: activeTestbench(cell) } : {}), runs: runs.length, seconds: sig(seconds, 3), verdict: s.verdict, pass: s.tone === "pass" && !failed.length, yieldPct: s.yieldPct, specs: s.rows, ...(failed.length ? { failedRuns: failed.slice(0, 5).map((r) => `${r.label}: ${r.message}`) } : {}) } };
+    return { json: { cell: cell.name, ...(a.testbench ? { testbench: activeTestbench(cell) } : {}), engine: cell.sim.engine ?? "ngspice", runs: runs.length, seconds: sig(seconds, 3), verdict: s.verdict, pass: s.tone === "pass" && !failed.length, yieldPct: s.yieldPct, specs: s.rows, ...(failed.length ? { failedRuns: failed.slice(0, 5).map((r) => `${r.label}: ${r.message}`) } : {}) } };
   }),
   defTool("size_with_gmid", async (server, a) => {
     const t = target(server, a);
@@ -656,11 +694,12 @@ export const simTools: ToolDef[] = [
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const rt = runtimeOf(server, t.key(cell.name));
-    if (!rt.plots || a.rerun) {
+    if (!rt.plots || a.rerun || rt.plotsAfterLayout) {
       const sim = { ...cell.sim, op: true };
       const r = await simulateCell(cell, t.env, { sim });
       const withOp = await withDeviceOp(cell, t.env, r.plots, { sim });
       rt.plots = withOp.plots;
+      rt.plotsAfterLayout = false;
       rt.op = withOp.snap;
     }
     const circuit = toCircuit(cell, t.env).circuit;

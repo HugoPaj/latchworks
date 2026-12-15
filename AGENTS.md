@@ -1494,7 +1494,7 @@ port). The built-in LVS reads a raw `.subckt` made only of package devices (a st
 device by device (`rawDeviceSubckts`, `rawBlockDevices`), so the PEX keeps each transistor's model
 (an hvt PMOS) and drops the block (`PexResult.cells`). Extraction never gives an unlabelled net a
 label's name (`net1` of a schematic). xschem import (`importXschem` in `core/model/xschem.ts`, CLI
-`import-xschem`): xschem's nets as drawn, the package's symbols and variants, standard cells as
+`import-xschem`, MCP `import_xschem`): xschem's nets as drawn, the package's symbols and variants, standard cells as
 imported subcircuits, a `vss` that xschem keeps apart from ground renamed or, as a port, a ground
 pin of its own, and an instance's `spice_sym_def` (inline, or a file it includes, read from beside
 the schematics) as a view of the cell that instance runs (`symDefView`; a Magic netlist is an
@@ -1536,6 +1536,10 @@ or `[object Object]` in what the agent reads, a refused call changing nothing, n
 the project, and the CLI's exit codes 0, 1 (with a report) or 2 (with a reason, the folder unchanged).
 `LATCHWORKS_FUZZ_SEED`, `LATCHWORKS_FUZZ_CALLS`, `LATCHWORKS_FUZZ_TOOLS` (tool names, `cli:<command>`)
 and `LATCHWORKS_FUZZ_VERBOSE` steer it; a failure prints the seed and the call to replay.
+`test/cli-mcp-parity.test.ts` holds the CLI and the MCP server to the same work: every flag of every
+command (`COMMAND_FLAGS`) is decided in its `PARITY` table, as the argument of the MCP tool that does
+it, another tool's, a patch op's field, or why an agent has no need of it; a new flag fails it until
+decided, and so does an argument the table names that the tool's schema lacks.
 
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace
@@ -1969,7 +1973,7 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 38 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 40 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`; a relative `outDir` starts at the
 output folder, `--out` else `<project>/tapeout`, as each tool's description says); one item given where the
@@ -1981,7 +1985,7 @@ a point or a box the tool reads as one, `boxOrObject`, a fixed-length list, `S.t
 length; an object for text; anything but an object for an object, other than `true`/`false` for an
 object with an `on` switch and `[x, y]` for a point) is refused before the tool runs (`missingArgs`,
 which names every required argument left out or null at any depth with its description, then
-`badShapeArgs`, then `badEnumArgs`, in `mcp-rpc.ts`); a number or boolean given for free text is read
+`badShapeArgs`, then `badEnumArgs`, in `mcp-rpc.ts`; an enum value in another case reaches the tool in the schema's own spelling, `canonicalEnums`); a number or boolean given for free text is read
 as its text, except where the tool reads that shape too (`toolReads`: `set_view`'s `macro: false`, a
 sensitivity knob as `{target, deltaPct}`). `patch_schematic` ops name the field they need when it is missing (`OP_NEEDS` in
 `core/agent-ops.ts`), and `set_analyses` saves what it is given and returns the checks' `problems`
@@ -2005,6 +2009,17 @@ branches (`experiment`, `layout_experiment`; `ExperimentManager` in `core/agent-
 are kept in `<project>/.latchworks/experiments/<name>.json` (`folderExperiments` in
 `tools/experiment-store.ts`: the folder named, else the one the attached app has open; in memory
 without a folder), so the next server process can compare and promote them.
+`run_sim` with `postLayout` simulates after layout as `cli sim --post-layout` does (`postLayout` in
+`tools/cli.ts` through `simulateCell`'s `transform`), on the session's layout else the saved one, by
+`pexMode` (distributed, lumped or magic); the devices' operating-point table and `Runtime.op` stay the
+schematic's, and `run_analog_lint` simulates again rather than read post-layout plots
+(`Runtime.plotsAfterLayout`). `run_specs_matrix` takes `engine` as `cli verify --engine`. `signoff`
+runs the package's decks on the cell's layout as it stands, as `cli signoff` (`checks`, `dieUm`,
+`fill`, `timeoutMinutes`, `cache`; `runDecks` in `mcp-tools-layout.ts`, shared with
+`generate_and_verify_layout`), recording the result for `build_tapeout_bundle` when no die or fill was
+added. `import_xschem` imports xschem schematics as `cli import-xschem` does (`readXschemFiles` and
+`importXschemInto` in `tools/xschem-import.ts`): `paths` and `lib` inside the project folder, or
+`sources` as text.
 `import_gds` reads a GDSII or OASIS file (`file`, relative to the project folder, or `gdsBase64`)
 as the layout editor does (`importGds`): without `into` it only reports (layer report, unmapped
 layers kept and their lost labels, derived layers, DRC); with `into=<cell>` the layout becomes that
