@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeRatsnest, extractLayout, generateLayoutFromCell, runDrc, runLvs, updateLayoutFromSource, type LayoutCell, type LayoutConstraint } from "../core/layout.ts";
+import { computeRatsnest, deriveRules, extractLayout, generateLayoutFromCell, runDrc, runLvs, updateLayoutFromSource, type LayoutCell, type LayoutConstraint } from "../core/layout.ts";
 import type { GenerateOptions } from "../core/layout-generate.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import { circuitOf, mos, ota, passives, twoTerminal } from "./layout-fixtures.ts";
@@ -121,5 +121,17 @@ for (const pdk of PDKS) {
     assert.deepEqual(drcOf(r.layout), []);
     const ex = extractLayout(r.layout, { pdk });
     assert.ok(["M5", "M6"].every((id) => ex.devices.some((d) => d.tag === id)));
+  });
+}
+
+for (const pdk of PDKS) {
+  test(`[${pdk.id}] 2d-rows: PMOS whose wells the row joins stand 10 lambda apart, not a well spacing`, () => {
+    // The row-gap check for metal at the units' facing edges must leave the wells to the well gap.
+    const insts = [mos(pdk, "MP1", "pmos", { d: "a", g: "x", s: "vdd", b: "vdd" }), mos(pdk, "MP2", "pmos", { d: "b", g: "y", s: "vdd", b: "vdd" }), mos(pdk, "MN1", "nmos", { d: "a", g: "x", s: "0", b: "0" })];
+    const circuit = circuitOf(pdk, "wells", insts);
+    const l = generateLayoutFromCell(circuit, { pdk }, { floorplan: "2d-rows" });
+    assert.deepEqual(drcOf(l), []);
+    const [p1, p2] = l.devices.filter((d) => d.id.startsWith("MP")).sort((a, b) => a.bbox.x1 - b.bbox.x1);
+    assert.equal(p2.bbox.x1 - p1.bbox.x2, 10 * deriveRules(pdk).lambda);
   });
 }

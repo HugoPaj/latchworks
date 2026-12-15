@@ -19,8 +19,8 @@ export interface PlaceOptions {
   endGap: number;
   /** Nets with a pin on the cell's W or E edge: their track runs to that edge. */
   edges?: Record<string, string>;
-  /** The well gap two neighbouring units need (`wellGapBetween`). */
-  wellGap: (a: Unit, b: Unit | undefined) => number;
+  /** The well gap two neighbouring units need (`wellGapBetween`); `merged` when their wells join into one. */
+  wellGap: (a: Unit, b: Unit | undefined, merged?: boolean) => number;
   /** Whether a unit's well must stay its own (not merged with a neighbour's in the PMOS row). */
   ownWell: (u: Unit) => boolean;
   /** Above this many movable groups the order is left as it is (default 400). */
@@ -119,8 +119,8 @@ export function optimizePlacement(rules: DrcRules, units: Unit[], opts: PlaceOpt
   // The estimate: place the rows as `placeRow` / `placeTwoRows` would, then pack the tracks.
   function gapAfter(a: Shape, b: Shape | undefined, upper: boolean): number {
     if (!b) return 0;
-    if (upper && a.hasWell && b.hasWell && !a.own && !b.own && a.well === b.well) return 10 * lam;
-    return Math.max(10 * lam, ceil5(opts.wellGap(a.unit, b.unit)));
+    const merged = upper && a.hasWell && b.hasWell && !a.own && !b.own && a.well === b.well;
+    return Math.max(10 * lam, ceil5(opts.wellGap(a.unit, b.unit, merged)));
   }
   function evaluate(seq: Shape[][]): PlaceScore {
     const rows: Shape[][] = opts.twoRows ? [[], []] : [[]];

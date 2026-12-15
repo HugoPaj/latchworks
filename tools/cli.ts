@@ -577,7 +577,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   }
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured>; message?: string; reason?: string; fix?: string; log?: string[]; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
+  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured & { name: string; unit: string; limits?: { min?: number; max?: number }; pass?: boolean }>; message?: string; reason?: string; fix?: string; log?: string[]; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
@@ -600,7 +600,9 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       for (const planned of plan.runs) runs.push(await runPlannedHeadless(planned, pdk, cellEngine));
       const plots = runs.flatMap((r, i) => r.plots.map((p) => (plan.runs[i].run ? { ...p, run: plan.runs[i].run } : p)));
       const ms = cell.specs?.measurements ?? [];
-      const measurements = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesOf(cell, env))) : undefined;
+      const measured = ms.length ? measureAll(ms, contextOf(plots, cell.sim, sourcesOf(cell, env))) : undefined;
+      // Keyed by the spec's id (it survives renames), each with its name, unit and verdict, as MCP run_sim gives them.
+      const measurements = measured && Object.fromEntries(ms.map((m) => [m.id, { name: m.name, unit: unitOf(m), ...measured[m.id], ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, measured[m.id]?.value ?? null) } : {}) }]));
       const pn = runs[0].phaseNoise;
       const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
       report.push({ cell: cell.name, ok: true, ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set([...views, ...runs.flatMap((r) => r.warnings)])] });
@@ -644,7 +646,8 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const ms = cells.find((c) => c.name === r.cell)?.specs?.measurements ?? [];
       for (const m of ms) {
         const got = r.measurements?.[m.id];
-        io.out.push(`  ${m.name.padEnd(28)} ${got?.value === null || got === undefined ? `— (${got?.why ?? "not measured"})` : formatValue(got.value, unitOf(m))}${got?.note ? ` (${got.note})` : ""}`);
+        const verdict = got?.pass === undefined ? "" : got.pass ? "  pass" : `  FAIL (${[m.min !== undefined ? `min ${formatValue(m.min, unitOf(m))}` : "", m.max !== undefined ? `max ${formatValue(m.max, unitOf(m))}` : ""].filter(Boolean).join(", ")})`;
+        io.out.push(`  ${m.name.padEnd(28)} ${got?.value === null || got === undefined ? `— (${got?.why ?? "not measured"})` : formatValue(got.value, unitOf(m))}${verdict}${got?.note ? ` (${got.note})` : ""}`);
       }
     }
   }
@@ -1096,18 +1099,30 @@ function cmdImportGds(a: Args, io: Io): number {
   }
   const left = r.unmapped.reduce((n, u) => n + u.texts, 0);
   if (into && target && a.flags.save) writeProjectDir(resolve(a.flags.project as string), { ...into.project, cells: into.project.cells.map((c) => (c === target ? { ...c, layout: r.layout } : c)) });
+  // Read into a cell with a schematic: compared with it, as MCP import_gds does.
+  let lvs: { clean: boolean; verdict?: string; summary: string } | undefined;
+  if (into && target?.parts.length) {
+    try {
+      const l = runLvs(layoutCircuit(target, into.env).circuit, r.layout, { pdk });
+      lvs = { clean: l.clean, verdict: l.verdict, summary: l.summary };
+    } catch (e) {
+      lvs = { clean: false, summary: `LVS did not run: ${(e as Error).message}` };
+    }
+  }
+  const failed = !!left || r.drc.length > 0 || lvs?.clean === false;
   if (a.flags.json) {
-    io.out.push(JSON.stringify({ ok: !left && !r.drc.length, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })) }, null, 2));
+    io.out.push(JSON.stringify({ ok: !failed, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })), ...(target ? { into: target.name, saved: !!a.flags.save } : {}), ...(lvs ? { lvs } : {}) }, null, 2));
   } else {
     io.out.push(r.summary);
     if (target) io.out.push(a.flags.save ? `  saved as the layout of ${target.name}` : `  not saved: add --save to keep it as the layout of ${target.name}`);
+    if (lvs) io.out.push(`  LVS against ${target!.name}'s schematic: ${lvs.summary}`);
     for (const u of r.unmapped) io.out.push(`  unmapped  ${u.layer}/${u.datatype}${u.name ? ` (${u.name})` : ""}: ${u.fix}`);
     for (const u of r.regenerated) io.out.push(`  derived   ${u.layer}/${u.datatype} (${u.name}): ${u.fix}`);
     for (const v of r.drc.slice(0, 50)) io.out.push(`  DRC       ${v.message}
             ${v.fix}`);
     if (r.drc.length > 50) io.out.push(`  … and ${r.drc.length - 50} more DRC violations (use --json for all of them)`);
   }
-  return left || r.drc.length ? 1 : 0;
+  return failed ? 1 : 0;
 }
 
 /**

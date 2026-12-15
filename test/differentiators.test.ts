@@ -327,6 +327,33 @@ test("SKY130 → IHP SG13G2 → GF180MCU migration: devices, sizes, supplies, vo
   assert.ok("nf" in gn.params!);
   for (const c of p2.cells) assert.deepEqual(runChecks(c, envOf(p2, gf)).filter((i) => i.severity === "error").map((i) => i.title), []);
 
+  // A node voltage's limits follow the supply the sources were scaled by (a DAC's code level met on
+  // SKY130 failed on IHP with SKY130's limits); a current, an expression and a time do not.
+  const withSpecs = { ...p0, cells: p0.cells.map((c, i) => (i === 0 ? { ...c, specs: { measurements: [
+    { id: "a", name: "Level", analysis: "tran", kind: "value", signal: "out", at: 1.5e-7, min: 0.9, max: 1.2 },
+    { id: "b", name: "Cross", analysis: "tran", kind: "cross", signal: "out", at: 0.9, max: 2e-9 },
+    { id: "c", name: "Offset", analysis: "tran", kind: "value", signal: "=v(out)-v(in)", at: 1e-7, max: 0.01 },
+    { id: "d", name: "Draw", analysis: "op", kind: "current", signal: "supply", max: 1e-3 },
+    { id: "e", name: "Branch", analysis: "tran", kind: "max", signal: "@rr1[i]", max: 1e-3 },
+    { id: "f", name: "Source", analysis: "tran", kind: "max", signal: "v1", max: 2e-3 },
+  ], matrix: {} } } : i === 1 ? { ...c, sim: { ...c.sim, dc: { source: "V1", start: 0, stop: 1.8, step: 0.01 } }, specs: { measurements: [
+    // An inverter's transfer curve on a swept supply-sized input: its x axis is in volts too.
+    { id: "g", name: "Trip", analysis: "dc", kind: "cross", signal: "out", at: 0.9, min: 0.7, max: 1.1 },
+    { id: "h", name: "Low", analysis: "dc", kind: "value", signal: "out", at: 1.5, max: 0.1, from: 0.2 },
+  ], matrix: {} } } : c)) } as typeof p0;
+  const scaled = migrateProjectPdk(withSpecs, sky, ihp);
+  const ms = Object.fromEntries(scaled.project.cells[0].specs!.measurements.map((m) => [m.name, m]));
+  assert.deepEqual([ms.Level.min, ms.Level.max, ms.Level.at], [0.6, 0.8, 1.5e-7], "a level's limits × 1.2/1.8, its time kept");
+  assert.deepEqual([ms.Cross.at, ms.Cross.max], [0.6, 2e-9], "a crossing's level follows, its time limit does not");
+  assert.equal(ms.Offset.max, 0.01, "an expression (an offset) keeps its limit");
+  assert.equal(ms.Draw.max, 1e-3, "a current keeps its limit");
+  assert.deepEqual([ms.Branch.max, ms.Source.max], [1e-3, 2e-3], "a device's current, a source named in another case, keep theirs");
+  const dc = Object.fromEntries(scaled.project.cells[1].specs!.measurements.map((m) => [m.name, m]));
+  assert.deepEqual([dc.Trip.at, dc.Trip.min, dc.Trip.max], [0.6, 0.466667, 0.733333], "a DC crossing: its level and its swept value follow");
+  assert.deepEqual([dc.Low.at, dc.Low.max, dc.Low.from], [1, 0.0666667, 0.133333], "a DC point and window on the swept input follow");
+  assert.ok(scaled.report.some((e) => e.kind === "spec" && e.part === "Level" && /voltage limits × 0\.6667/.test(e.changes[0])));
+  assert.equal(migrateProjectPdk(withSpecs, sky, ihp, { scaleVoltages: false }).project.cells[0].specs!.measurements[0].min, 0.9);
+
   // Without voltage scaling or aspect-ratio keeping.
   const { project: p3 } = migrateProjectPdk(p0, sky, ihp, { scaleVoltages: false, preserveAspectRatio: false });
   const v3 = p3.cells[1].parts.find((p) => p.name === "V1")!;

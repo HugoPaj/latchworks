@@ -73,6 +73,22 @@ for (const [id, dev, bottom, top] of MIMS) {
   });
 }
 
+test("[ihp-sg13g2] a binary-weighted MIM DAC in a row keeps each neighbour's top metal at its spacing", () => {
+  // A capacitor DAC migrated from SKY130 (5.77 × 5.78 µm units, m 1 to 8, each bottom plate switched by an
+  // inverter): the units' well and marker gaps left neighbouring TopMetal1 straps closer than their spacing.
+  const pdk = loadPdk("ihp-sg13g2");
+  const { nmos, pmos } = pdk.defaultDevices;
+  const mos = (id: string, device: string, d: string, g: string, s: string, w: number) => ({ id, device, conn: { d, g, s, b: s }, params: { l: 0.13, w, ng: 1, m: 1 } });
+  const cap = (id: string, n: string, m: number) => ({ id, device: "cap_cmim", conn: { p: "out", n }, params: { m, w: 5.77, l: 5.78 } });
+  const instances = [0, 1, 2, 3].flatMap((i) => [mos(`MP${i}`, pmos, `bot${i}`, `nb${i}`, "vdd", 1.73), mos(`MN${i}`, nmos, `bot${i}`, `nb${i}`, "0", 0.87), cap(`C${i}`, `bot${i}`, 2 ** i)]);
+  instances.push(cap("CT", "0", 1), mos("MR", nmos, "out", "rst", "0", 0.87));
+  const circuit = { format: "latchworks.circuit/0", name: "dac", ground: "0", globals: ["vdd"], analyses: [], instances } as unknown as Circuit;
+  const layout = generateLayoutFromCell(circuit, { pdk });
+  assert.deepEqual(runDrc(layout).map((v) => `${v.rule} ${v.layer}`), []);
+  const lvs = runLvs(circuit, layout, { pdk });
+  assert.equal(lvs.clean, true, lvs.summary);
+});
+
 test("density: unionArea against a raster on hostile boxes, and in O(n log n) on a chip's worth of them", () => {
   // Seeded boxes on a 24 × 24 grid: nested, duplicated, touching, zero width or height, inverted, outside the clip.
   let seed = 7;

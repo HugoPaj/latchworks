@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { postLayout, runCli } from "../tools/cli.ts";
+import { postLayout, runCli, writeProjectDir } from "../tools/cli.ts";
 import { importXschem } from "../core/model/xschem.ts";
 import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
@@ -118,6 +118,28 @@ test("CLI: import-xschem reads the netlist an instance includes from beside the 
     const g = await runCli(["import-gds", gds, "--project", proj, "--into", "inv", "--save"]);
     assert.match(g.stdout, /saved as the layout of inv/);
     assert.ok(JSON.parse(readFileSync(join(proj, "cells", "inv.cell.json"), "utf8")).layout.shapes.length > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: import-gds --into compares the layout with the cell's schematic; a layout of another circuit fails", async () => {
+  // MCP import_gds ran LVS against the cell's schematic; the CLI only read the file, and its JSON did not say whether it saved.
+  const dir = mkdtempSync(join(tmpdir(), "latchworks-import-lvs-"));
+  try {
+    const inv = inverterCell(sky);
+    const lone = { ...inv, id: `${inv.id}b`, name: "lone", parts: inv.parts.filter((p) => !(p.kind === "device" && p.device === sky.defaultDevices.pmos)) };
+    writeProjectDir(dir, { format: "latchworks.project/0", name: "t", pdk: { id: sky.id, version: sky.version }, corner: "tt", cells: [inv, lone] });
+    const gds = join(dir, "inv.gds");
+    writeFileSync(gds, exportGds({ ...generateLayoutFromCell(inverterCircuit(), { pdk: sky }), name: "inv" }, { pdk: sky }));
+    const ok = await runCli(["import-gds", gds, "--project", dir, "--into", inv.name, "--json"]);
+    assert.equal(ok.code, 0, ok.stdout);
+    const j = JSON.parse(ok.stdout);
+    assert.equal(j.lvs.clean, true, j.lvs.summary);
+    assert.deepEqual([j.into, j.saved], [inv.name, false]);
+    const other = await runCli(["import-gds", gds, "--project", dir, "--into", "lone"]);
+    assert.equal(other.code, 1, "a layout that does not match the cell's schematic fails");
+    assert.match(other.stdout, /LVS against lone's schematic: /);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

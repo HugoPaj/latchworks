@@ -551,7 +551,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         limit: vdsat,
         unit: "V",
         message: `${name} is in triode: |VDS| = ${formatVolts(vds)} is below its VDSAT = ${formatVolts(vdsat)}${sw ? " (its gate is fully on: fine for a switch or a resistor)" : holdsStartupOff ? ` (it drives the start-up device's gate, ${t.d}, and holds it off once the loop runs: a switch)` : ", so it no longer acts as a current source or gain device"}.`,
-        fix: `Give ${name} more VDS (move the voltage at ${t.d} away from ${t.s} or lower the VGS of the devices above it), or lower its VDSAT: a larger W/L, or less current through it. Check the other corners too.`,
+        fix: `${sw || holdsStartupOff ? `Nothing to do for a switch or a MOS resistor. If ${name} is meant to carry a set current instead, give` : "Give"} ${name} more VDS (move the voltage at ${t.d} away from ${t.s} or lower the VGS of the devices above it), or lower its VDSAT: a larger W/L, or less current through it. Check the other corners too.`,
       });
       // Under 1 % of VDSAT: a triode device there carries about 2 % of its saturated current.
       // A MOS capacitor (drain on source) has no VDS by design: not a starved current source.

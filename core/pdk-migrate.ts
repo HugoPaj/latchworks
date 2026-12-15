@@ -297,6 +297,8 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
   const vTo = to.supplies[to.defaultSupply].nominal;
   const scale = opts.scaleVoltages ? vTo / vFrom : 1;
   const sources = new Set(cell.parts.filter((p) => p.kind === "vsource").map((p) => p.name));
+  // Every source by name, case-blind: a signal that names one reads its current, not a node.
+  const named = new Set(cell.parts.filter((p) => p.kind === "vsource" || p.kind === "isource" || p.kind === "port").map((p) => p.name.toLowerCase()));
   const parts = cell.parts.map((part): Part => {
     if (part.kind === "device") {
       const fromDev = from.devices.find((d) => d.id === part.device);
@@ -396,7 +398,31 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
 
   let specs = cell.specs;
   if (specs) {
-    const measurements = specs.measurements.map((m): Measurement => ({ ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) }));
+    // A DC sweep of a voltage source was scaled above: its x axis (a crossing's value, a value's point,
+    // a window) is in volts and moves with it.
+    const dcVolt = !!cell.sim.dc && (sources.has(cell.sim.dc.source) || cell.sim.dc.source.startsWith("supply_"));
+    const measurements = specs.measurements.map((m): Measurement => {
+      const next: Measurement = { ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) };
+      const yVolt = voltageOfNet(m, named), xVolt = m.analysis === "dc" && dcVolt;
+      if (scale === 1 || (!yVolt && !xVolt)) return next;
+      const sc = (v: number | undefined) => (v === undefined ? undefined : Number((v * scale).toPrecision(6)));
+      // A crossing's value is where it crosses (a time, or the swept value) and its level is the signal's;
+      // a value's point is on the x axis and its limits the signal's; a level kind's limits the signal's.
+      const cross = m.kind === "cross", point = m.kind === "value";
+      const limits = cross ? xVolt : yVolt, at = cross ? yVolt : point ? xVolt : false;
+      const was: string[] = [], now: string[] = [];
+      const move = (k: "min" | "max" | "target" | "at" | "from" | "to", label: string = k) => {
+        if (m[k] === undefined) return;
+        next[k] = sc(m[k]);
+        was.push(`${label} ${m[k]}`);
+        now.push(`${label} ${next[k]}`);
+      };
+      if (limits) for (const k of ["min", "max", "target"] as const) move(k);
+      if (at) move("at", cross ? "level" : "at");
+      if (xVolt) for (const k of ["from", "to"] as const) move(k);
+      if (was.length) report.push({ cell: cell.name, part: m.name, kind: "spec", from: `${was.join(", ")} V`, to: `${now.join(", ")} V`, changes: [`voltage limits × ${Number(scale.toPrecision(4))}, as the sources; review a limit that should not follow the supply (an offset, a rating)`], severity: "info" });
+      return next;
+    });
     const corners = specs.matrix.corners?.map((c) => mapCorner(from, to, c)).filter((c): c is string => !!c);
     const tRange = to.simulator.ngspice.temperature;
     const temperatures = specs.matrix.temperatures?.map((t) => Math.min(tRange.max, Math.max(tRange.min, t)));
@@ -435,6 +461,19 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
  * minimum-length transistors), supplies remapped and fixed voltages scaled by the
  * ratio of the core supplies.
  */
+/** Kinds whose value (and limits) is the signal's own level, in volts when the signal is a node. */
+const LEVEL_KINDS = new Set(["min", "max", "pkpk", "mean", "rms", "value", "op", "cross"]);
+
+/**
+ * A measurement of a node's voltage: a level kind on a net (not a current `i(…)` or `@dev[i]`, a source
+ * by its name, a supply's, or an '=' expression, whose offsets and ratios need not follow the supply).
+ */
+function voltageOfNet(m: Measurement, named: Set<string>): boolean {
+  const sig = m.signal?.trim().toLowerCase();
+  // `@r1[i]` is a device's current; `i(…)` a source's; a supply's name its current or power.
+  return LEVEL_KINDS.has(m.kind) && !!sig && !sig.startsWith("=") && !sig.startsWith("@") && !/^i\(/.test(sig) && !named.has(sig) && !sig.startsWith("supply");
+}
+
 export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, opts: MigrateOptions = {}): MigrationResult {
   const o: Required<MigrateOptions> = { scaleVoltages: opts.scaleVoltages ?? true, preserveAspectRatio: opts.preserveAspectRatio ?? true };
   const report: MigrationEntry[] = [];

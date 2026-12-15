@@ -677,9 +677,10 @@ export interface Placement {
  * layer the exporter draws around one unit's devices but not the other's (a thick-oxide or native
  * marker), its grow plus its spacing, so the neighbour stays outside it. 0 when neither applies.
  */
-export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): number {
+export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined, mergedWell = false): number {
   if (!b) return 0;
-  const wells = a.shapes.some((s) => s.layer === "NWELL") && b.shapes.some((s) => s.layer === "NWELL");
+  // Wells the row joins into one (`mergedWell`) need no gap between them; their markers and metal still do.
+  const wells = !mergedWell && a.shapes.some((s) => s.layer === "NWELL") && b.shapes.some((s) => s.layer === "NWELL");
   const wellGap = wells ? Math.max(rules.minSpacing.NWELL ?? 0, ...[...a.devices, ...b.devices].map((d) => rules.deviceWellSpacing?.[d.device] ?? 0)) : 0;
   // A marker with a `clear` stays inside the device's own guard ring, which the unit holds.
   const markers = (u: Unit) => u.devices.flatMap((d) => (rules.deviceMarkers?.[d.device] ?? []).filter((m) => !m.inside));
@@ -687,7 +688,33 @@ export function wellGapBetween(rules: DrcRules, a: Unit, b: Unit | undefined): n
   const has = (ms: typeof ma, layer: string) => ms.some((m) => m.layer === layer);
   // A marker both units draw joins across the gap; one only one draws must end before the other.
   const markerGap = Math.max(0, ...[...ma.filter((m) => !has(mb, m.layer)), ...mb.filter((m) => !has(ma, m.layer))].map((m) => m.grow + m.spacing));
-  return Math.max(wellGap, markerGap);
+  return Math.max(wellGap, markerGap, edgeGapBetween(rules, a, b));
+}
+
+/**
+ * The gap the layers drawn at two neighbouring units' facing edges need: each layer's spacing (or
+ * notch, on one net) less how far each shape stands in from its unit's edge. Top metals space wider
+ * than the row's 10 lambda (IHP's TopMetal1: 1.64 µm, two MIM capacitors' plate landings).
+ */
+function edgeGapBetween(rules: DrcRules, a: Unit, b: Unit): number {
+  const ba = a.extent ?? bboxOf(a.shapes), bb = b.extent ?? bboxOf(b.shapes);
+  const reach = Math.max(0, ...Object.values(rules.minSpacing).map((v) => v ?? 0), ...(rules.wideSpacing ?? []).map((r) => r.value));
+  if (!reach) return 0;
+  // Rows put every unit's yMax on one line.
+  // Wells are the well gap's (none where the row joins them); keep-outs and fill are not drawn metal.
+  const near = (u: Unit, x: (r: LayoutRect) => boolean) => u.shapes.filter((r) => r.role !== "keepout" && r.role !== "fill" && r.role !== "well" && r.layer !== "NWELL" && rules.minSpacing[r.layer] && x(r));
+  const right = near(a, (r) => r.x2 > ba.x2 - reach), left = near(b, (r) => r.x1 < bb.x1 + reach);
+  let need = 0;
+  for (const r of right) {
+    const ry1 = r.y1 - a.yMax, ry2 = r.y2 - a.yMax;
+    for (const l of left) {
+      if (l.layer !== r.layer) continue;
+      const sp = spacingBetween(rules, r.layer, r, l);
+      if (Math.min(ry2, l.y2 - b.yMax) - Math.max(ry1, l.y1 - b.yMax) <= -sp) continue;
+      need = Math.max(need, sp - (ba.x2 - r.x2) - (l.x1 - bb.x1));
+    }
+  }
+  return need;
 }
 
 /** Puts a unit's shapes, columns, devices and placement into `out`, moved by (dx, dy) and, for a row above the channel, mirrored top to bottom. */
@@ -1579,7 +1606,7 @@ function placeTwoRows(rules: DrcRules, units: Unit[], top: number, isolated: Set
     const next = upper[i + 1];
     const nextOwn = !!next?.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]);
     const merge = !!next && !own && !nextOwn && next.shapes.find((s) => s.layer === "NWELL")?.net === net;
-    cursor = bb.x2 + dx + (rows ? rows.upperGaps[i] : merge ? 10 * lam : Math.max(10 * lam, ceil5(wellGapBetween(rules, u, next))));
+    cursor = bb.x2 + dx + (rows ? rows.upperGaps[i] : Math.max(10 * lam, ceil5(wellGapBetween(rules, u, next, merge))));
   });
   return out;
 }
@@ -1736,7 +1763,7 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
         pitch: ch.pitch,
         endGap: ch.endGap,
         edges: opts.portsOnTop || bare ? {} : opts.pinEdges,
-        wellGap: (a, b) => wellGapBetween(rules, a, b),
+        wellGap: (a, b, merged) => wellGapBetween(rules, a, b, merged),
         ownWell: (u) => u.devices.some((d) => isolated.has(d.id) || !!rules.deviceWellSpacing?.[d.device]),
       },
       mirrorUnitX,

@@ -244,6 +244,13 @@ inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-m
 the folder's `rtl/` as the project's; every other command on a folder without `project.json` says to run it.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
+`sim` measures the cell's specs on the run and gives each its limits and `pass` (text: pass, or FAIL
+with the limits); its exit code is the simulation's, and `verify` is the spec gate. `import-gds --into`
+runs the built-in LVS against the cell's schematic (`lvs` in the JSON with `into` and `saved`) and
+exits 1 on a DRC finding, a lost label or LVS not clean. `migrate` scales a spec's limits on a node's
+voltage by the supply ratio, as the sources (a crossing's level, not its time; not an `=` expression,
+a current, `@dev[i]` or a source or supply by name), and a DC spec's x axis (a crossing's value, a
+value's point, its window) when the sweep is of a voltage source, each listed in the report as info.
 
 `pdk check` checks a PDK package before use: the loader's own validation (`validateCustomPdk`),
 then the references between its parts in `core/pdk-check.ts` (pure: device templates against their
@@ -297,7 +304,9 @@ a query never scans every large one; `flattenLayout`), `core/layout-extract.ts`,
 (transistor strips, matched pairs, guard rings), `core/layout-passives.ts` (resistors, plate
 and MIM capacitors, diodes, bipolars), `core/layout-foundry-place.ts` (a fixed foundry cell
 placed as a device), `core/layout-via-stack.ts` (`pushViaStack`), `core/layout-generate.ts`
-(`generateLayoutFromCell`: placement in a row, the metal-3 channel router, pins; `bodyTies: false`
+(`generateLayoutFromCell`: placement in a row, neighbours apart by their wells (none between PMOS wells the row joins), their markers and the
+spacing of the metal at their facing edges, `wellGapBetween` / `edgeGapBetween` (IHP's MIM straps on
+TopMetal1), the metal-3 channel router, pins; `bodyTies: false`
 draws the transistors without their own taps; a loop probe between two of the cell's pins is a wire
 there, and a note names the pin left out and says to put the probe in a test bench), `core/layout-place.ts` (`optimizePlacement`: the
 order and mirroring of the units, by default, for the fewest channel tracks and the shortest
