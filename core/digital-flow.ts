@@ -972,6 +972,25 @@ export function shuttleOffered(t: ShuttleTemplate, pdk: Pdk): boolean {
   return pdk.manifest.tapeout.shuttles.some((s) => t.match.test(s.name) || t.match.test(s.url));
 }
 
+/** The shuttle whose user area a layout is placed in (`layout.harness`), if the package names one. */
+export function harnessShuttle(pdk: Pdk, layout?: LayoutCell): string | undefined {
+  return layout?.harness ? pdk.layout?.harnesses?.[layout.harness.id]?.shuttles.find((id) => SHUTTLE_TEMPLATES.some((t) => t.id === id)) : undefined;
+}
+
+/**
+ * The shuttle to export for when none is chosen: the one whose user area the layout is placed in,
+ * else the first the package lists, else the first offered (the CLI, MCP and the app's tapeout dialog).
+ */
+export function defaultShuttle(pdk: Pdk, layout?: LayoutCell): string {
+  const placed = harnessShuttle(pdk, layout);
+  if (placed) return placed;
+  for (const offered of pdk.manifest.tapeout.shuttles) {
+    const hit = SHUTTLE_TEMPLATES.find((t) => t.match.test(offered.name) || t.match.test(offered.url));
+    if (hit) return hit.id;
+  }
+  return SHUTTLE_TEMPLATES.find((s) => shuttleOffered(s, pdk))?.id ?? SHUTTLE_TEMPLATES[0].id;
+}
+
 function expandPins(list: string[]): string[] {
   const out: string[] = [];
   for (const p of list) {
@@ -1083,7 +1102,7 @@ function finishingItems(template: ShuttleTemplate, L: LayoutCell, pdk?: Pdk): Pr
       label: `Placed in the ${L.harness.label}`,
       status: !mine || wiring.length || shuttle.length ? "fail" : "pass",
       detail: !mine
-        ? `The ${L.harness.label} is not ${template.name}'s user area${areas.length ? ` (${areas.map(([, h]) => h.label).join(", ")})` : ""}: take the core out and place it in the right one`
+        ? harnessMismatch(template, L, areas, pdk)
         : wiring.length
           ? `${wiring.length} problem${wiring.length > 1 ? "s" : ""}, first: ${wiring[0].message}`
           : shuttle.length
@@ -1115,6 +1134,15 @@ function finishingItems(template: ShuttleTemplate, L: LayoutCell, pdk?: Pdk): Pr
     out.push({ id: "sealring", label: "Seal ring around the die", status: sealed ? "pass" : f.sealRing === "required" ? "fail" : "warn", detail: sealed ? "Drawn from the package's seal ring rules" : f.sealRing === "required" && pdk && !pdk.layout?.sealRing ? `${template.name} does not draw a seal ring. ${chipFinishing(pdk).sealRingNote}` : f.sealRing === "required" ? `${template.name} does not draw a seal ring: generate the pad ring with the seal ring on (Layout, Pad Ring; or "padring <project> --save" without --no-seal on the command line, pad_ring with sealRing=true for an agent), then run the precheck again` : pdk && !pdk.layout?.sealRing ? `Ask the ${template.name} run whether it adds the seal ring. ${chipFinishing(pdk).sealRingNote}` : `Ask the ${template.name} run whether it adds the seal ring; if not, generate the pad ring with the seal ring on` });
   }
   return out;
+}
+
+/** A core in another shuttle's user area: export for that shuttle, or move the core to this shuttle's area. */
+function harnessMismatch(template: ShuttleTemplate, L: LayoutCell, areas: [string, { label: string }][], pdk?: Pdk): string {
+  const owner = pdk ? SHUTTLE_TEMPLATES.find((t) => t.id === harnessShuttle(pdk, L)) : undefined;
+  const move = areas.length ? `take the core out and place it in the ${areas.map(([, h]) => h.label).join(" or ")}` : `${template.name} has no user area in this package`;
+  return owner
+    ? `The core is in the ${L.harness!.label}, which is ${owner.name}'s: choose the ${owner.name} shuttle, or to export for ${template.name}, ${move}`
+    : `The ${L.harness!.label} is not ${template.name}'s user area: ${move}`;
 }
 
 const pdkHarnessFor = (pdk: Pdk | undefined, id: string, shuttle: string) => {

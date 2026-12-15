@@ -18,7 +18,7 @@ import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { emptyLayoutProblems, framePins, harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessPortBits, harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
 import { chipFinishing } from "../core/pad-ring.ts";
-import { runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
+import { defaultShuttle, runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
@@ -449,7 +449,11 @@ test("sky130: the precheck holds a core in the Caravel area to Caravel, to its o
   // The other shuttle's area is not this one's, either way round.
   const wrong = item(runTapeoutPrecheck({ template: "tinytapeout", layout: L, pdk, lvs }), "harness")!;
   assert.equal(wrong.status, "fail");
-  assert.match(wrong.detail, /not Tiny Tapeout's user area \(Tiny Tapeout analog tile.*place it in the right one/);
+  assert.match(wrong.detail, /^The core is in the Caravel analog user project area, which is Caravel User Project's: choose the Caravel User Project shuttle, or to export for Tiny Tapeout, take the core out and place it in the Tiny Tapeout analog tile/);
+  // With no shuttle chosen, a harnessed core exports for its harness's shuttle; a bare one for the package's first.
+  assert.equal(defaultShuttle(pdk, L), "caravel");
+  assert.equal(defaultShuttle(pdk, core), "tinytapeout");
+  assert.equal(defaultShuttle(pdk), "tinytapeout");
   const bare = item(runTapeoutPrecheck({ template: "caravel", layout: core, pdk, lvs: runLvs(circuit, core, { pdk }) }), "harness")!;
   assert.equal(bare.status, "warn");
   assert.match(bare.label, /Caravel analog user project area/);

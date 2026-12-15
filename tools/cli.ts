@@ -33,7 +33,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
 import { pathToFileURL } from "node:url";
 import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
 import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
-import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
+import { defaultShuttle } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
 import { addSupplyPins, dieSizeProblem, layoutExtentProblem, MAX_DIE_UM, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
@@ -927,14 +927,7 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
 }
 
 export function defaultShuttleForPdk(pdk: LoadedPdk, layout?: LayoutCell): string {
-  // A core placed in a shuttle's user area goes to that shuttle.
-  const placed = layout?.harness ? pdk.layout?.harnesses?.[layout.harness.id]?.shuttles.find((id) => SHUTTLE_TEMPLATES.some((t) => t.id === id)) : undefined;
-  if (placed) return placed;
-  for (const offered of pdk.manifest.tapeout.shuttles) {
-    const hit = SHUTTLE_TEMPLATES.find((t) => t.match.test(offered.name) || t.match.test(offered.url));
-    if (hit) return hit.id;
-  }
-  return SHUTTLE_TEMPLATES.find((s) => shuttleOffered(s, pdk))?.id ?? SHUTTLE_TEMPLATES[0].id;
+  return defaultShuttle(pdk, layout);
 }
 
 export function safeExportPath(outDir: string, rawName: string): string {

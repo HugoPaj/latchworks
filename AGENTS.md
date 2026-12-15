@@ -773,7 +773,8 @@ brought out one metal up) are named with the macro and the `--max-layer` to hard
 `--title`, `--author`, `--description`, `--uses`, `--clock`; MCP `title`, `author`, `description`, `uses`,
 `clockMHz`; a use for a pin the design does not wire is refused, `pinUsesProblem`, and a refused export
 removes the output folder it made); a harnessed layout goes to its harness's shuttle by
-default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
+default (`defaultShuttle` in `core/digital-flow.ts`, also in the app's tapeout dialog; the precheck's
+`harness` item on another shuttle names the one to choose), and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
 `gpio_analog` pins are INOUT). A submission may also name the wrapper's port order (`ports`, a
 `powerGuard` for the supplies), an LVS netlist (`files.spice`: `harnessNetlist` in `core/tapeout.ts`,
 every frame pin a port in that order, `harnessPortBits`, the layout's dummies added), the pins it can configure (`wirable`) and

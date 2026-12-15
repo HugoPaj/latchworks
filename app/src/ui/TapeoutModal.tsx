@@ -3,7 +3,7 @@
 // the open cell, and Touchstone .sNp export / import with an ngspice S-parameter model.
 
 import { useMemo, useState } from "react";
-import { SHUTTLE_TEMPLATES, type ShuttleTemplate } from "../../../core/digital-flow.ts";
+import { defaultShuttle, SHUTTLE_TEMPLATES, type ShuttleTemplate } from "../../../core/digital-flow.ts";
 import { runLvs, type LayoutCell } from "../../../core/layout.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty, guessPin, type LefDirection } from "../../../core/macro-char.ts";
 import type { Circuit, SourceInstance } from "../../../core/netlist.ts";
@@ -152,10 +152,18 @@ function BundleTab() {
   const pdk = pdkOf(project, pdks);
   const layout = useLayout(currentLayout);
   const cell = useApp((s) => currentCell(s));
-  const [shuttle, setShuttle] = useState(() => {
-    const offered = pdk ? SHUTTLES.find((s) => pdk.manifest.tapeout.shuttles.some((x) => SHUTTLE_TEMPLATES.find((t) => t.id === s.id)!.match.test(x.name))) : undefined;
-    return offered?.id ?? "tinytapeout";
-  });
+  // A core in a shuttle's user area starts on that shuttle (as the CLI and MCP export do), else the package's first.
+  const startShuttle = () => {
+    const id = pdk ? defaultShuttle(pdk, layout ?? undefined) : undefined;
+    return SHUTTLES.some((s) => s.id === id) ? id! : "tinytapeout";
+  };
+  const [shuttle, setShuttle] = useState(startShuttle);
+  const harnessId = layout?.harness?.id;
+  const [shownFor, setShownFor] = useState(harnessId);
+  if (shownFor !== harnessId) {
+    setShownFor(harnessId);
+    setShuttle(startShuttle());
+  }
   const template = SHUTTLE_TEMPLATES.find((t) => t.id === shuttle)!;
   const rails = railsOf(layout, cell, template);
   const [power, setPower] = useState<string | null>(null);
