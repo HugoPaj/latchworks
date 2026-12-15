@@ -139,7 +139,7 @@ test("measurements: an expression on the operating point, and at()/vmax() of a w
   assert.ok(Math.abs(got.b.value! - 1) < 1e-9);
   assert.ok(Math.abs(got.c.value! - 1) < 1e-9);
   assert.match(got.d.why!, /is not in the results: measure a net or source the circuit has\./);
-  assert.match(got.e.why!, /soon .* is not a number/);
+  assert.match(got.e.why!, /soon .* is neither a number nor a spec/);
 });
 
 test("a modgen over devices on different sources (a folded cascode's pair): interdigitated, DRC- and LVS-clean", () => {

@@ -39,7 +39,7 @@ import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, r
 import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { checkPdkPackage, pdkJsonOf } from "../core/pdk-check-node.ts";
-import { densityReport, dieAround } from "../core/density.ts";
+import { densityReport, densityScopeNote, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
 import { acMeasures, bode, stbMeasures } from "../core/measure.ts";
@@ -774,7 +774,7 @@ function finishLayout(layout: LayoutCell, pdk: LoadedPdk, a: Args): LayoutCell {
  * limits (the built-in window estimate), optionally after dummy fill (--fill), with the filled GDS
  * written to --out and, with --save, the filled layout kept as the cell's layout (sign-off and
  * export then use it). A chip with its pad ring is filled over its die.
- * Exit 1 when a layer is outside its limits.
+ * Exit 1 when a layer is outside its limits on a chip or with --die; a block (no pad ring, no die) reports them with a note that they are the chip's, and exits 0.
  */
 function cmdDensity(a: Args, io: Io): number {
   const { project, pdk, env } = load(a.dir);
@@ -791,7 +791,8 @@ function cmdDensity(a: Args, io: Io): number {
     const area = dieOf(a, drawn);
     const filled = a.flags.fill ? addFill(drawn, pdk, area ? { area } : {}) : null;
     const report = filled ? filled.after : densityReport(drawn, pdk, area ? { area } : {});
-    if (report.findings.length) failing = true;
+    const scope = report.findings.length ? densityScopeNote(drawn, cell.name, !!area) : undefined;
+    if (report.findings.length && !scope) failing = true;
     if (filled && a.flags.save) saved.set(cell, filled.layout);
     let file: string | undefined;
     if (typeof a.flags.out === "string") {
@@ -800,7 +801,7 @@ function cmdDensity(a: Args, io: Io): number {
       file = safeExportPath(root, `${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell"}${filled ? "-filled" : ""}.gds`);
       writeFileSync(file, exportGds(filled?.layout ?? finishLayout(drawn, pdk, a), { pdk }));
     }
-    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(report.unread.length ? { unread: report.unread } : {}), ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}), saved: saved.has(cell) });
+    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(scope ? { note: scope } : {}), ...(report.unread.length ? { unread: report.unread } : {}), ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}), saved: saved.has(cell) });
     if (!a.flags.json) {
       io.out.push(`${cell.name}: ${((report.area.x2 - report.area.x1) / 1000).toFixed(1)} × ${((report.area.y2 - report.area.y1) / 1000).toFixed(1)} µm`);
       if (filled) {
@@ -811,6 +812,7 @@ function cmdDensity(a: Args, io: Io): number {
       for (const f of report.findings.slice(0, 20)) io.out.push(`    ${f.message} ${f.fix}`);
       if (report.findings.length > 20) io.out.push(`    and ${report.findings.length - 20} more; use --json for all of them`);
       io.out.push(`  ${report.summary}`);
+      if (scope) io.out.push(`  note: ${scope}`);
       if (file) io.out.push(`  wrote ${file}`);
       if (saved.has(cell)) io.out.push(`  saved the filled layout as the layout of ${cell.name}; signoff and export use it`);
     }

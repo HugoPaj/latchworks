@@ -403,12 +403,18 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
     const dcVolt = !!cell.sim.dc && (sources.has(cell.sim.dc.source) || cell.sim.dc.source.startsWith("supply_"));
     const measurements = specs.measurements.map((m): Measurement => {
       const next: Measurement = { ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) };
-      const yVolt = voltageOfNet(m, named), xVolt = m.analysis === "dc" && dcVolt;
+      // An expression spec given in volts (a threshold read off another spec, a hysteresis) is a level too.
+      const yVolt = voltageOfNet(m, named) || (m.kind === "expr" && m.unit?.trim() === "V"), xVolt = m.analysis === "dc" && dcVolt;
+      // A crossing's voltage is its level (its limits are a time or the swept value); any other kind's, its limits.
+      const cross = m.kind === "cross";
+      const kept = cross ? m.at !== undefined : m.min !== undefined || m.max !== undefined || m.target !== undefined;
+      if (scale !== 1 && !yVolt && kept && (m.kind === "expr" || (LEVEL_KINDS.has(m.kind) && m.signal?.trim().startsWith("="))))
+        report.push({ cell: cell.name, part: m.name, kind: "spec", from: cross ? "level" : "limits", to: "kept", changes: [`an expression's ${cross ? "crossing level is" : "limits are"} kept${m.kind === "expr" ? " (give it unit V to scale them as a voltage)" : ""}: review ${cross ? "it" : "them"} against the ${Number(scale.toPrecision(4))}× supply`], severity: "warning" });
       if (scale === 1 || (!yVolt && !xVolt)) return next;
       const sc = (v: number | undefined) => (v === undefined ? undefined : Number((v * scale).toPrecision(6)));
       // A crossing's value is where it crosses (a time, or the swept value) and its level is the signal's;
       // a value's point is on the x axis and its limits the signal's; a level kind's limits the signal's.
-      const cross = m.kind === "cross", point = m.kind === "value";
+      const point = m.kind === "value";
       const limits = cross ? xVolt : yVolt, at = cross ? yVolt : point ? xVolt : false;
       const was: string[] = [], now: string[] = [];
       const move = (k: "min" | "max" | "target" | "at" | "from" | "to", label: string = k) => {

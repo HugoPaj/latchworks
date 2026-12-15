@@ -16,6 +16,7 @@
 // name in capitals (MET4) is the layout layer itself.
 
 import { addLabel, addPin } from "./layout-edit.ts";
+import { withUpdatedBounds } from "./layout-instance.ts";
 import { runDrc } from "./layout-drc.ts";
 import { exportGds, gdsToLayout } from "./layout-gds.ts";
 import { bboxOf, overlaps, subtract } from "./layout-spatial.ts";
@@ -160,6 +161,8 @@ export class MagicSession {
   units: MagicUnits = "lambda";
   ports = new Map<string, Map<string, MagicPort>>();
   fixed = new Map<string, Box>();
+  /** The cells that came from the layout editor (the starting cell, the project's cells `load` reads). */
+  editorCells = new Set<string>();
   props = new Map<string, Map<string, string>>();
   labelBoxes = new Map<string, Box>();
   /** Label sizes (nm) given to `label`, for .mag files. */
@@ -181,6 +184,7 @@ export class MagicSession {
     this.pdk = opts.pdk;
     this.cell = opts.cell ? { ...opts.cell } : emptyCell("(UNNAMED)", opts.pdk);
     this.cells.set(this.cell.name, this.cell);
+    if (opts.cell) this.editorCells.add(this.cell.name);
     this.layers = magicLayerNames(opts.pdk);
     // A cell placed in a shuttle area keeps the area's outline as its fixed box.
     if (this.cell.harness) this.fixed.set(this.cell.name, this.cell.harness.die);
@@ -243,12 +247,22 @@ export class MagicSession {
     return m;
   }
 
-  /** Puts an edited cell in place: its box (the fixed box, else what is drawn) and the cell map. */
+  /**
+   * Puts an edited cell in place: its box (the fixed box, else what is drawn) and the cell map. A cell
+   * of the layout editor's with a BOUNDARY (a project's generated layout) keeps the editor's bounds, two
+   * lambda round what is drawn with the BOUNDARY on them, so a script leaves its outline as any other edit
+   * does; a cell read from a GDS or drawn from nothing keeps Magic's.
+   */
   commit(next: LayoutCell) {
     const fixed = this.fixed.get(next.name);
     let bbox: Box;
     if (fixed) bbox = fixed;
-    else {
+    else if (this.editorCells.has(next.name) && next.shapes.some((s) => s.layer === "BOUNDARY")) {
+      this.edits++;
+      this.cell = withUpdatedBounds(next, next.shapes);
+      this.cells.set(this.cell.name, this.cell);
+      return;
+    } else {
       const drawn: Box[] = [...next.shapes.filter((s) => s.layer !== "BOUNDARY"), ...next.pins];
       bbox = drawn.length ? bboxOf(drawn) : { x1: 0, y1: 0, x2: 0, y2: 0 };
     }
@@ -297,7 +311,15 @@ export class MagicSession {
   /** Switches to another cell (`load`): the project's, one edited before, or a new empty one. */
   load(name: string) {
     if (name === this.cell.name) return;
-    const known = this.cells.get(name) ?? this.opts.loadCell?.(name) ?? null;
+    const seen = this.cells.get(name);
+    const project = seen ? null : (this.opts.loadCell?.(name) ?? null);
+    if (project) {
+      // Keyed by the cell's own name, which `commit` looks up (a project cell may be named
+      // otherwise than it was asked for).
+      this.editorCells.add(project.name);
+      if (project.harness) this.fixed.set(project.name, project.harness.die);
+    }
+    const known = seen ?? project;
     this.cell = known ?? emptyCell(name, this.pdk);
     this.cells.set(name, this.cell);
     this.edits++;
@@ -314,6 +336,7 @@ export class MagicSession {
     this.edits++;
     this.cells.delete(from);
     this.cells.set(to, next);
+    if (this.editorCells.delete(from)) this.editorCells.add(to);
     for (const map of [this.ports, this.fixed, this.props] as Map<string, unknown>[]) {
       if (map.has(from)) {
         map.set(to, map.get(from));
@@ -768,6 +791,9 @@ export function addMagicCommands(t: Tcl, s: MagicSession) {
         throw new TclError(`${file}: ${(e as Error).message}. Check that it is a GDS file for ${s.pdk.manifest.name}.`);
       }
       s.cells.set(cell.name, cell);
+      // Read from the GDS: its own BOUNDARY stands, not the editor's nor an earlier fixed box.
+      s.editorCells.delete(cell.name);
+      s.fixed.delete(cell.name);
       s.cell = cell;
       s.commit(cell);
       return "";

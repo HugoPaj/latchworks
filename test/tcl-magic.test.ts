@@ -15,10 +15,14 @@ import { parseLef } from "../core/macro-char.ts";
 import { harnessFrameProblems, parseDefPins } from "../core/harness.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
+import type { LayoutCell } from "../core/layout-types.ts";
 import { magicLayerNames, memoryFs, runMagicScript } from "../core/tcl-magic.ts";
 import { readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
+import { toCircuit } from "../core/model/circuit.ts";
+import { generateLayoutFromCell } from "../core/layout-generate.ts";
+import { withUpdatedBounds } from "../core/layout-instance.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = join(ROOT, "examples/scripts/tt_analog_init.tcl");
@@ -287,4 +291,38 @@ test("cli script: the template in a folder with the DEF, --json, a failing scrip
     process.chdir(cwd);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a script on a generated layout keeps the editor's outline: two lambda round the drawing, the BOUNDARY on it", () => {
+  const cell = inverterCell(gf);
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: gf.id, version: gf.version }, corner: gf.simulator.ngspice.defaultCorner, cells: [cell] };
+  const layout = generateLayoutFromCell(toCircuit(cell, { pdk: gf, project }).circuit, { pdk: gf }, { name: "inv" });
+  const boundary = (l: typeof layout) => l.shapes.find((s) => s.layer === "BOUNDARY")!;
+  assert.deepEqual({ ...layout.bbox }, (({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(boundary(layout)));
+  // A shape inside the drawing leaves the outline as it was; one past its edge moves it out by as much.
+  const inside = runMagicScript("box 0 0 4 4\npaint metal1", { pdk: gf, cell: layout });
+  assert.equal(inside.ok, true, inside.error?.message);
+  assert.deepEqual(inside.cell.bbox, withUpdatedBounds(inside.cell, inside.cell.shapes).bbox);
+  const out = runMagicScript(`box ${layout.bbox.x2 / 10} 0 ${layout.bbox.x2 / 10 + 100} 40\npaint metal1`, { pdk: gf, cell: layout });
+  assert.equal(out.ok, true, out.error?.message);
+  assert.equal(out.cell.bbox.x2, layout.bbox.x2 + 1000 + 2 * layout.lambda);
+  assert.deepEqual((({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(boundary(out.cell)), out.cell.bbox, "the BOUNDARY follows the outline");
+  // The same layout read back from its GDS is the file's: its BOUNDARY stands as written.
+  const fs = memoryFs();
+  const die = { x1: layout.bbox.x1 - 5000, y1: layout.bbox.y1 - 5000, x2: layout.bbox.x2 + 5000, y2: layout.bbox.y2 + 5000 };
+  const framed = { ...layout, bbox: die, shapes: layout.shapes.map((x) => (x.layer === "BOUNDARY" ? { ...x, ...die } : x)) };
+  const wrote = runMagicScript("gds write inv.gds", { pdk: gf, cell: framed, fs });
+  assert.equal(wrote.ok, true, wrote.error?.message);
+  const read = runMagicScript("gds read inv.gds\nbox 0 0 4 4\npaint metal1", { pdk: gf, fs });
+  assert.equal(read.ok, true, read.error?.message);
+  const kept = boundary(read.cell);
+  assert.deepEqual([kept.x1, kept.y1, kept.x2, kept.y2], [die.x1, die.y1, die.x2, die.y2]);
+  // Also over a session that started on the cell in a shuttle area: the area's fixed box does not
+  // replace the file's BOUNDARY either.
+  const area = { x1: layout.bbox.x1, y1: layout.bbox.y1, x2: layout.bbox.x2, y2: layout.bbox.y2 };
+  const harnessed = { ...layout, harness: { die: area } } as unknown as LayoutCell;
+  const over = runMagicScript("gds read inv.gds\nbox 0 0 4 4\npaint metal1", { pdk: gf, cell: harnessed, fs });
+  assert.equal(over.ok, true, over.error?.message);
+  const stood = boundary(over.cell);
+  assert.deepEqual([stood.x1, stood.y1, stood.x2, stood.y2], [die.x1, die.y1, die.x2, die.y2]);
 });

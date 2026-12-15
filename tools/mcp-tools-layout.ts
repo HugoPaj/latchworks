@@ -13,7 +13,7 @@ import { techDir } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { buildSignoffJob, buildSignoffJobs, readSignoffRun, signoffChecks, signoffGdsShare, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
-import { densityReport, dieAround, type DensityReport } from "../core/density.ts";
+import { densityReport, densityScopeNote, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specScales, specLimits } from "../core/pex.ts";
@@ -413,7 +413,8 @@ export const layoutTools: ToolDef[] = [
     rt.layout = layout;
     const area = a.dieUm !== undefined ? dieAround(layout, Math.round(num(a.dieUm, "dieUm") * 1000)) : undefined;
     const report = densityReport(layout, t.pdk, area ? { area } : {});
-    const out: Record<string, unknown> = { cell: cell.name, ...densityJson(report) };
+    const scope = report.findings.length ? densityScopeNote(layout, cell.name, !!area) : undefined;
+    const out: Record<string, unknown> = { cell: cell.name, ...densityJson(report), ...(scope ? { note: scope } : {}) };
     if (a.decks) {
       // The foundry's antenna and density decks on the same layout (with its fill, if any).
       let dir = "";

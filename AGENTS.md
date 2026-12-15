@@ -248,9 +248,11 @@ Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setu
 with the limits); its exit code is the simulation's, and `verify` is the spec gate. `import-gds --into`
 runs the built-in LVS against the cell's schematic (`lvs` in the JSON with `into` and `saved`) and
 exits 1 on a DRC finding, a lost label or LVS not clean. `migrate` scales a spec's limits on a node's
-voltage by the supply ratio, as the sources (a crossing's level, not its time; not an `=` expression,
-a current, `@dev[i]` or a source or supply by name), and a DC spec's x axis (a crossing's value, a
-value's point, its window) when the sweep is of a voltage source, each listed in the report as info.
+voltage by the supply ratio, as the sources (a crossing's level, not its time; an `expr` spec given
+unit `V`, a threshold or hysteresis read off other specs, too; not a current, `@dev[i]` or a source or
+supply by name), and a DC spec's x axis (a crossing's value, a value's point, its window) when the
+sweep is of a voltage source, each listed in the report as info; any other expression's limits (an
+`=` signal, an `expr` without unit V) are kept with a warning to review them.
 
 `pdk check` checks a PDK package before use: the loader's own validation (`validateCustomPdk`),
 then the references between its parts in `core/pdk-check.ts` (pure: device templates against their
@@ -282,7 +284,10 @@ lambda (twice the package grid, 10 nm on all three packages, as in their Magic t
 `snap internal|lambda|user` and `units microns` change that; suffixes (`2um`, `0.25u`, `5nm`,
 `10i`, `3l`) are read as written. Tiny Tapeout's analog template
 (`examples/scripts/tt_analog_init.tcl`, unchanged) gives the GDS, LEF and .mag that Magic 8.3.709
-writes from it (`test/fixtures/tcl`, compared in `test/tcl-magic.test.ts`). CLI `script` runs a
+writes from it (`test/fixtures/tcl`, compared in `test/tcl-magic.test.ts`). A cell the script
+starts with a BOUNDARY (a project's layout) keeps the editor's bounds after each edit (`commit`
+through `withUpdatedBounds`: two lambda round what is drawn, the BOUNDARY on it); a cell it draws from
+nothing has Magic's, the drawn extent or `FIXED_BBOX`. CLI `script` runs a
 file from the current folder; the app's console (`app/src/ui/TclConsole.tsx`) is a transcript with a
 command line docked under the layout canvas, shown with Ctrl+J or the panel toggles
 (`consoleOpen` in `layout-store.ts`): Enter runs a command once its braces and quotes balance,
@@ -491,7 +496,9 @@ as a bipolar transistor, and `fill.keepoutMasks` from the masks the package writ
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
 its limits are the whole chip's; on a chip with its pad ring `cli signoff` runs it, and without fill its note
-says to run again with `--fill`. The tapeout precheck's `density` item (`densityItem` in
+says to run again with `--fill`. `cli density` and MCP `check_density` on a block (no `LayoutCell.chip`,
+no die given) report its densities with a note that the limits are the chip's (`densityScopeNote`), and
+the CLI exits 0 on them; with `--die` / `dieUm` the findings fail. The tapeout precheck's `density` item (`densityItem` in
 `core/digital-flow.ts`) holds a layout that is the whole die (`LayoutCell.chip`) to a foundry density
 deck given in `signoff`, else to the built-in estimate, each layer's worst window named with the fix (draw
 more of a layer the package has no fill for); foundry cells whose GDS is not loaded (`DensityReport.unread`)
@@ -1516,7 +1523,9 @@ VGD, checked apart (`inverted` in `core/analog-lint.ts`; without a Vth every ins
 bootstrapped switch's gate a supply above its input is no error. A PMOS well on the device's own source
 or drain is a separate well (`bulk-pmos-source`, info) either way round, and the checks accept it on an
 inner node (a bootstrapped plate; on a pin they still ask for a power pin: `ownWell` in
-`core/model/checks.ts`). A spec on an '=' signal takes the unit the waveform evaluator's algebra gives
+`core/model/checks.ts`). An `expr` spec's `at(x, t)` takes t as a time or as arithmetic over the other
+specs (`at(v(in), t_fall)`: a Schmitt trigger's threshold; `measureExpr` in `app/src/model/specs.ts`,
+`test/dogfood-gf180-schmitt.test.ts`). A spec on an '=' signal takes the unit the waveform evaluator's algebra gives
 it (`combineUnits` / `finalUnit` in `core/wavemath.ts`, each signal standing in with `variableUnit`):
 sums of one unit keep it, V·A is W, V/A Ω, A/V S, a mix none, and the product of every number that
 scales it (in any order or grouping) keeps the unit between 0.01 and 100 (a mean, `(v(a)+v(b))/2`;
@@ -1847,7 +1856,8 @@ release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, n
 
 `tools/mcp-server.ts` (stdio) exposes 38 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
-enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`); one item given where the
+enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`; a relative `outDir` starts at the
+output folder, `--out` else `<project>/tapeout`, as each tool's description says); one item given where the
 schema takes a list of them (`upsert: {name, …}`, `remove: "gain"`, `nets: "vout"`, at any depth) is
 made that list (`wrapLoneItems`, an object being one item when it has a key the item's schema names;
 one row given flat where rows are asked, `blockRows: ["X1", "X2"]`, is that one row), and a call whose

@@ -321,6 +321,12 @@ test("CLI: density reports each layer against its limits, --fill brings a die in
   const b = JSON.parse(bare.stdout);
   assert.equal(b.ok, false);
   assert.ok(b.cells[0].findings.length > 0 && b.cells[0].findings.every((f: { fix: string }) => f.fix.length > 0));
+  // Without a die the inverter is a block: its findings are the chip's to meet, said in a note, and do not fail.
+  const block = await runCli(["density", dir, "--json"]);
+  assert.equal(block.code, 0, block.stdout + block.stderr);
+  const bl = JSON.parse(block.stdout);
+  assert.ok(bl.ok && bl.cells[0].findings.length > 0);
+  assert.match(bl.cells[0].note, /is a block, not the whole die: the density limits are the chip's/);
   const out = join(dir, "out");
   const filled = await runCli(["density", dir, "--die", "120", "--fill", "--out", out]);
   assert.equal(filled.code, 0, filled.stdout + filled.stderr);
@@ -335,6 +341,7 @@ test("CLI: density reports each layer against its limits, --fill brings a die in
   assert.equal(JSON.parse(saved.stdout).cells[0].saved, true);
   const again = JSON.parse((await runCli(["density", dir, "--json"])).stdout);
   assert.equal(again.ok, true, "the saved layout, fill and die included, is within the limits");
+  assert.deepEqual(again.cells[0].findings, []);
   assert.equal((again.cells[0].area.x2 - again.cells[0].area.x1) / 1000, 120);
   const gdsOut = join(dir, "gds");
   assert.equal((await runCli(["export", dir, "--format", "gds", "--out", gdsOut])).code, 0);
@@ -358,7 +365,11 @@ test("MCP: check_density and add_fill work on the session layout and keep DRC an
     assert.ok(r.result && !r.result.isError, JSON.stringify(r));
     return r.result.structuredContent;
   };
+  const block = await call("check_density", {});
+  assert.ok(block.findings.length > 0);
+  assert.match(block.note, /is a block, not the whole die/);
   const before = await call("check_density", { dieUm: 120 });
+  assert.equal(before.note, undefined, "a die given is held to the limits");
   assert.ok(before.findings.length > 0 && before.findings.every((f: { fix: string }) => /check the density again/.test(f.fix)));
   const filled = await call("add_fill", { dieUm: 120 });
   assert.match(filled.summary, /every layer within its density limits/);

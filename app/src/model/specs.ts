@@ -959,6 +959,29 @@ function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, nu
       return undefined;
     }
   };
+  const vars: Record<string, number> = {};
+  for (const [name, v] of Object.entries(others)) if (v !== null) vars[name] = v;
+  // A call's x: a number (5e-9, 5n), or arithmetic over the other specs (at(v(in), t_fall), t_fall + 1e-9).
+  const xOf = (fn: string, signal: string, arg: string): number | null => {
+    if (number.test(arg)) {
+      const v = parseEng(arg);
+      if (v === null || !Number.isFinite(v)) failure ??= `${arg} in ${fn}(${signal}, ${arg}) is not a finite number.`;
+      return v !== null && Number.isFinite(v) ? v : null;
+    }
+    try {
+      const v = evalExpr(arg, vars);
+      if (Number.isFinite(v)) return v;
+      failure ??= `${arg} in ${fn}(${signal}, ${arg}) is not a finite number.`;
+    } catch (e) {
+      const unknown = /Unknown name "([^"]+)"/.exec((e as Error).message);
+      failure ??= /^Expression is not finite/.test((e as Error).message)
+        ? `${arg} in ${fn}(${signal}, ${arg}) is not a finite number.`
+        : unknown && unknown[1] in others
+        ? `"${unknown[1]}" has no value in this run, so ${fn}(${signal}, ${arg}) has none.`
+        : `${arg} in ${fn}(${signal}, ${arg}) is neither a number nor a spec: write it as 5e-9, 5n or a spec's name.`;
+    }
+    return null;
+  };
   const reduced = replaceSignalCalls(text, (fn, signal, arg) => {
     if (m.analysis === "op") {
       const v = opValue(signal);
@@ -970,18 +993,13 @@ function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, nu
       failure ??= set ? `${sig(signal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.` : `No ${RESULT_LABEL[m.analysis].toLowerCase()} result: turn that analysis on in the simulation settings.`;
       return "(0)";
     }
-    const at = arg === undefined ? undefined : number.test(arg) ? parseEng(arg) : null;
-    if (at === null) {
-      failure ??= `${arg} in ${fn}(${signal}, ${arg}) is not a number: write it as 5e-9 or 5n.`;
-      return "(0)";
-    }
+    const at = arg === undefined ? undefined : xOf(fn, signal, arg);
+    if (at === null) return "(0)";
     const v = SIGNAL_FUNCS[fn](c.x, c.re, at);
     if (v === null || !Number.isFinite(v)) failure ??= `${fn}(${signal}) has no value.`;
     return `(${v ?? 0})`;
   });
   if (failure) return none(failure);
-  const vars: Record<string, number> = {};
-  for (const [name, v] of Object.entries(others)) if (v !== null) vars[name] = v;
   try {
     return { value: evalExpr(reduced, vars) };
   } catch (e) {

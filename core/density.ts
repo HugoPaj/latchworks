@@ -178,6 +178,15 @@ export function densityView(layout: LayoutCell, pdk: Pdk): LayoutCell {
  * The density of every layer the package gives limits for, over the chip and over each window,
  * with a finding (and its fix) for each limit a layer misses.
  */
+/**
+ * Why a layout's density findings are not its own to meet: a block that is not the whole die (no pad
+ * ring, `LayoutCell.chip`, and no die given) is filled on the chip that places it, or by the shuttle.
+ */
+export function densityScopeNote(layout: LayoutCell, name: string, dieGiven: boolean): string | undefined {
+  if (layout.chip || dieGiven) return undefined;
+  return `${name} is a block, not the whole die: the density limits are the chip's, met by fill on the chip that places it (or by the shuttle). Check that chip, or give a die around this cell to hold it to them.`;
+}
+
 export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box } = {}): DensityReport {
   const flat = densityView(layout, pdk);
   const area = opts.area ?? chipArea(flat);
