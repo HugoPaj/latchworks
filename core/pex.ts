@@ -1319,15 +1319,17 @@ function innerNodes(spice: string, name: string): Map<string, string> {
 export interface NetImpactRow extends NetParasitic {
   /** Each spec's value with only this net's parasitics, by measurement name. */
   values: Record<string, number>;
-  /** Largest relative change of any spec from the schematic value (0.1 = 10 %; of half the limit window when that is larger), and which. */
+  /** Largest relative change of any spec from the extracted devices' run with no net's parasitics (0.1 = 10 %; of half the limit window when that is larger), and which. */
   worstPct: number;
   worstSpec: string | null;
 }
 
 /**
  * Ranks the nets by how much their parasitics alone move the specs: the schematic is measured
- * once, then once per net (largest capacitance first, `limit` nets) with only that net's
- * parasitics back-annotated. `measure` simulates a circuit and returns the specs by name.
+ * once, the extracted devices once with no net's parasitics (their drawn diffusion, stress and
+ * well values move every run alike, `devices`), then once per net (largest capacitance first,
+ * `limit` nets) with only that net's parasitics, each against the devices' run, so a net is
+ * not credited with what the devices do. `measure` simulates a circuit and returns the specs by name.
  */
 export async function rankParasiticNets(opts: {
   circuit: Circuit;
@@ -1346,7 +1348,7 @@ export async function rankParasiticNets(opts: {
    * against its own tiny value.
    */
   scales?: Record<string, number>;
-}): Promise<{ pre: Record<string, number>; rows: NetImpactRow[] }> {
+}): Promise<{ pre: Record<string, number>; devices: Pick<NetImpactRow, "values" | "worstPct" | "worstSpec">; rows: NetImpactRow[] }> {
   const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
   const per = netParasitics(opts.pex);
   // The nets with the most capacitance, and those with the most resistance: a few ohms in an
@@ -1355,13 +1357,34 @@ export async function rankParasiticNets(opts: {
   const byC = [...per.values()].sort((a, b) => b.c + b.cc - (a.c + a.cc) || b.r - a.r).slice(0, limit);
   const byR = [...per.values()].sort((a, b) => b.r - a.r).slice(0, Math.ceil(limit / 2));
   const candidates = [...byC, ...byR.filter((n) => !byC.includes(n))];
-  const total = candidates.length + 1;
+  const total = candidates.length + 2;
   const pre = clean(await opts.measure(opts.circuit));
   opts.onProgress?.(1, total);
+  // How far `values` moved from `from`, worst spec first (a change the better way does not count).
+  const worstOf = (values: Record<string, number>, from: Record<string, number>) => {
+    let worstPct = 0, worstSpec: string | null = null;
+    for (const [name, v] of Object.entries(values)) {
+      const p = from[name];
+      if (p === undefined) continue;
+      const up = opts.higherIsBetter?.[name];
+      if (up !== undefined && (up ? v >= p : v <= p)) continue;
+      const d = Math.abs(v - p) / Math.max(Math.abs(p), opts.scales?.[name] ?? 0, 1e-30);
+      if (d > worstPct) {
+        worstPct = d;
+        worstSpec = name;
+      }
+    }
+    return { worstPct, worstSpec };
+  };
+  const devicesValues = clean(await opts.measure(backAnnotate(opts.circuit, pexOnlyNets(opts.pex, opts.pdk, []))));
+  const devices = { values: devicesValues, ...worstOf(devicesValues, pre) };
+  // A spec the devices' run did not measure is judged against the schematic.
+  const base = { ...pre, ...devicesValues };
+  opts.onProgress?.(2, total);
   const results: (NetImpactRow | undefined)[] = new Array(candidates.length);
   const workers = Math.max(1, Math.min(candidates.length || 1, Math.floor(opts.concurrency ?? 4)));
   let nextIdx = 0;
-  let done = 1;
+  let done = 2;
   const worker = async () => {
     while (true) {
       if (opts.cancelled?.()) break;
@@ -1369,26 +1392,14 @@ export async function rankParasiticNets(opts: {
       if (idx >= candidates.length) break;
       const n = candidates[idx];
       const values = clean(await opts.measure(backAnnotate(opts.circuit, pexOnlyNets(opts.pex, opts.pdk, [n.net]))));
-      let worstPct = 0, worstSpec: string | null = null;
-      for (const [name, v] of Object.entries(values)) {
-        const p = pre[name];
-        if (p === undefined) continue;
-        const up = opts.higherIsBetter?.[name];
-        if (up !== undefined && (up ? v >= p : v <= p)) continue;
-        const d = Math.abs(v - p) / Math.max(Math.abs(p), opts.scales?.[name] ?? 0, 1e-30);
-        if (d > worstPct) {
-          worstPct = d;
-          worstSpec = name;
-        }
-      }
-      results[idx] = { ...n, values, worstPct, worstSpec };
+      results[idx] = { ...n, values, ...worstOf(values, base) };
       opts.onProgress?.(++done, total);
     }
   };
   await Promise.all(Array.from({ length: workers }, () => worker()));
   const rows = results.filter((r): r is NetImpactRow => r !== undefined);
   rows.sort((a, b) => b.worstPct - a.worstPct);
-  return { pre, rows };
+  return { pre, devices, rows };
 }
 
 const round = (v: number) => Math.round(v * 1e4) / 1e4;

@@ -6,12 +6,12 @@
 
 import { evalExpr, fmt } from "../expr.ts";
 import { resolveValue } from "../netlist.ts";
-import { sweepValues, toAnalyses } from "./analyses.ts";
+import { defaultAcInput, sweepValues, toAnalyses } from "./analyses.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { Pdk, PdkDevice } from "../pdk.ts";
 import { cellPorts, localPins, partBox, partPins, PASSIVE_DEFAULT, supplyNetName, type Box, type Env } from "./symbols.ts";
-import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type CellView, type ExternalSubckt, type Part, type Project, type Wave, type Wire } from "./types.ts";
+import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type CellView, type DcRange, type ExternalSubckt, type FrequencyRange, type Part, type Project, type Wave, type Wire } from "./types.ts";
 
 const HEADER = "v {xschem version=3.4.5 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n";
 const SCALE = 3;
@@ -244,7 +244,8 @@ function parseSpiceNum(raw: string | undefined): number | null {
   const mult: Record<string, number> = {
     t: 1e12, g: 1e9, meg: 1e6, k: 1e3, m: 1e-3, u: 1e-6, "µ": 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18,
   };
-  return m[2] ? n * (mult[m[2].toLowerCase()] ?? 1) : n;
+  // 15 significant digits: `30u` is 3e-5, not 2.9999999999999997e-05.
+  return m[2] ? Number((n * (mult[m[2].toLowerCase()] ?? 1)).toPrecision(15)) : n;
 }
 
 /** Parses an xschem brace-delimited attribute block `{name=M1 W=1u L=0.15u ...}` into key/value pairs. */
@@ -871,6 +872,8 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     const wires: Wire[] = xsWires.map((w) => ({ id: uid("w"), x1: toLw(w.x1), y1: toLw(w.y1), x2: toLw(w.x2), y2: toLw(w.y2) }));
     const params: Record<string, string> = {};
 
+    // The analyses a code block names, resolved against the sheet's sources once every part is read.
+    const analysisLines: { ac?: FrequencyRange; dc?: DcRange & { second?: DcRange }; noise?: { output: string; reference?: string; input: string } & FrequencyRange } = {};
     for (const comp of components) {
       const symLow = comp.sym.toLowerCase();
       const symBase = baseOf(comp.sym).toLowerCase();
@@ -935,7 +938,30 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
               if (/\buic\b/i.test(line)) cell.sim.uic = true;
             }
           }
-          if (/^\.op\b/i.test(line)) cell.sim.op = true;
+          // `.op`, `.ac`, `.dc`, `.noise` on their own, or without the dot inside a .control block.
+          if (/^\.?op(\s*[;$].*)?$/i.test(line) || /^\.op\b/i.test(line)) cell.sim.op = true;
+          const freq = (t: string[]) => {
+            const [scale, points, start, stop] = [t[0]?.toLowerCase(), parseSpiceNum(t[1] ?? ""), parseSpiceNum(t[2] ?? ""), parseSpiceNum(t[3] ?? "")];
+            return (scale === "dec" || scale === "oct" || scale === "lin") && points && start !== null && stop ? { scale: scale as "dec" | "oct" | "lin", points, start, stop } : null;
+          };
+          const words = line.replace(/\s*,\s*/g, ",").split(/\s+/);
+          const cmd = words[0].toLowerCase().replace(/^\./, "");
+          if (cmd === "ac") {
+            const f = freq(words.slice(1));
+            if (f) analysisLines.ac = f;
+          } else if (cmd === "dc" && words.length >= 5) {
+            const range = (t: string[]) => {
+              const [start, stop, step] = t.slice(1, 4).map((w) => parseSpiceNum(w));
+              return t[0] && start !== null && stop !== null && step ? { source: t[0], start, stop, step } : null;
+            };
+            const first = range(words.slice(1, 5));
+            if (first) analysisLines.dc = { ...first, ...(words.length >= 9 && range(words.slice(5, 9)) ? { second: range(words.slice(5, 9))! } : {}) };
+          } else if (cmd === "noise" && words.length >= 7) {
+            // noise v(out[,ref]) src dec n f1 f2
+            const out = /^v\(([^,)]+)(?:,([^)]+))?\)$/i.exec(words[1]);
+            const f = freq(words.slice(3));
+            if (out && f) analysisLines.noise = { output: out[1], ...(out[2] ? { reference: out[2] } : {}), input: words[2], ...f };
+          }
           const tm = /^\.temp\s+(\S+)/i.exec(line);
           if (tm) {
             const tv = parseSpiceNum(tm[1]);
@@ -1074,6 +1100,14 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     cell.parts = parts;
     cell.wires = wires;
     if (Object.keys(params).length) cell.params = params;
+    // A source as the sheet names it (SPICE is case-blind), or the temperature.
+    const sourceName = (n: string) => (n.toLowerCase() === "temp" ? "temp" : parts.find((q) => isSource(q.kind) && q.name.toLowerCase() === n.toLowerCase())?.name ?? n);
+    if (analysisLines.ac) cell.sim.ac = { on: true, input: defaultAcInput(cell) ?? "", ...analysisLines.ac };
+    if (analysisLines.dc) {
+      const { second, ...first } = analysisLines.dc;
+      cell.sim.dc = { on: true, ...first, source: sourceName(first.source), ...(second ? { second: { on: true, ...second, source: sourceName(second.source) } } : {}) };
+    }
+    if (analysisLines.noise) cell.sim.noise = { on: true, ...analysisLines.noise, input: sourceName(analysisLines.noise.input) };
 
     // A net named as our ground (`vss`) that xschem keeps apart from its ground (a 0 V source
     // between them, or no ground on the sheet at all, as in a block whose VSS is a port): a port
@@ -1131,15 +1165,53 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
     }
   }
 
-  // Fourth pass: where xschem's symbol has a pin somewhere else than ours, a wire joins the two.
+  // Fourth pass: where xschem's symbol has a pin somewhere else than ours, a wire joins the two;
+  // none where nothing is left at xschem's point (its label moved onto our pin), and a drawn wire
+  // that ends there and already runs over our pin is cut back to it (no tip past the pin).
   for (const sheet of sheets) {
     if (sheet.wires.length === 0) continue;
+    const drawn = [...sheet.cell.wires];
+    const on = (w: Wire, x: number, y: number) =>
+      (w.x1 === w.x2 && x === w.x1 && y >= Math.min(w.y1, w.y2) && y <= Math.max(w.y1, w.y2)) || (w.y1 === w.y2 && y === w.y1 && x >= Math.min(w.x1, w.x2) && x <= Math.max(w.x1, w.x2));
+    const marks = sheet.cell.parts.filter((q) => q.kind === "label" || q.kind === "gnd" || q.kind === "vdd" || q.kind === "pin");
+    const pinsAt = sheet.cell.parts.filter((q) => isElectrical(q.kind)).flatMap((q) => partPins(q, tempEnv).map((pp) => ({ part: q.id, name: pp.name, x: pp.x, y: pp.y })));
     for (const p of sheet.pins) {
       if (p.net) continue;
       const at = partPins(p.part, tempEnv).find((q) => q.name.toLowerCase() === p.pin.toLowerCase());
       if (!at) continue;
       const from = { x: snap(p.x), y: snap(p.y) };
       if (from.x === at.x && from.y === at.y) continue;
+      const wiresThere = drawn.filter((w) => on(w, from.x, from.y));
+      // Another xschem pin abutting this one there joins it with no wire or label.
+      const others =
+        marks.some((q) => q.x === from.x && q.y === from.y) ||
+        pinsAt.some((q) => q.x === from.x && q.y === from.y && !(q.part === p.part.id && q.name === at.name)) ||
+        sheet.pins.some((q) => q !== p && !q.net && snap(q.x) === from.x && snap(q.y) === from.y);
+      if (!wiresThere.length && !others) continue;
+      const lone = wiresThere.length === 1 && !others ? wiresThere[0] : undefined;
+      // A lone wire from xschem's point that runs over our pin is cut back towards it: to our pin, or
+      // to the junction nearest xschem's point when something joins the part the cut would take off
+      // (another wire ending on it, a label or mark, a pin of either drawing), so no tip is left.
+      if (lone && on(lone, at.x, at.y) && ((lone.x1 === from.x && lone.y1 === from.y) || (lone.x2 === from.x && lone.y2 === from.y))) {
+        const vertical = from.x === at.x;
+        const onCut = (x: number, y: number) =>
+          !(x === from.x && y === from.y) && (vertical ? x === at.x && y >= Math.min(from.y, at.y) && y <= Math.max(from.y, at.y) : y === at.y && x >= Math.min(from.x, at.x) && x <= Math.max(from.x, at.x));
+        const occupied = [
+          ...drawn.filter((w) => w !== lone).flatMap((w) => [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }]),
+          ...marks.map((q) => ({ x: q.x, y: q.y })),
+          ...pinsAt.filter((q) => !(q.part === p.part.id && q.name === at.name)).map((q) => ({ x: q.x, y: q.y })),
+          ...sheet.pins.filter((q) => q !== p && !q.net).map((q) => ({ x: snap(q.x), y: snap(q.y) })),
+        ].filter((q) => onCut(q.x, q.y));
+        const dist = (q: { x: number; y: number }) => Math.abs(q.x - from.x) + Math.abs(q.y - from.y);
+        const to = occupied.reduce((best, q) => (dist(q) < dist(best) ? q : best), at);
+        if (lone.x1 === from.x && lone.y1 === from.y) Object.assign(lone, { x1: to.x, y1: to.y });
+        else Object.assign(lone, { x2: to.x, y2: to.y });
+        if (lone.x1 === lone.x2 && lone.y1 === lone.y2) {
+          sheet.cell.wires = sheet.cell.wires.filter((w) => w !== lone);
+          drawn.splice(drawn.indexOf(lone), 1);
+        }
+        continue;
+      }
       const corner = { x: at.x, y: from.y };
       for (const [a, b] of [[from, corner], [corner, at]] as const) {
         if (a.x !== b.x || a.y !== b.y) sheet.cell.wires.push({ id: uid("w"), x1: a.x, y1: a.y, x2: b.x, y2: b.y });

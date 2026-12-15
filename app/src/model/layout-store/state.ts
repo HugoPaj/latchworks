@@ -137,7 +137,7 @@ export interface LayoutState {
   /** Statistics of an imported external PEX netlist. */
   pexImported: { name: string; stats: PexStats } | null;
   /** Nets ranked by how much their parasitics alone move the specs (and the cell they are for). */
-  pexRank: { cellId: string; running: boolean; done: number; total: number; pre: Record<string, number>; rows: NetImpactRow[] } | null;
+  pexRank: { cellId: string; running: boolean; done: number; total: number; pre: Record<string, number>; devices?: Pick<NetImpactRow, "values" | "worstPct" | "worstSpec">; rows: NetImpactRow[] } | null;
   /** A post-layout spec run in progress. */
   postLayoutBusy: boolean;
   /** Spec results captured before and after layout. */

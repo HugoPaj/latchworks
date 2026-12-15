@@ -524,3 +524,20 @@ test("MCP patch_layout refuses a field its op does not read, and route_open with
   assert.match(verb.content[0].text!, /set_layout_constraints takes action \("add", "update", "replace", "remove" or "clear"\) and constraints: \[\.\.\.\]/);
   assert.doesNotMatch(verb.content[0].text!, /set_specs takes upsert/);
 });
+
+test("a cell with no specs is judged by the bench that places it as drawn, and is told why when none does", async () => {
+  const { specBenchOf } = await import("../tools/mcp-core.ts");
+  const base = { parts: [], wires: [], sim: {} };
+  const amp = { ...base, id: "amp", name: "amp", specs: undefined, views: [{ id: "vx", name: "amp_parax", kind: "extracted", code: ".subckt amp_parax in out\n.ends\n" }] } as unknown as Project["cells"][number];
+  const spec = { measurements: [{ name: "Gain", kind: "gain", signal: "v(out)", min: 1 }] };
+  const block = (extra: Record<string, unknown> = {}) => ({ id: "b1", kind: "block", name: "X1", cell: "amp", x: 0, y: 0, rot: 0, flip: false, ...extra });
+  const bench = (name: string, extra: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({ ...base, id: name, name, parts: [block(extra)], wires: [], specs: spec, ...more }) as unknown as Project["cells"][number];
+  const project = (...cells: Project["cells"]) => ({ format: "latchworks.project/0", name: "t", pdk: { id: "sky130", version: "1" }, corner: "tt", cells: [amp, ...cells] }) as Project;
+  assert.equal(specBenchOf(project(bench("tb")), amp).bench?.name, "tb");
+  assert.match(specBenchOf(project(bench("tb", {}, { layout: { shapes: [] } })), amp).none!, /tb, which places it, has a layout of its own/);
+  assert.match(specBenchOf(project(bench("tb", { blockParams: { w: "4" } })), amp).none!, /tb places it with other parameters or on another view/);
+  assert.match(specBenchOf(project(bench("tb", { view: "vx" })), amp).none!, /place it as drawn in a bench/);
+  assert.equal(specBenchOf(project(bench("tb", { view: "vx" }), bench("tb2")), amp).bench?.name, "tb2", "the next bench that places it as drawn");
+  assert.match(specBenchOf(project(), amp).none!, /amp has no specs: give it specs \(set_specs\), or a test bench that places it some\./);
+  assert.deepEqual(specBenchOf(project(), { ...amp, specs: spec } as Project["cells"][number]), {}, "a cell with specs judges itself");
+});

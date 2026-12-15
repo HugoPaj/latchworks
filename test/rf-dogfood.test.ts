@@ -257,7 +257,9 @@ test("a noise analysis through an S-parameter block warns that the block is nois
 test("CLI rf draws a spiral as a new cell and em --insert puts its physical model into another cell, wired", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lw-rf-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeProjectDir(dir, cellOf([{ op: "add_part", kind: "res", name: "R1", props: { value: "50" }, connections: { p: "rfin", n: "0" } }], "lna").project);
+  const lnaProject = cellOf([{ op: "add_part", kind: "res", name: "R1", props: { value: "50" }, connections: { p: "rfin", n: "0" } }], "lna").project;
+  const both = patchProject(lnaProject, "lna2", [{ op: "add_part", kind: "res", name: "R1", props: { value: "50" }, connections: { p: "rfin", n: "0" } }], ihp, { allowErrors: true, createIfMissing: true });
+  writeProjectDir(dir, both.project);
   const drawn = await runCli(["rf", dir, "--cell", "Lg", "--kind", "inductor", "--turns", "3.5", "--inner", "80", "--width", "8", "--save", "--json"]);
   assert.equal(drawn.code, 0, drawn.stderr + drawn.stdout);
   const out = JSON.parse(drawn.stdout);
@@ -274,6 +276,15 @@ test("CLI rf draws a spiral as a new cell and em --insert puts its physical mode
   const lna = p.cells.find((c) => c.name === "lna")!;
   const net = buildNetlist(toCircuit(lna, { pdk: ihp, project: p }).circuit, ihp);
   assert.match(net, /^XX1 rfin gate Lg$/m);
+  assert.doesNotMatch(JSON.parse(em.stdout).inserted, /not wired yet/);
+  // Inserted again without --connect: the block is refreshed in place and keeps its wiring.
+  const again = await runCli(["em", dir, "--cell", "Lg", "--solver", "rlc", "--insert", "lna", "--json"]);
+  assert.equal(again.code, 0, again.stderr + again.stdout);
+  assert.doesNotMatch(JSON.parse(again.stdout).inserted, /not wired yet/, "a refreshed block is still wired");
+  // Into a cell that has none yet, unwired: say which pins to wire and how.
+  const fresh = await runCli(["em", dir, "--cell", "Lg", "--solver", "rlc", "--insert", "lna2", "--json"]);
+  assert.equal(fresh.code, 0, fresh.stderr + fresh.stdout);
+  assert.match(JSON.parse(fresh.stdout).inserted, /its pins p, n are not wired yet: connect X\d+\.p, X\d+\.n .*--connect p=<net>,n=<net>/);
   assert.equal((await runCli(["em", dir, "--cell", "Lg", "--solver", "rlc", "--connect", "p=a"])).code, 2, "--connect without --insert");
 });
 

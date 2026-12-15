@@ -24,7 +24,7 @@ import { joinProbeNets, probeJoinedNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
+import { benchSpecsWithLayout, specBenchOf, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
@@ -199,25 +199,34 @@ export const layoutTools: ToolDef[] = [
       }
       const balance = checkParasiticMismatch(core.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout: core, exclude: supplyNets(circuit), joined: probeJoinedNets(circuit) });
       out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}), ...(balance.alerts.length ? { unbalanced: balance.alerts.map((m) => ({ nets: [m.a, m.b], c_F: [sig(m.cA, 3), sig(m.cB, 3)], r_ohm: [sig(m.rA, 3), sig(m.rB, 3)], message: m.message, fix: m.fix })) } : {}), ...(balance.notCompared ? { notCompared: balance.notCompared } : {}) };
-      if (a.simulate) {
+      // A cell with no specs of its own is judged by the bench that places it, with this layout in it.
+      const { bench, none } = a.simulate ? specBenchOf(t.project, cell) : {};
+      if (a.simulate && none) out.prePost = { note: none };
+      else if (a.simulate) {
         try {
-          const engine = cell.sim.engine ?? "ngspice";
-          const pre = await simulateCell(cell, t.env, { engine, signal });
-          const preM = measureByName(cell, t.env, pre.plots).values;
-          const postPlan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: (c) => backAnnotate(c, pex) });
-          const postPlots: PlotData[] = [];
-          for (const planned of postPlan.runs) {
-            if (signal?.aborted) throw new ToolError("Request cancelled.");
-            const r = await runPlannedHeadless(planned, t.pdk, engine);
-            postPlots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
+          const judge = bench ?? cell;
+          const engine = judge.sim.engine ?? "ngspice";
+          const pre = await simulateCell(judge, t.env, { engine, signal });
+          const preM = measureByName(judge, t.env, pre.plots).values;
+          let postR: ReturnType<typeof measureByName>;
+          if (bench) postR = await benchSpecsWithLayout(t.project, t.pdk, cell, layout, bench, { engine, signal, pex: a.pexMode ?? "distributed" });
+          else {
+            const postPlan = planRuns(cell, t.env, { corner: t.project.corner, engine, transform: (c) => backAnnotate(c, pex) });
+            const postPlots: PlotData[] = [];
+            for (const planned of postPlan.runs) {
+              if (signal?.aborted) throw new ToolError("Request cancelled.");
+              const r = await runPlannedHeadless(planned, t.pdk, engine);
+              postPlots.push(...r.plots.map((p) => (planned.run ? { ...p, run: planned.run } : p)));
+            }
+            postR = measureByName(cell, t.env, postPlots);
           }
-          const postR = measureByName(cell, t.env, postPlots);
           const postM = postR.values;
           const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== null)) as Record<string, number>;
-          const cmp = comparePrePost(clean(preM), clean(postM), { higherIsBetter: specDirections(cell.specs?.measurements), limits: specLimits(cell.specs?.measurements) });
+          const cmp = comparePrePost(clean(preM), clean(postM), { higherIsBetter: specDirections(judge.specs?.measurements), limits: specLimits(judge.specs?.measurements) });
           // A measurement that only one side could read (an analysis the extracted circuit did not run).
           const lost = Object.keys(clean(preM)).filter((k) => !(k in clean(postM)));
           out.prePost = {
+            ...(bench ? { bench: bench.name } : {}),
             summary: cmp.summary,
             worst: cmp.worst,
             ...(!lvs.clean ? { warning: "LVS is not clean: these post-layout numbers are of a circuit that differs from the schematic. Fix LVS first." } : pre.warnings[0]?.includes("no source, so") ? { warning: pre.warnings[0] } : {}),
@@ -228,7 +237,7 @@ export const layoutTools: ToolDef[] = [
           out.prePost = { error: (e as Error).message };
         }
       }
-    }
+    } else if (a.simulate) out.prePost = { note: "simulate needs the extraction: leave pex on." };
     if (a.signoff) {
       // The foundry's own decks; a program that is not installed is reported with what to install.
       let dir = "";
@@ -323,6 +332,8 @@ export const layoutTools: ToolDef[] = [
       json: {
         cell: cell.name,
         pre: Object.fromEntries(Object.entries(res.pre).map(([k, v]) => [k, sig(v)])),
+        // The extracted devices with no net's parasitics: each net's change is measured from here.
+        devicesOnly: { values: Object.fromEntries(Object.entries(res.devices.values).map(([k, v]) => [k, sig(v)])), worstSpec: res.devices.worstSpec, worstDeltaPct: sig(res.devices.worstPct * 100, 3), note: "The laid-out devices alone (their drawn diffusion, stress and well values, no wiring) against the schematic; each net's worstDeltaPct is its own change on top of this." },
         nets: res.rows.map((r) => ({
           net: r.net,
           r_ohm: sig(r.r, 3),

@@ -481,7 +481,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   rank_parasitic_nets: {
     title: "Rank parasitic nets",
-    description: "Ranks laid-out nets by how much each net's extracted parasitics alone move the cell's specs (runs one simulation per candidate net, largest capacitance first). Uses the cached layout or generates one from the schematic.",
+    description: "Ranks laid-out nets by how much each net's extracted parasitics alone move the cell's specs (runs one simulation per candidate net, largest capacitance first), each against the laid-out devices with no wiring (devicesOnly: their drawn diffusion, stress and well values against the schematic). Uses the cached layout or generates one from the schematic.",
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,

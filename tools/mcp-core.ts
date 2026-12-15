@@ -21,6 +21,7 @@ import type { SimulatorEngine } from "../core/simulators.ts";
 import type { SpecSummaryRow } from "../core/tapeout.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { enabledAnalyses } from "../core/model/analyses.ts";
+import { configuredForRun } from "../core/model/view-config.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
 import { opSnapshot } from "../app/src/model/oppoint.ts";
 import { plotKind } from "../app/src/model/results.ts";
@@ -28,7 +29,7 @@ import { planRuns } from "../app/src/model/run.ts";
 import { contextOf, measureAll, sourcesOf } from "../app/src/model/specs.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Measurement, type Project, type SimSettings } from "../core/model/types.ts";
-import { runPlannedHeadless } from "./cli.ts";
+import { postLayout, runPlannedHeadless } from "./cli.ts";
 import { projectMacroCells, provideMacroFiles } from "../core/digital-macro-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
@@ -348,6 +349,45 @@ export async function withDeviceOp(cell: Cell, env: Env, plots: PlotData[], o: {
 }
 
 /** Spec (and extra) measurements of one run, keyed by measurement name. */
+/**
+ * The test bench whose specs judge a cell that has none of its own: a cell with specs that places it
+ * as a block and has no layout of its own (one that does is laid out as it is, whatever this cell's
+ * layout). `none` says why there is none, with what to do.
+ */
+export function specBenchOf(project: Project, cell: Cell): { bench?: Cell; none?: string } {
+  if (cell.specs?.measurements.length) return {};
+  const placing = project.cells.filter((c) => c.id !== cell.id && c.parts.some((p) => p.kind === "block" && p.cell === cell.id));
+  const withSpecs = placing.filter((c) => c.specs?.measurements.length);
+  // The bench simulates the cell's layout only where it places the cell as drawn: a block with
+  // other parameters is another subcircuit (generated afresh), one on another view is not laid out.
+  const asDrawn = (bench: Cell) =>
+    configuredForRun(bench, { project }).cell.parts.some(
+      (p) => p.kind === "block" && p.cell === cell.id && !(p.view && cell.views?.some((v) => v.id === p.view)) && !Object.values(p.blockParams ?? {}).some((v) => String(v).trim()),
+    );
+  const bench = withSpecs.find((c) => !c.layout && asDrawn(c));
+  if (bench) return { bench };
+  const fix = `give ${cell.name} specs (set_specs) to compare its layouts by them`;
+  const own = withSpecs.filter((c) => c.layout);
+  if (own.length) return { none: `${cell.name} has no specs, and ${own.map((c) => c.name).join(", ")}, which place${own.length > 1 ? "" : "s"} it, ${own.length > 1 ? "have layouts" : "has a layout"} of ${own.length > 1 ? "their" : "its"} own: ${fix}.` };
+  if (withSpecs.length) return { none: `${cell.name} has no specs, and ${withSpecs.map((c) => c.name).join(", ")} place${withSpecs.length > 1 ? "" : "s"} it with other parameters or on another view, so ${withSpecs.length > 1 ? "their" : "its"} runs do not use this layout: place it as drawn in a bench, or ${fix}.` };
+  return { none: `${cell.name} has no specs${placing.length ? `, nor do${placing.length > 1 ? "" : "es"} ${placing.map((c) => c.name).join(", ")}, which place${placing.length > 1 ? "" : "s"} it` : ""}: give it specs (set_specs), or a test bench that places it some.` };
+}
+export async function benchSpecsWithLayout(project: Project, pdk: LoadedPdk, cell: Cell, layout: LayoutCell, bench: Cell, o: { engine?: SimulatorEngine; signal?: AbortSignal; pex?: "lumped" | "distributed" } = {}) {
+  const withLayout = replaceCell(project, { ...cell, layout });
+  const env: Env = { pdk, project: withLayout };
+  const b = withLayout.cells.find((c) => c.id === bench.id)!;
+  const engine = o.engine ?? b.sim.engine ?? "ngspice";
+  const post = postLayout(b, env, o.pex ? { pex: o.pex } : {});
+  const plan = planRuns(b, env, { corner: withLayout.corner, engine, transform: post.transform });
+  const plots: PlotData[] = [];
+  for (const planned of plan.runs) {
+    if (o.signal?.aborted) throw new ToolError("Request cancelled.");
+    const r = await runPlannedHeadless(planned, pdk, engine);
+    plots.push(...r.plots.map((pl) => (planned.run ? { ...pl, run: planned.run } : pl)));
+  }
+  return measureByName(b, env, plots);
+}
+
 export function measureByName(cell: Cell, env: Env, plots: PlotData[], extra: Measurement[] = [], sim: SimSettings = cell.sim) {
   const ms = [...(cell.specs?.measurements ?? []), ...extra];
   if (!ms.length) return { values: {} as Record<string, number | null>, why: {} as Record<string, string>, notes: {} as Record<string, string> };

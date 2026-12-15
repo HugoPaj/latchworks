@@ -1651,7 +1651,7 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
   // Puts the model into --insert's schematic and saves the project (exit 1 when it cannot).
   const insert = (physical: RfParasitics | null, sparam: EmCellModel | null): string | null => {
     if (!insertCell) return null;
-    let next: Project, block: string;
+    let next: Project, block: string, refreshed = false;
     if (wantModel === "physical") {
       if (!physical)
         throw new UsageError(
@@ -1662,11 +1662,13 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
       const r = rfModelIntoProject(project, insertCell.id, physical, solver === "rlc" ? "Latchworks RLCK extraction" : "Latchworks RLCK extraction fitted to FastHenry");
       next = r.project;
       block = r.name;
+      refreshed = r.refreshed;
     } else {
       if (!sparam) throw new UsageError(`--solver ${solver} gives no S-parameter model here: use --model physical.`);
       const r = emModelIntoCell(insertCell, sparam);
       next = { ...project, cells: project.cells.map((c) => (c.id === insertCell.id ? r.cell : c)) };
       block = r.name;
+      refreshed = r.refreshed;
     }
     if (typeof a.flags.connect === "string") {
       const ops: PatchOp[] = a.flags.connect.split(",").filter(Boolean).map((kv) => {
@@ -1679,7 +1681,10 @@ async function cmdEm(a: Args, io: Io): Promise<number> {
       next = r.project;
     }
     writeProjectDir(resolve(a.dir), next);
-    return `${insertCell.name}/${block} (${wantModel === "physical" ? "physical R, L, C, K model: its resistors make thermal noise" : "S-parameter block: noiseless"})`;
+    // Placed unwired, it is open at every pin: say how to wire it (a block refreshed in place keeps its wiring).
+    const pins = wantModel === "physical" ? physical!.ports : Array.from({ length: sparam!.ports }, (_, i) => `p${i + 1}`);
+    const unwired = refreshed || typeof a.flags.connect === "string" ? "" : `; its pins ${pins.join(", ")} are not wired yet: connect ${pins.map((q) => `${block}.${q}`).join(", ")} in the schematic (MCP patch_schematic connect), or insert with --connect ${pins.map((q) => `${q}=<net>`).join(",")}`;
+    return `${insertCell.name}/${block} (${wantModel === "physical" ? "physical R, L, C, K model: its resistors make thermal noise" : "S-parameter block: noiseless"})${unwired}`;
   };
   if (solver === "rlc") {
     // The skin effect at the sweep's geometric centre.

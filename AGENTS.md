@@ -773,7 +773,10 @@ as `pex.spice`; `Subcircuit.hideInner`, so its wiring nodes are not saved), so p
 its transistors and wire resistors; Magic's extraction goes in as SPICE text (`rawSubckts`).
 `pexOnlyNets` keeps one net's parasitics, and `rankParasiticNets` ranks nets by how far
 they alone move the specs (a two-sided spec's move against half its window, `specScales`; so does
-`comparePrePost`'s %, so an offset near zero does not read as thousands of per cent). A net's lumped R is the largest between its terminals
+`comparePrePost`'s %, so an offset near zero does not read as thousands of per cent), each against
+the laid-out devices with no wiring (`pexOnlyNets` with no net: their drawn SA/SB and AD/AS move the
+specs on their own, and would otherwise be counted to every net; MCP `rank_parasitic_nets`
+`devicesOnly`, the PEX drawer's Devices row). A net's lumped R is the largest between its terminals
 (`effectiveNetResistance`): a transistor's gate is reached on the poly of each of its own fingers
 (`ExtractedDevice.gates`; a modgen's outline holds its partner's fingers too) through the contacts
 onto its bar, the fingers one terminal (`group`) at the mean of their resistances, as a bar feeding
@@ -1119,7 +1122,12 @@ Layout copilot (agents drive the layout engine with intent, verified at every st
   succeeds, a net the layout lacks fails), `inspect_layout_digest`, `layout_experiment`; the
   `layout-analog-block` prompt in `mcp-rpc.ts`; `generate_and_verify_layout` takes
   `floorplan`, `pinEdges`, `pexMode`, `includeLde`, `checkEmIr` and honours the cell's
-  constraints.
+  constraints. With `simulate`, it and `layout_experiment`'s compare judge a cell with no specs of
+  its own by the first test bench with specs, and no layout of its own, that places it as drawn (no
+  other parameters, no other view, after its view configuration: `specBenchOf` in `mcp-core.ts`): the
+  bench simulated with that layout in it at the same `pexMode` (`benchSpecsWithLayout`, over the CLI's `postLayout`;
+  `prePost.bench`, a variant's `specsFrom`), and when there is none they say so (`prePost.note`,
+  `simulateNote`) instead of leaving the specs out.
 - Tests: `test/layout-copilot.test.ts` (every PDK, the MCP workflow in-process).
 
 Live spec budget (edit → live PEX → spec risk):
@@ -1257,7 +1265,7 @@ RF layout (pure, in `core/`):
 - Agents and scripts: `buildRfCell` and `rfRequestFromArgs` (core/rf-cell.ts) behind MCP `rf_layout`
   (device or probe_frame, into the session layout or saved) and `em_extract` (rlc, fasthenry,
   openems, palace; `insertInto`, `model`, `connections`) in `tools/mcp-tools-rf.ts`, and the CLI's
-  `rf` and `em --insert`. `insertInto` refuses, before changing anything, a connection to a pin the
+  `rf` and `em --insert` (without `--connect` it says which of the block's pins are left to wire). `insertInto` refuses, before changing anything, a connection to a pin the
   model lacks, except the layout's ground side wired to ground (a guard ring's `gnd`: dropped with a
   warning, since the model's shunts return to node 0 inside it). The model's block has no layout of its
   own: the generator leaves it out with a note (place the coil's cell by hand, which the built-in LVS
@@ -1407,7 +1415,13 @@ label's name (`net1` of a schematic). xschem import (`importXschem` in `core/mod
 imported subcircuits, a `vss` that xschem keeps apart from ground renamed or, as a port, a ground
 pin of its own, and an instance's `spice_sym_def` (inline, or a file it includes, read from beside
 the schematics) as a view of the cell that instance runs (`symDefView`; a Magic netlist is an
-extracted view). Tests: `test/import-dogfood.test.ts`.
+extracted view). A bench's `.control` block brings its `op`, `ac`, `dc` (one or two sweeps) and
+`noise` lines in as the cell's analyses (the AC input the source carrying an AC value). A pin our
+symbol draws elsewhere than xschem's gets a stub from xschem's point only when something is there (a
+drawn wire, a label, a supply or pin mark, another part's pin); a lone wire ending there that runs
+over our pin is cut back to it, so no wire ends in mid-air. Tests: `test/import-dogfood.test.ts`, and
+`test/dogfood-sky130-xschem-ota-engine.test.ts` (in `npm run test:engine`: an xschem OTA and bench
+through MCP, its AC specs, the layout judged by the bench, two floorplans compared, nets ranked).
 
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace

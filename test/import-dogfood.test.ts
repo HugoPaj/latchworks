@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { postLayout, runCli, writeProjectDir } from "../tools/cli.ts";
 import { importXschem } from "../core/model/xschem.ts";
 import { toCircuit } from "../core/model/circuit.ts";
+import { runChecks } from "../core/model/checks.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 import { buildNetlist, type Circuit } from "../core/netlist.ts";
@@ -73,6 +74,64 @@ test("xschem: ground keeps its name on a net a label also names; an unnamed net 
   const nets = Object.values("nets" in x1 ? x1.nets : x1.conn);
   assert.ok(nets.includes("0"), `VSS is ground: ${nets}`);
   assert.equal(new Set(nets).size, 3, `three nets: ${nets}`);
+});
+
+test("xschem: a drawn sheet keeps xschem's nets with no wire ending in mid-air; a bench's .control analyses come in", () => {
+  // A mirror load drawn with wires (one ending on another's middle) and lab_pins on pins, and a
+  // bench whose code_shown block runs op, ac, dc and noise inside .control, as xschem benches do.
+  const nf = (n: string, x: number, y: number, sym: string) => `C {sky130_fd_pr/${sym}.sym} ${x} ${y} 0 0 {name=${n} L=1 W=2 nf=1 mult=1 model=${sym} spiceprefix=X}\n`;
+  const lab = (x: number, y: number, l: string, i: number) => `C {devices/lab_pin.sym} ${x} ${y} 0 0 {name=l${i} lab=${l}}\n`;
+  // M1 nfet at (0,0): D(20,-30) G(-20,0) S(20,30) B(20,0). M3 pfet at (0,-150): D(20,-120) G(-20,-150) S(20,-180) B(20,-150).
+  let sch = SCH + nf("M1", 0, 0, "nfet_01v8") + nf("M3", 0, -150, "pfet_01v8");
+  sch += "N 20 -120 20 -30 {lab=x}\nN -20 -150 -60 -150 {lab=x}\nN -60 -150 -60 -90 {lab=x}\nN -60 -90 20 -90 {lab=x}\n";
+  sch += lab(-60, -120, "x", 1) + lab(-20, 0, "in", 2) + lab(20, 30, "VSS", 3) + lab(20, 0, "VSS", 4) + lab(20, -180, "VDD", 5) + lab(20, -150, "VDD", 6);
+  sch += "C {devices/vsource.sym} 300 0 0 0 {name=VDD value=1.8}\n" + lab(300, -30, "VDD", 7) + "C {devices/gnd.sym} 300 30 0 0 {name=l8 lab=GND}\n";
+  sch += "C {devices/vsource.sym} 400 0 0 0 {name=Vin value=\"dc 0.9 ac 1\"}\n" + lab(400, -30, "in", 9) + "C {devices/gnd.sym} 400 30 0 0 {name=l10 lab=GND}\n";
+  sch += "C {devices/gnd.sym} 20 60 0 0 {name=l11 lab=GND}\nN 20 30 20 60 {lab=GND}\n";
+  sch += 'C {devices/code_shown.sym} 0 300 0 0 {name=s1 value=".control\nop\nac dec 20 1 1g\ndc vin 0 1.8 0.01\nnoise v(x) VIN dec 10 1 1meg\ntran 0.1u 30u\n.endc"}\n';
+  const res = importXschem({ "mirror.sch": sch }, sky);
+  const cell = res.cells[0];
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: sky.id, version: sky.version }, corner: "tt", cells: res.cells };
+  const issues = runChecks(cell, { pdk: sky, project });
+  assert.deepEqual(issues.filter((i) => /^dangle-/.test(i.id)).map((i) => i.id), [], "no stub left past a pin");
+  assert.deepEqual(issues.filter((i) => i.severity === "error").map((i) => i.title), []);
+  const run = toCircuit(cell, { pdk: sky, project }).circuit;
+  const m3 = run.instances.find((i) => i.id.toLowerCase() === "m3")!;
+  const conn = "conn" in m3 ? m3.conn : {};
+  assert.equal(conn.g, conn.d, "M3 is the mirror's diode: its gate wire reaches its drain through the T junction");
+  assert.equal(cell.sim.op, true);
+  assert.deepEqual(cell.sim.ac, { on: true, input: "Vin", scale: "dec", points: 20, start: 1, stop: 1e9 });
+  assert.deepEqual(cell.sim.dc, { on: true, source: "Vin", start: 0, stop: 1.8, step: 0.01 }, "the sweep's source as the sheet names it");
+  assert.deepEqual(cell.sim.noise, { on: true, output: "x", input: "Vin", scale: "dec", points: 10, start: 1, stop: 1e6 });
+  assert.equal(cell.sim.stop, 3e-5, "30u is 3e-5, not 2.9999999999999997e-05");
+});
+
+test("xschem: pins that abut in xschem stay joined, and a cut-back keeps what joins the wire past the pin; nested DC and a referenced noise output", () => {
+  const nf = (n: string, x: number, y: number, rot = 0) => `C {sky130_fd_pr/nfet_01v8.sym} ${x} ${y} ${rot} 0 {name=${n} L=1 W=2 nf=1 mult=1 model=nfet_01v8 spiceprefix=X}\n`;
+  const lab = (x: number, y: number, l: string, i: number) => `C {devices/lab_pin.sym} ${x} ${y} 0 0 {name=l${i} lab=${l}}\n`;
+  const nets = (sch: string) => {
+    const r = importXschem({ "t.sch": sch }, sky);
+    const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: sky.id, version: sky.version }, corner: "tt", cells: r.cells };
+    const conn = Object.fromEntries(toCircuit(r.cells[0], { pdk: sky, project }).circuit.instances.filter((i) => "conn" in i).map((i) => [i.id, (i as { conn: Record<string, string> }).conn]));
+    return { conn, warnings: r.warnings, cell: r.cells[0] };
+  };
+  // M2 turned half round has its source on M1's drain at (20,-30); our symbols put the two
+  // pins elsewhere and apart, with no wire or label between them.
+  const abut = nets(SCH + nf("M1", 0, 0) + nf("M2", 40, 0, 2) + "N 20 30 20 80 {lab=a}\n" + lab(20, 80, "a", 1));
+  assert.equal(abut.conn.M2.s, abut.conn.M1.d);
+  assert.deepEqual(abut.warnings, [], "joined by the drawing, not by labels");
+  // M1's drain wire runs from xschem's pin past ours, and another wire tees onto the part the
+  // cut-back would take off: it stays joined.
+  const tee = nets(SCH + nf("M1", 0, 0) + "N 20 -30 -40 -30 {lab=x}\nN 10 -30 10 -100 {lab=x}\n" + nf("M5", -10, -130) + lab(-40, -30, "x", 3));
+  assert.equal(tee.conn.M5.s, tee.conn.M1.d);
+  assert.deepEqual(tee.warnings, []);
+  const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: sky.id, version: sky.version }, corner: "tt", cells: [tee.cell] };
+  assert.deepEqual(runChecks(tee.cell, { pdk: sky, project }).filter((i) => /^dangle-/.test(i.id)).map((i) => i.id), [], "cut back to the tee, no tip past it");
+  const code = (v: string) => `C {devices/vsource.sym} 300 0 0 0 {name=Vin value=\"dc 0.9 ac 1\"}\nC {devices/vsource.sym} 400 0 0 0 {name=VDD value=1.8}\nC {devices/code_shown.sym} 0 300 0 0 {name=s1 value=".control\n${v}\n.endc"}\n`;
+  const sim = nets(SCH + nf("M1", 0, 0) + code("op ; the bias\ndc vin 0 1.8 0.1 vdd 1.6 2 0.2\nnoise v(x, a) vin dec 10 1 1meg")).cell.sim;
+  assert.equal(sim.op, true, "op with a comment after it");
+  assert.deepEqual(sim.dc, { on: true, source: "Vin", start: 0, stop: 1.8, step: 0.1, second: { on: true, source: "VDD", start: 1.6, stop: 2, step: 0.2 } });
+  assert.deepEqual(sim.noise, { on: true, output: "x", reference: "a", input: "Vin", scale: "dec", points: 10, start: 1, stop: 1e6 });
 });
 
 test("post-layout: a bench's block on an author's extraction is kept on it, and a bench of nothing else runs as it stands", () => {

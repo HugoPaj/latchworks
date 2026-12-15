@@ -220,6 +220,8 @@ export interface LayoutVariantMetrics {
   specs?: Record<string, number | null>;
   /** Specs passing post-layout, when simulated and the cell has limits. */
   specsPassing?: number;
+  /** The test bench the specs are of, when the cell has none of its own. */
+  specsFrom?: string;
 }
 
 export interface LayoutVariantRanking {
@@ -254,7 +256,7 @@ export function rankLayoutVariants(variants: LayoutVariantMetrics[]): LayoutVari
       `${v.constraintsPassing}/${v.constraintsTotal} constraints`,
       `${Number(v.areaUm2.toPrecision(4))} µm²`,
       ...(v.couplingC_F !== undefined ? [`coupling ${Number((v.couplingC_F * 1e15).toPrecision(3))} fF`] : []),
-      ...(v.specsPassing !== undefined ? [`${v.specsPassing} specs pass`] : []),
+      ...(v.specsPassing !== undefined ? [`${v.specsPassing} specs pass${v.specsFrom ? ` on ${v.specsFrom}` : ""}`] : []),
     ].join(", ");
     return { ...v, score: Number((hard + soft).toPrecision(8)), why };
   });

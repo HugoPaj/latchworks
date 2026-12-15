@@ -67,7 +67,7 @@ import { layoutCircuit } from "../core/model/circuit.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { deviceCurrentsOf, generateOptionsFromArgs, pexPortsOf } from "./mcp-tools-layout.ts";
-import { type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName, macroCellsOf } from "./mcp-core.ts";
+import { benchSpecsWithLayout, specBenchOf, type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName, macroCellsOf } from "./mcp-core.ts";
 import { backAnnotate } from "../core/pex.ts";
 import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
 import { planRuns } from "../app/src/model/run.ts";
@@ -637,7 +637,17 @@ async function variantMetrics(name: string, project: Project, cellName: string, 
       m.worstEmUse = sig(em.worst?.utilization ?? 0, 3) as number;
     } catch {}
   }
-  if (a.simulate && pex && cell.specs?.measurements.length) {
+  // A cell with no specs of its own is judged by the bench that places it, with this layout in it.
+  const bench = a.simulate && pex ? specBenchOf(project, cell).bench : undefined;
+  if (bench) {
+    const vals = (await benchSpecsWithLayout(project, pdk, cell, layout, bench, { signal, pex: a.pexMode ?? "distributed" })).values;
+    m.specs = Object.fromEntries(Object.entries(vals).map(([k, x]) => [k, sig(x) as number | null]));
+    m.specsFrom = bench.name;
+    m.specsPassing = bench.specs!.measurements.filter((s) => {
+      const x = vals[s.name];
+      return x !== null && x !== undefined && (s.min === undefined || x >= s.min) && (s.max === undefined || x <= s.max);
+    }).length;
+  } else if (a.simulate && pex && cell.specs?.measurements.length) {
     const engine = cell.sim.engine ?? "ngspice";
     const plan = planRuns(cell, env, { corner: project.corner, engine, transform: (c) => backAnnotate(c, pex) });
     const plots: PlotData[] = [];
@@ -891,7 +901,9 @@ export const copilotTools: ToolDef[] = [
           variants.push(await variantMetrics(n, e.project, cellName, layout, a, rt?.op ?? liveRt?.op, signal));
         }
         const ranking = rankLayoutVariants(variants);
-        return { json: { cell: cellName, ...ranking, hint: ranking.winner && ranking.winner !== "live" ? `Promote it with layout_experiment action=promote name=${ranking.winner}.` : "The live layout is best; drop the experiments." } };
+        // simulate asked, and nothing to judge the layouts by: say why instead of ranking without it.
+        const simNote = a.simulate && !variants.some((v) => v.specs) ? (a.pex === false ? "simulate needs the extraction: leave pex on." : (specBenchOf(live, liveCell).none ?? "No variant could be measured: run generate_and_verify_layout with simulate on one to see why.")) : undefined;
+        return { json: { cell: cellName, ...ranking, ...(simNote ? { simulateNote: simNote } : {}), hint: ranking.winner && ranking.winner !== "live" ? `Promote it with layout_experiment action=promote name=${ranking.winner}.` : "The live layout is best; drop the experiments." } };
       }
       case "promote": {
         if (!a.name) throw new ToolError("promote needs a name.");

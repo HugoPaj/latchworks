@@ -207,10 +207,17 @@ export function PexPanel() {
             </div>
             {ranked && ranked.rows.length > 0 && (
               <div className="si-sec" data-layout="net-impact">
-                <div className="si-sec-h" title="Each net's parasitics alone, against the schematic"><span>Nets that move the specs most</span></div>
+                <div className="si-sec-h" title="Each net's parasitics alone, against the laid-out devices with no wiring"><span>Nets that move the specs most</span></div>
                 <table className="si-table">
                   <thead><tr><th>Net</th><th>Spec</th><th className="num">Change</th></tr></thead>
                   <tbody>
+                    {ranked.devices?.worstSpec && (
+                      <tr data-net-impact="(devices)" title="The laid-out devices with no wiring (their drawn diffusion, stress and well values), against the schematic">
+                        <td>Devices</td>
+                        <td>{ranked.devices.worstSpec}</td>
+                        <td className="num">{`${(ranked.devices.worstPct * 100).toFixed(ranked.devices.worstPct < 0.01 ? 2 : 1)} %`}</td>
+                      </tr>
+                    )}
                     {ranked.rows.map((r) => (
                       <tr key={r.net} data-net-impact={r.net} title={`C ${formatParasitic(r.c + r.cc, "F")}, R ${formatParasitic(r.r, "Ω")}`} onClick={() => layoutActions.probe(r.net, null)}>
                         <td>{r.net}</td>

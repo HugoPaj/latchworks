@@ -73,8 +73,11 @@ for (const id of listPdkIds()) {
       seen.push(v);
       return { cap: 1e-15 + v, missing: null };
     };
-    const { pre, rows } = await rankParasiticNets({ circuit, pex, pdk, measure, limit: 3 });
-    assert.equal(seen.length, 4, "the schematic and three nets");
+    const { pre, devices, rows } = await rankParasiticNets({ circuit, pex, pdk, measure, limit: 3 });
+    assert.equal(seen.length, 5, "the schematic, the devices alone and three nets");
+    assert.equal(seen[1], 0, "the devices' run carries no net's capacitance");
+    assert.equal(devices.values.cap, 1e-15);
+    for (const r of rows) assert.ok(Math.abs(r.worstPct - Math.abs(r.values.cap - devices.values.cap) / devices.values.cap) < 1e-9, "each net against the devices' run");
     assert.deepEqual(Object.keys(pre), ["cap"], "a spec that did not measure is left out");
     assert.equal(rows.length, 3);
     for (let i = 1; i < rows.length; i++) assert.ok(rows[i - 1].worstPct >= rows[i].worstPct);

@@ -222,7 +222,7 @@ export const signoffPexActions = {
     const prep = await postLayoutPrep();
     if (!prep) return;
     const cellId = prep.cell.id;
-    set({ pexRank: { cellId, running: true, done: 0, total: Math.min(limit, prep.pex.nets.length) + 1, pre: {}, rows: [] } });
+    set({ pexRank: { cellId, running: true, done: 0, total: Math.min(limit, prep.pex.nets.length) + 2, pre: {}, rows: [] } });
     try {
       const r = await rankParasiticNets({
         circuit: prep.circuit,
@@ -235,7 +235,7 @@ export const signoffPexActions = {
         cancelled: () => get().pexRank?.cellId !== cellId || !get().pexRank?.running,
         onProgress: (done, total) => set((s) => ({ pexRank: s.pexRank && s.pexRank.cellId === cellId ? { ...s.pexRank, done, total } : s.pexRank })),
       });
-      set({ pexRank: { cellId, running: false, done: r.rows.length + 1, total: r.rows.length + 1, pre: r.pre, rows: r.rows } });
+      set({ pexRank: { cellId, running: false, done: r.rows.length + 2, total: r.rows.length + 2, pre: r.pre, devices: r.devices, rows: r.rows } });
     } catch (e) {
       set({ pexRank: null });
       fail(e);
