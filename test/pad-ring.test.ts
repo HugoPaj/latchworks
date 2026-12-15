@@ -16,7 +16,8 @@ import { addPin, addRectangle } from "../core/layout-edit.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { abstractLef, buildSignoffJob, cellTopBox, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
-import { runTapeoutPrecheck } from "../core/digital-flow.ts";
+import { runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
+import { emptyCell } from "../core/tcl-magic.ts";
 import { addFill } from "../core/fill.ts";
 import { densityReport } from "../core/density.ts";
 import { buildTapeoutBundle, padRingChipSpice } from "../core/tapeout.ts";
@@ -946,3 +947,41 @@ for (const id of listPdkIds()) {
     }
   });
 }
+
+test("CLI tapeout export of a GF180MCU core: the design's own supply names count as its rails, and the pad ring item says the package has no pads", async () => {
+  // The CLI handed the bundle no supply names, so a core with vdd and 0 pins failed "No VDD / VSS rail
+  // or pin" on wafer.space (MCP and the app pass them); and the pad ring item said to draw a ring
+  // GF180MCU's package cannot draw.
+  const pdk = loadPdk("gf180mcu");
+  const made = patchProject({ format: "latchworks.project/0", name: "inv", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] }, "top", [
+    { op: "add_part", kind: "pin", name: "in", props: { dir: "in" } },
+    { op: "add_part", kind: "pin", name: "out", props: { dir: "out" } },
+    { op: "add_device", name: "MN", device: "nmos", params: { w: 1 }, connections: { d: "out", g: "in", s: "0", b: "0" } },
+    { op: "add_device", name: "MP", device: "pmos", params: { w: 2 }, connections: { d: "out", g: "in", s: "vdd", b: "vdd" } },
+  ] as PatchOp[], pdk);
+  assert.equal(made.ok, true, made.errors.join("; "));
+  const dir = mkdtempSync(join(tmpdir(), "lw-gf-tapeout-"));
+  try {
+    writeProjectDir(dir, made.project);
+    const r = await runCli(["export", dir, "--format", "tapeout", "--shuttle", "waferspace", "--out", join(dir, "out"), "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    const pre = JSON.parse(r.stdout).precheck[0];
+    const failed = Object.fromEntries(pre.failed.map((f: { id: string; detail: string }) => [f.id, f.detail]));
+    assert.equal(failed.power, undefined, failed.power);
+    assert.match(failed.padring, /^wafer\.space takes the whole die and does not supply pads\. The GF180MCU package declares no pad library, so Latchworks cannot draw a pad ring for it\./);
+    assert.doesNotMatch(failed.padring, /padring <project> --save/);
+    // wafer.space leaves the seal ring to ask, and a run that asks about the pads: the warnings say
+    // the package cannot draw either, not to draw them.
+    const layout = { ...emptyCell("top", pdk), bbox: { x1: 0, y1: 0, x2: 10000, y2: 10000 } };
+    const ws = SHUTTLE_TEMPLATES.find((t) => t.id === "waferspace")!;
+    const items = runTapeoutPrecheck({ template: { ...ws, finishing: { padRing: "ask", sealRing: "ask" } }, layout, pdk, drc: [], gds: new Uint8Array(0) }).items;
+    const seal = items.find((i) => i.id === "sealring")!;
+    assert.equal(seal.status, "warn");
+    assert.match(seal.detail, /^Ask the wafer\.space run whether it adds the seal ring\. The GF180MCU package describes no seal ring/);
+    const pads = items.find((i) => i.id === "padring")!;
+    assert.equal(pads.status, "warn");
+    assert.match(pads.detail, /^Check whether this wafer\.space run provides the pads\. The GF180MCU package declares no pad library/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

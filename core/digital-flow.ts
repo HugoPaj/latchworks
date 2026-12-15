@@ -11,7 +11,7 @@ import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
 import { signoffChecks, unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
-import { chipCore, padRingSizing } from "./pad-ring.ts";
+import { chipCore, chipFinishing, padRingSizing } from "./pad-ring.ts";
 import { harnessSubmissionProblems } from "./harness-submission.ts";
 import { macroGroundDomainProblem, type MacroPrecheck } from "./digital-macro.ts";
 import { placedMacros } from "./layout-macro.ts";
@@ -1101,15 +1101,18 @@ function finishingItems(template: ShuttleTemplate, L: LayoutCell, pdk?: Pdk): Pr
   } else if (hasPads) {
     out.push({ id: "padring", label: "Pad ring wired to the core", status: ring.length ? "fail" : "pass", detail: ring.length ? `${ring.length} problem${ring.length > 1 ? "s" : ""}, first: ${ring[0].message}` : `${L.chip!.pads.length} pads, every one reaches its core pin` });
   } else if (f.padRing === "required") {
-    out.push({ id: "padring", label: "Pad ring", status: "fail", detail: `${template.name} takes the whole die and does not supply pads: add the foundry's I/O pads around the core (Layout, Pad Ring; or "padring <project> --save" on the command line, the pad_ring tool with op=generate for an agent), then run the precheck again` });
+    // A package without a pad library cannot draw one: say so and what to do, not to draw it.
+    const cannot = pdk && !pdk.layout?.padRing ? chipFinishing(pdk).padRingNote : undefined;
+    out.push({ id: "padring", label: "Pad ring", status: "fail", detail: cannot ? `${template.name} takes the whole die and does not supply pads. ${cannot}` : `${template.name} takes the whole die and does not supply pads: add the foundry's I/O pads around the core (Layout, Pad Ring; or "padring <project> --save" on the command line, the pad_ring tool with op=generate for an agent), then run the precheck again` });
   } else {
-    out.push({ id: "padring", label: "Pad ring", status: "warn", detail: `Check whether this ${template.name} run provides the pads; if not, add a pad ring (Layout, Pad Ring)` });
+    const cannot = pdk && !pdk.layout?.padRing ? chipFinishing(pdk).padRingNote : undefined;
+    out.push({ id: "padring", label: "Pad ring", status: "warn", detail: cannot ? `Check whether this ${template.name} run provides the pads. ${cannot}` : `Check whether this ${template.name} run provides the pads; if not, add a pad ring (Layout, Pad Ring)` });
   }
   const sealed = !!L.chip?.sealRing;
   if (f.sealRing === "provided") {
     out.push({ id: "sealring", label: "No seal ring (the shuttle provides it)", status: sealed ? "fail" : "pass", detail: sealed ? `${template.name} draws the seal ring; generate the pad ring again without one, or remove it` : `${template.name} draws the seal ring around the die` });
   } else {
-    out.push({ id: "sealring", label: "Seal ring around the die", status: sealed ? "pass" : f.sealRing === "required" ? "fail" : "warn", detail: sealed ? "Drawn from the package's seal ring rules" : f.sealRing === "required" ? `${template.name} does not draw a seal ring: generate the pad ring with the seal ring on (Layout, Pad Ring; or "padring <project> --save" without --no-seal on the command line, pad_ring with sealRing=true for an agent), then run the precheck again` : `Ask the ${template.name} run whether it adds the seal ring; if not, generate the pad ring with the seal ring on` });
+    out.push({ id: "sealring", label: "Seal ring around the die", status: sealed ? "pass" : f.sealRing === "required" ? "fail" : "warn", detail: sealed ? "Drawn from the package's seal ring rules" : f.sealRing === "required" && pdk && !pdk.layout?.sealRing ? `${template.name} does not draw a seal ring. ${chipFinishing(pdk).sealRingNote}` : f.sealRing === "required" ? `${template.name} does not draw a seal ring: generate the pad ring with the seal ring on (Layout, Pad Ring; or "padring <project> --save" without --no-seal on the command line, pad_ring with sealRing=true for an agent), then run the precheck again` : pdk && !pdk.layout?.sealRing ? `Ask the ${template.name} run whether it adds the seal ring. ${chipFinishing(pdk).sealRingNote}` : `Ask the ${template.name} run whether it adds the seal ring; if not, generate the pad ring with the seal ring on` });
   }
   return out;
 }

@@ -404,6 +404,7 @@ export async function ensureAppLink(server: McpServer): Promise<void> {
     server.live = live;
     server.appProject = app.project;
     server.runtime.clear();
+    server.savedLayouts?.clear();
     live.onClosed = () => {
       if (server.live !== live) return;
       const dir = o.projectDir ?? app.project;
@@ -411,6 +412,7 @@ export async function ensureAppLink(server: McpServer): Promise<void> {
       live.close();
       server.live = null;
       server.runtime.clear();
+      server.savedLayouts?.clear();
       // Back to the folder, which the app has been saving: read it afresh.
       server.store = dir ? dirStore(dir, o.pdk ?? "sky130") : memoryStore(snapshot!);
       server.appLookedAt = Date.now();

@@ -434,6 +434,10 @@ function checkLayout(p: Record<string, any>, f: Findings) {
     if (isObj(d.fill)) {
       if (d.fill.over !== undefined) named(`${at}.fill.over`, d.fill.over);
       for (const l of Object.keys(isObj(d.fill.keepoutLayers) ? d.fill.keepoutLayers : {})) named(`${at}.fill.keepoutLayers${pathKey(l)}`, l);
+      // A mask fill keeps clear of is one the package writes: a device's extra layer or a derived one.
+      const masks = new Set<string>([...entries(L.devices).flatMap(([, v]) => (isObj(v) && Array.isArray(v.layers) ? v.layers.map((m: any) => m?.name) : [])), ...(Array.isArray(L.derived) ? L.derived.map((m: any) => m?.name) : [])]);
+      for (const m of Object.keys(isObj(d.fill.keepoutMasks) ? d.fill.keepoutMasks : {}))
+        if (!masks.has(m)) f.error(`${at}.fill.keepoutMasks${pathKey(m)}`, `${k}'s fill keeps clear of the mask ${m}, which no device's "layers" nor "derived" writes.`, `Name a mask from layout.devices.<id>.layers or layout.derived (${[...masks].slice(0, 6).join(", ")}${masks.size > 6 ? ", …" : ""}).`);
       if (!isGds(d.fill.gds)) f.error(`${at}.fill.gds`, `${k}'s fill needs "gds": [layer, datatype].`, "Give the foundry's fill mask.");
     }
   }

@@ -12,6 +12,7 @@ import { foundryCellLayout, provideFoundryGds } from "../core/foundry-cells.ts";
 import { densityReport, densityView, unionArea, windowsOver } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
 import { exportGds, extractLayout, generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
+import { derivedMaskShapes } from "../core/layout-gds.ts";
 import type { Circuit } from "../core/netlist.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
@@ -148,6 +149,25 @@ for (const id of ["ihp-sg13g2", "gf180mcu"]) {
     assert.equal(removeFill(r.layout).shapes.filter((s) => s.role === "fill").length, 0);
   });
 }
+
+test("[gf180mcu] fill keeps the package's clearance from the resistor marker (DPF.8: poly fill 19.7 µm, DCF.8a: active fill 3.5 µm)", () => {
+  // Poly fill kept only 5 µm from drawn poly, so KLayout flagged DPF.8 beside every poly resistor of a
+  // filled GF180MCU chip: RES_MK is a mask the package writes around the body, not a drawn layer.
+  const pdk = loadPdk("gf180mcu");
+  assert.deepEqual(pdk.layout!.density!.POLY.fill!.keepoutMasks, { RES_MK: 19700 });
+  const circuit = { format: "latchworks.circuit/0", name: "r", ground: "0", analyses: [], instances: [{ id: "R1", device: "ppolyf_u_1k", conn: { p: "a", n: "b", b: "0" }, params: { w: 1, l: 5 } }] } as unknown as Circuit;
+  const layout = generateLayoutFromCell(circuit, { pdk });
+  const r = addFill(layout, pdk, { area: die(layout) });
+  const marks = derivedMaskShapes(r.layout, pdk.layout!).filter((m) => m.name === "RES_MK").map((m) => m.box);
+  assert.ok(marks.length, "the resistor carries RES_MK");
+  const gap = (a: { x1: number; y1: number; x2: number; y2: number }, b: typeof a) => Math.hypot(Math.max(0, a.x1 - b.x2, b.x1 - a.x2), Math.max(0, a.y1 - b.y2, b.y1 - a.y2));
+  for (const [layer, least] of [["POLY", 19700], ["DIFF", 3500]] as const) {
+    const fill = r.layout.shapes.filter((s) => s.role === "fill" && s.layer === layer);
+    assert.ok(fill.length, `${layer} is filled`);
+    const nearest = Math.min(...fill.flatMap((f) => marks.map((m) => gap(f, m))));
+    assert.ok(nearest >= least, `${layer} fill ${nearest} nm from RES_MK, at least ${least}`);
+  }
+});
 
 test("density: a rule without a window is global; the package's global limits are checked over the whole die", () => {
   const area = { x1: 0, y1: 0, x2: 2_000_000, y2: 2_000_000 };

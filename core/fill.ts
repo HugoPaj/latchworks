@@ -1,5 +1,6 @@
 // Dummy fill: squares on the layers the PDK package describes fill for (`layout.density.<layer>.fill`),
-// kept `keepout` from the drawn shapes of their layer (and from the other layers the package names),
+// kept `keepout` from the drawn shapes of their layer (and from the other layers and the device masks,
+// such as a resistor's marker, the package names),
 // `spacing` from each other, inside the chip area, until the layer meets its density limits.
 // Fill shapes carry no net (role "fill"): extraction leaves them out, so LVS does not change, and
 // GDS export writes them on the foundry's fill datatype. A shape with role "keepout" (an RF
@@ -10,6 +11,7 @@ import type { Pdk } from "./pdk.ts";
 import { chipArea, densityReport, densityRules, densityView, unionArea, windowsOver, type DensityReport } from "./density.ts";
 import { SpatialIndex, bboxOf, flattenLayout, grow, overlaps, refBoxOf } from "./layout-spatial.ts";
 import { foundryCellGeometry } from "./gds-import.ts";
+import { derivedMaskShapes } from "./layout-gds.ts";
 import { LAYER, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 
 export interface FillOptions {
@@ -67,10 +69,13 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
   // is mostly an inductor cannot meet the limits on its own, which are the chip's.
   const rfKeep = flattenLayout(cell).shapes.filter((s) => (s.role === "keepout" || s.layer === "IND") && LAYER[s.layer].kind === "marker");
   const rfShare = rfKeep.length ? unionArea(rfKeep, area) / ((area.x2 - area.x1) * (area.y2 - area.y1)) : 0;
+  // The masks the package writes around devices (a resistor's RES_MK), which some fill keeps clear of.
+  const masks = rules.some(([, r]) => r.fill?.keepoutMasks) && pdk.layout ? derivedMaskShapes(flattenLayout(cell), pdk.layout) : [];
   for (const [layer, r] of rules) {
     const f = r.fill!;
     const flat = flattenLayout({ ...cell, shapes }).shapes;
     const keep: Box[] = [];
+    for (const m of masks) if (f.keepoutMasks?.[m.name] !== undefined) keep.push(grow(m.box, f.keepoutMasks[m.name]));
     const metal = LAYER[layer].kind === "metal";
     if (metal) for (const o of open) for (const s of o.shapes) if (s.layer === layer) keep.push(grow(refBoxOf(o.place, s), f.keepout));
     // Placed foundry device cells (bipolar transistors): the package's clearance from their outline.

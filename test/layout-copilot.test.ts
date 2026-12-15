@@ -6,7 +6,9 @@
 // and layout experiments). No simulator needed.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { addRouteSegment, autofixLayoutDrc, extractLayout, generateLayoutFromCell, routingStack, runDrc, runLvs, withUpdatedBounds, type LayerName, type LayoutCell, type LayoutRect } from "../core/layout.ts";
 import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
@@ -20,6 +22,8 @@ import { toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { createMcpServer, handleJsonRpc, type McpServer } from "../tools/mcp-server.ts";
 import { ota } from "./layout-fixtures.ts";
+import { readProjectDir, writeProjectDir } from "../tools/cli.ts";
+import { harnessesOf, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 
 const PDKS = listPdkIds().map((id) => loadPdk(id));
 
@@ -439,4 +443,84 @@ test("MCP generate_and_verify_layout refuses a cell with nothing inside the chip
   const r = await call(server, "generate_and_verify_layout", { cell: "top", save: true });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text!, /^Error: top has nothing to lay out: its schematic has no devices or blocks inside the chip\. Add them with patch_schematic.*then generate again\.$/);
+});
+
+test("MCP: a saved layout changed outside the session (a harness the CLI drew) is not undone by the session's older copy", async () => {
+  // The server keeps the layouts it generates or edits as its session layouts. When the CLI then placed
+  // the saved core in Tiny Tapeout's tile, a regeneration here rewrapped the session's copy (no harness)
+  // and saved over the file: the harness was gone. The session's copy now gives way to the file.
+  const pdk = loadPdk("sky130");
+  const made = patchProject({ format: "latchworks.project/0", name: "inv", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] }, "top", [
+    { op: "add_part", kind: "pin", name: "in", props: { dir: "in" } },
+    { op: "add_part", kind: "pin", name: "out", props: { dir: "out" } },
+    { op: "add_device", name: "MN", device: "nmos", params: { w: 1 }, connections: { d: "out", g: "in", s: "0", b: "0" } },
+    { op: "add_device", name: "MP", device: "pmos", params: { w: 2 }, connections: { d: "out", g: "in", s: "vdd", b: "vdd" } },
+  ] as PatchOp[], pdk);
+  assert.equal(made.ok, true, made.errors.join("; "));
+  const dir = mkdtempSync(join(tmpdir(), "lw-stale-"));
+  try {
+    writeProjectDir(dir, made.project);
+    const server = await createMcpServer({ projectDir: dir, appLink: false, log: () => {} });
+    const first = await call(server, "generate_and_verify_layout", { cell: "top", save: true, pex: false });
+    assert.ok(!first.isError, first.content[0].text);
+    // An unsaved session edit survives the server's own saves of other cells and later reads.
+    const moved = await call(server, "patch_layout", { cell: "top", ops: [{ op: "add_label", text: "mine", at: [0, 0], layer: "MET1" }] });
+    assert.equal(moved.structuredContent.committed, true, moved.content[0].text);
+    const kept = await call(server, "inspect_layout_digest", { cell: "top" });
+    assert.ok(!kept.content.some((c) => /changed outside this session/.test(c.text ?? "")), "nothing changed outside: no notice");
+    // Outside the session: the CLI places the saved core in the tile.
+    const onDisk = readProjectDir(dir);
+    const cell = onDisk.cells.find((c) => c.name === "top")!;
+    const [info] = harnessesOf(pdk);
+    const placed = placeInHarness(cell.layout!, pdk, { harness: info.id, ...suggestHarnessConnections(cell.layout!, pdk, info.id) });
+    writeProjectDir(dir, { ...onDisk, cells: onDisk.cells.map((c) => (c === cell ? { ...c, layout: placed.layout } : c)) });
+    const again = await call(server, "generate_and_verify_layout", { cell: "top", save: true, pex: false });
+    assert.ok(!again.isError, again.content[0].text);
+    assert.match(again.structuredContent.layout.placedIn, /placed in the Tiny Tapeout analog tile/, "the new core goes back in the harness the CLI drew");
+    assert.ok(again.content.some((c) => /The saved layout of top changed outside this session .* set aside/.test(c.text ?? "")), "the reply says the session's copy was set aside");
+    assert.ok(readProjectDir(dir).cells.find((c) => c.name === "top")!.layout!.harness, "the saved layout keeps its harness");
+    // Said once.
+    const later = await call(server, "inspect_layout_digest", { cell: "top" });
+    assert.ok(!later.content.some((c) => /changed outside this session/.test(c.text ?? "")));
+    // A cell removed outside and another made under its name (no layout either way) is another
+    // cell: the session's copy of the old one is not taken for it.
+    const edited = await call(server, "patch_layout", { cell: "top", ops: [{ op: "add_label", text: "mine2", at: [0, 0], layer: "MET1" }] });
+    assert.equal(edited.structuredContent.committed, true, edited.content[0].text);
+    const disk = readProjectDir(dir);
+    writeProjectDir(dir, { ...disk, cells: disk.cells.map((c) => (c.name === "top" ? { ...c, id: `${c.id}x` } : c)) });
+    const other = await call(server, "inspect_layout_digest", { cell: "top" });
+    assert.ok(other.content.some((c) => /The saved layout of top changed outside this session/.test(c.text ?? "")), "a new cell under the name sets the old session copy aside");
+    await server.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP patch_layout refuses a field its op does not read, and route_open with nothing open is no failure", async () => {
+  const pdk = loadPdk("sky130");
+  const server = await createMcpServer({ project: otaProject(pdk), log: () => {} });
+  await call(server, "generate_and_verify_layout", { cell: "ota", pex: false });
+  const dev = "M1";
+  // An op given another op's field (set_placement's rot) used to report success without applying it.
+  const turned = await call(server, "patch_layout", { cell: "ota", ops: [{ op: "move", device: dev, dx: 0, dy: 0, rot: 180 }] });
+  assert.equal(turned.structuredContent.committed, false);
+  assert.match(turned.structuredContent.error, /^move did not use rot \(use rotate \{ref, turns\}\), so the op was not applied: leave it out, or give it to the op that takes it/);
+  const none = await call(server, "patch_layout", { cell: "ota", ops: [{ op: "route_open" }] });
+  assert.equal(none.structuredContent.committed, true, none.content[0].text);
+  assert.match(none.structuredContent.ops[0].message, /^Nothing to route: the layout has no open connections\.$/);
+  const typo = await call(server, "patch_layout", { cell: "ota", ops: [{ op: "route_open", nets: ["otu"] }] });
+  assert.equal(typo.structuredContent.committed, false);
+  assert.match(typo.structuredContent.error, /^route_open: the layout has no net otu\. Its nets: /);
+  // A typo beside a real net is refused too, whatever the real one routes.
+  const mixed = await call(server, "patch_layout", { cell: "ota", ops: [{ op: "route_open", nets: ["out", "otu"] }] });
+  assert.equal(mixed.structuredContent.committed, false);
+  assert.match(mixed.structuredContent.error, /^route_open: the layout has no net otu\./);
+  // A field the op lists but reads only on some paths (taper without a width) is not refused.
+  const taper = await call(server, "patch_layout", { cell: "ota", ops: [{ op: "assist_route", net: "out", fromUm: [0, 0], toUm: [1, 0], taper: false }] });
+  assert.doesNotMatch(String(taper.structuredContent.error ?? ""), /did not use/);
+  // set_specs' list verb on set_layout_constraints names this tool's own shape, not set_specs.
+  const verb = await call(server, "set_layout_constraints", { cell: "ota", upsert: [] });
+  assert.equal(verb.isError, true);
+  assert.match(verb.content[0].text!, /set_layout_constraints takes action \("add", "update", "replace", "remove" or "clear"\) and constraints: \[\.\.\.\]/);
+  assert.doesNotMatch(verb.content[0].text!, /set_specs takes upsert/);
 });

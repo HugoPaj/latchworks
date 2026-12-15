@@ -109,6 +109,13 @@ test("rules exist for every drawn layer, and rule tables name layout layers", ()
   assert.ok(at(r.findings, "layout.rules.enclosure[0].inner", "error").length);
 });
 
+test("a fill's keepoutMasks names a mask the package writes", () => {
+  const p = copy("gf180mcu");
+  p.layout.density.POLY.fill.keepoutMasks = { RES_MK: 19700, RESMK: 100 };
+  const r = flagged(p, "layout.density.POLY.fill.keepoutMasks.RESMK", "error", /keeps clear of the mask RESMK, which no device's "layers" nor "derived" writes/);
+  assert.deepEqual(at(r.findings, "layout.density.POLY.fill.keepoutMasks.RES_MK"), []);
+});
+
 test("every device is signed off or says why not", () => {
   const p = copy("gf180mcu");
   delete p.layout.devices.nfet_03v3.signoff;

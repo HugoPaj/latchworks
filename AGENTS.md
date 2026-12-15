@@ -477,7 +477,8 @@ stepped windows against the package's `layout.density` limits, with a fix per fi
 `core/fill.ts` (pure) adds dummy fill (role `"fill"`: extraction, LVS and PEX ignore it, the
 built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it on the
 package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry device cell, such
-as a bipolar transistor). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
+as a bipolar transistor, and `fill.keepoutMasks` from the masks the package writes around devices,
+`derivedMaskShapes`: GF180MCU's poly fill 19.7 µm and active fill 3.5 µm from RES_MK, DPF.8 and DCF.8a). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
 its limits are the whole chip's; on a chip with its pad ring `cli signoff` runs it, and without fill its note
@@ -489,7 +490,10 @@ make it a warning; a core alone or a harnessed core is the shuttle's to fill. A 
 fill (the package's fill layers) counts as its layer (`foundryCellGeometry`).
 `unionArea` is a sweep with a segment tree of cover counts (a pad ring's hundreds of thousands of boxes
 per layer). `cli export --format tapeout --json` carries each bundle's precheck (`precheck`: pass, summary,
-the failed items) and still exits 0, the bundle being written; `--format cace` with no specs exits 2. On a cell mostly under an RF device's keep-out (a coil's own cell), a
+the failed items) and still exits 0, the bundle being written; it names the design's supply and ground
+as the power nets (`powerNets`, as MCP `export_design` and the app's dialog do), and on a package with
+no pad library or seal ring the precheck's ring items say so (`chipFinishing`'s notes) instead of
+asking for a ring it cannot draw; `--format cace` with no specs exits 2. On a cell mostly under an RF device's keep-out (a coil's own cell), a
 density finding and fill's shortfall say the keep-out is why (fill would lower Q) and that the limits are
 the chip's (`mostlyRf` in `core/density.ts`, read from `flattenLayout` since the density view drops
 keep-outs; `rfShare` in `core/fill.ts`). The Density row of the layout workspace's Verify tab (`DensityBody` in
@@ -1100,7 +1104,10 @@ Layout copilot (agents drive the layout engine with intent, verified at every st
 - `rankLayoutVariants` in `core/agent-experiments.ts` ranks layout variants.
 - MCP (`tools/mcp-tools-copilot.ts`): `get_layout_constraints`, `set_layout_constraints`,
   `patch_layout` (atomic multi-op layout transaction, rolled back on a failing op, an LVS
-  regression or more DRC violations), `inspect_layout_digest`, `layout_experiment`; the
+  regression or more DRC violations; an op given a field it neither reads nor lists in the tool's
+  description (`OP_FIELDS`), such as `rot` on `set_placement`, fails naming the op that takes it,
+  `applyOpChecked`; `route_open` with nothing open
+  succeeds, a net the layout lacks fails), `inspect_layout_digest`, `layout_experiment`; the
   `layout-analog-block` prompt in `mcp-rpc.ts`; `generate_and_verify_layout` takes
   `floorplan`, `pinEdges`, `pexMode`, `includeLde`, `checkEmIr` and honours the cell's
   constraints.
@@ -1834,7 +1841,12 @@ by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool 
 `tools/list` order by `mcp-tools.ts`), `mcp-session.ts` (folder and memory stores, live sessions
 and the app link) and `mcp-rpc.ts` (JSON-RPC dispatch, resources, prompts, stdio). `edit_layout` edits stay in the server's
 in-memory session cache (for `render_view_svg`, `export_design`, and `build_tapeout_bundle`)
-unless `save: true` writes the edited layout into the cell's file, as `patch_layout`'s does. Experiment
+unless `save: true` writes the edited layout into the cell's file, as `patch_layout`'s does. When a
+cell's saved layout changes from outside the session (the app, the CLI's `harness` or `density --fill`,
+an editor), `target` drops the session's copy with its rewrap and sign-off state (`dropStaleLayouts` in
+`mcp-core.ts`: the saved layout last read per cell with the cell's id, `savedLayouts`, the session's
+own saves recorded once written; a cell removed, or another made under its name, counts too; `layout_experiment` checks first),
+so a regeneration does not save over it, and the next reply says so (`server.notices`). Experiment
 branches (`experiment`, `layout_experiment`; `ExperimentManager` in `core/agent-experiments.ts`)
 are kept in `<project>/.latchworks/experiments/<name>.json` (`folderExperiments` in
 `tools/experiment-store.ts`: the folder named, else the one the attached app has open; in memory

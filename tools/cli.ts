@@ -973,12 +973,15 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
             return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
           })
         : undefined;
+      // The design's own supply and ground (as MCP export_design and the app's tapeout dialog give them).
+      const supply = (circuit.globals ?? [])[0];
       const bundle = buildTapeoutBundle({
         shuttle,
         pdk,
         layout,
         circuit,
         benchSources: benchSources(cell, env),
+        ...(supply ? { powerNets: [supply, circuit.ground ?? "0"] as [string, string] } : {}),
         lvs: runLvs(circuit, layout, { pdk }),
         macroChecks: projectMacroPrechecks(a.dir, layout, pdk, circuit.ground ?? "0"),
         lefOptions: { pinDirections: cellPinDirections(cell) },

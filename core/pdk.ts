@@ -1170,10 +1170,12 @@ export interface PdkDensityRule {
   /**
    * Dummy fill on this layer, written on the foundry's fill mask (`name`, `gds`): `size` × `height`
    * (square without it), `spacing` between fill shapes, `keepout` from drawn shapes on this layer,
-   * `keepoutLayers` from drawn shapes on other layout layers (their fill is no obstacle), `edge` from the chip edge (nm).
+   * `keepoutLayers` from drawn shapes on other layout layers (their fill is no obstacle), `keepoutMasks`
+   * from the mask layers the package writes around devices (`layout.devices.<id>.layers` and `derived`,
+   * by name: GF180MCU's poly fill 19.7 µm from RES_MK, DPF.8), `edge` from the chip edge (nm).
    */
   fill?: {
-    size: number; height?: number; spacing: number; keepout: number; edge?: number; gds: [number, number]; name: string; keepoutLayers?: Record<string, number>;
+    size: number; height?: number; spacing: number; keepout: number; edge?: number; gds: [number, number]; name: string; keepoutLayers?: Record<string, number>; keepoutMasks?: Record<string, number>;
     /** Draw this fill over each fill shape of layer `over` (poly fill over active fill) instead of on its own grid: a `height` stripe across it `overhang` nm past both ends, or without `height` covering it whole, `overhang` past every side. */
     over?: string;
     overhang?: number;

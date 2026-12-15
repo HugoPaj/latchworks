@@ -172,7 +172,7 @@ export const exportTools: ToolDef[] = [
       ...(pexSpice ? { pexSpice } : {}),
       ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, t.pdk) } : {}),
       ...(rt.specs ? { specs: rt.specs } : {}),
-      ...(supplies ? { powerNets: [supplies, "0"] as [string, string] } : {}),
+      ...(supplies ? { powerNets: [supplies, circuit.ground ?? "0"] as [string, string] } : {}),
       project: t.project.name,
       ...(a.top ? { top: String(a.top) } : {}),
       ...(a.author ? { author: a.author } : {}),
@@ -260,6 +260,7 @@ export const exportTools: ToolDef[] = [
     if (mode === "apply") {
       server.store.write(res.project);
       server.runtime.clear();
+      server.savedLayouts?.clear();
       where = "applied to the live project";
     } else if (mode === "experiment") {
       const name = a.experimentName ?? `migrated_${to.id.replace(/[^A-Za-z0-9_]/g, "_")}`;

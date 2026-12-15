@@ -212,6 +212,7 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
         if (bad.length) throw new ToolError(`${tool.name}: ${bad.join("; ")}. Nothing was changed: call it again with one of the values listed.`);
         const out = await tool.run(server, args, signal);
         const result = toolResult(out);
+        for (const text of server.notices?.splice(0) ?? []) result.content.push({ type: "text", text });
         // People review agents' edits: say that this change waits for them, and what they decided.
         const live = server.live;
         if (live?.review) {

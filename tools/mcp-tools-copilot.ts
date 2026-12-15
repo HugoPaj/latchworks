@@ -51,6 +51,7 @@ import {
   type ModgenPattern,
   type RouteSegmentOptions,
   type SymmetryConstraint,
+  flattenLayout,
 } from "../core/layout.ts";
 import { addBodyTaps, addLabel, addPin, addRectangle, addTap, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
 import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
@@ -68,6 +69,7 @@ import type { Env } from "../core/model/symbols.ts";
 import { deviceCurrentsOf, generateOptionsFromArgs, pexPortsOf } from "./mcp-tools-layout.ts";
 import { type McpServer, type ToolDef, defTool, ToolError, sig, num, target, cellArg, runtimeOf, replaceCell, presence, pdkOf, measureByName, macroCellsOf } from "./mcp-core.ts";
 import { backAnnotate } from "../core/pex.ts";
+import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
 import { planRuns } from "../app/src/model/run.ts";
 import { runPlannedHeadless } from "./cli.ts";
 import type { PlotData } from "../app/src/bridge.ts";
@@ -244,6 +246,49 @@ const strMap = (v: unknown, name: string): Record<string, string> => {
   return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, String(x)]));
 };
 
+/** Where a field an op does not read belongs instead (set_placement does not turn a placement: rotate does). */
+const OTHER_OP_FIELD: Record<string, Record<string, string>> = {
+  set_placement: { rot: "rotate {ref, turns}", mirror: "flip {ref, axis}", at: "move {ref, dx, dy}", cell: "remove_placement then place_cell" },
+  move: { at: "move takes dx, dy (µm) from where it is", rot: "rotate {ref, turns}", turns: "rotate {ref, turns}" },
+  rotate: { rot: "rotate takes turns (quarter turns: 1, 2, 3)" },
+  place_cell: { turns: "place_cell takes rot in degrees" },
+};
+
+/**
+ * Each op's fields as patch_layout's description lists them (`set_placement {ref, newName?, …}`,
+ * `chop {shapes, bboxUm}`): a listed field an op reads only on some paths (assist_route's
+ * `taper` without a width) is never refused.
+ */
+const OP_FIELDS: Map<string, Set<string>> = (() => {
+  const m = new Map<string, Set<string>>();
+  for (const [, names, fields] of (TOOL_SCHEMAS.patch_layout?.description ?? "").matchAll(/([a-z_/]+) \{([^}]*)\}/g)) {
+    const set = new Set(fields.split(/[,|]/).map((f) => f.trim().replace(/\?$/, "")).filter(Boolean));
+    for (const name of names.split("/")) m.set(name, set);
+  }
+  return m;
+})();
+
+/**
+ * Applies one op and refuses it when it was given a field it never read and does not list (`rot` on
+ * set_placement, a field of another op), so an agent's intent is not silently dropped while the op
+ * reports success.
+ */
+function applyOpChecked(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layout: LayoutCell; result: OpResult } {
+  const read = new Set<string>(["op", ...(OP_FIELDS.get(String(op.op ?? "")) ?? [])]);
+  const tracked = new Proxy(op, {
+    get: (t, k) => (typeof k === "string" && read.add(k), Reflect.get(t, k)),
+    has: (t, k) => (typeof k === "string" && read.add(k), Reflect.has(t, k)),
+  });
+  const r = applyOp(L, tracked, ctx);
+  const unread = Object.keys(op).filter((k) => !read.has(k) && op[k] !== undefined && op[k] !== null);
+  if (unread.length) {
+    const kind = String(op.op ?? "");
+    const hints = unread.map((k) => (OTHER_OP_FIELD[kind]?.[k] ? `${k} (use ${OTHER_OP_FIELD[kind][k]})` : k));
+    throw new ToolError(`${kind} did not use ${hints.join(", ")}, so the op was not applied: leave ${unread.length > 1 ? "them" : "it"} out, or give ${unread.length > 1 ? "them" : "it"} to the op that takes ${unread.length > 1 ? "them" : "it"} (the patch_layout description lists each op's fields).`);
+  }
+  return r;
+}
+
 function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layout: LayoutCell; result: OpResult } {
   const kind = String(op.op ?? "");
   const ok = (layout: LayoutCell, message: string, extra: Record<string, unknown> = {}) => ({ layout, result: { op: kind, ok: true, message, ...extra } });
@@ -414,8 +459,18 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       const nets = Array.isArray(op.nets) ? op.nets.map(String) : undefined;
       // Nets with a width rule are routed at that width, tapering at narrower terminals.
       const widths = Object.fromEntries(netWidthRules(ctx.constraints ?? L.layoutConstraints, L.rules));
+      if (nets) {
+        // A net the layout does not have is a mistake (a typo would otherwise pass as routed).
+        const flat = flattenLayout(L);
+        const known = new Set([...flat.shapes.map((x) => x.net), ...flat.terminals.map((x) => x.net), ...flat.pins.map((x) => x.net)].filter((x): x is string => !!x).map((x) => x.toLowerCase()));
+        const unknown = nets.filter((x) => !known.has(x.toLowerCase()));
+        if (unknown.length) throw new ToolError(`route_open: the layout has no net ${unknown.join(", ")}. Its nets: ${[...new Set(flat.shapes.map((x) => x.net).filter(Boolean))].slice(0, 12).join(", ")}.`);
+      }
       const r = routeOpenNets(L, { ...(nets ? { nets } : {}), ...(allowed ? { layers: allowed } : {}), widths });
-      if (!r.routed.length && !r.failed.length) throw new ToolError(`route_open: ${nets ? nets.join(", ") + " has" : "the layout has"} no open connections.`);
+      if (!r.routed.length && !r.failed.length) {
+        // Nothing open is the state route_open makes: not a failure that rolls a patch back.
+        return ok(L, `Nothing to route: ${nets ? nets.join(", ") + " has" : "the layout has"} no open connections.`, { connections: 0, lengthUm: 0 });
+      }
       const length = r.routed.reduce((a, x) => a + x.lengthNm, 0);
       const wideRoutes = r.routed.filter((x) => x.widthNm).map((x) => ({ net: x.net, widthUm: x.widthNm! / 1000, tapers: (x.tapers ?? []).map((t) => ({ atUm: [t.at.x / 1000, t.at.y / 1000], layer: t.layer, end: t.end, fromWidthUm: t.fromWidthNm / 1000, toWidthUm: t.toWidthNm / 1000 })) }));
       return ok(r.layout, `Routed ${r.routed.length} open connection${r.routed.length === 1 ? "" : "s"} (${length / 1000} µm)${wideRoutes.length ? `, ${wideRoutes.length} at a net's rule width` : ""}${r.failed.length ? `; ${r.failed.length} left open` : ""}.${r.notes.length ? ` ${r.notes.join(" ")}` : ""}`, { connections: r.routed.length, lengthUm: length / 1000, ...(wideRoutes.length ? { wide: wideRoutes } : {}), ...(r.notes.length ? { notes: r.notes } : {}), ...(r.failed.length ? { open: r.failed.map((f) => ({ net: f.net, fromUm: [f.from.x / 1000, f.from.y / 1000], toUm: [f.to.x / 1000, f.to.y / 1000], why: f.why })) } : {}) });
@@ -690,7 +745,7 @@ export const copilotTools: ToolDef[] = [
     for (let i = 0; i < a.ops.length; i++) {
       const op = a.ops[i];
       try {
-        const r = applyOp(L, op ?? {}, ctx);
+        const r = applyOpChecked(L, op ?? {}, ctx);
         L = r.layout;
         results.push(r.result);
       } catch (e) {
@@ -796,6 +851,8 @@ export const copilotTools: ToolDef[] = [
     const em = server.experiments;
     const action = String(a.action ?? "");
     const live = server.store.read();
+    // A session layout older than a saved one changed outside the session is not forked or compared.
+    target(server, {});
     const cellName = cellArg(live, a.cell).name;
     switch (action) {
       case "fork": {
@@ -846,7 +903,10 @@ export const copilotTools: ToolDef[] = [
         const liveCell = cellArg(live, cellName);
         // Only the layout and its constraints move over: the live schematic stays as it is.
         const next: Cell = { ...liveCell, layout, ...(ecell.layoutConstraints?.length ? { layoutConstraints: ecell.layoutConstraints } : {}) };
-        server.store.write(replaceCell(live, next));
+        const written = replaceCell(live, next);
+        server.store.write(written);
+        // The session's own save, not a change from outside it (dropStaleLayouts).
+        for (const c of written.cells) (server.savedLayouts ??= new Map()).set(`live:${c.name}`, { id: c.id, layout: c.layout });
         runtimeOf(server, `live:${cellName}`).layout = layout;
         const env: Env = { pdk: pdkOf(live.pdk.id), project: live };
         const lvs = runLvs(layoutCircuit(liveCell, env).circuit, layout, { pdk: env.pdk });
@@ -857,6 +917,7 @@ export const copilotTools: ToolDef[] = [
       case "drop":
         if (!a.name) throw new ToolError("drop needs a name.");
         for (const k of [...server.runtime.keys()]) if (k.startsWith(`${a.name}:`)) server.runtime.delete(k);
+        for (const k of [...(server.savedLayouts?.keys() ?? [])]) if (k.startsWith(`${a.name}:`)) server.savedLayouts!.delete(k);
         return { json: { dropped: em.drop(a.name) } };
       default:
         throw new ToolError("action must be fork, compare, promote, list or drop.");

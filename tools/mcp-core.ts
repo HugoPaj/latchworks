@@ -8,6 +8,7 @@ import type { SignoffCheck, SignoffReport } from "../core/signoff.ts";
 import { withEvaluatedLiterals } from "../core/model/expr-literals.ts";
 import { describeSimFailure, simFailureText } from "./sim-failure.ts";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ExperimentManager, findCell, parseQuantity } from "../core/agent-ops.ts";
@@ -70,6 +71,12 @@ export interface Store {
   write(next: Project): void;
 }
 
+/** A cell's saved layout as last read, with the cell's id (a cell removed and another made under its name is another cell). */
+export interface SavedLayoutSeen {
+  id: string;
+  layout: LayoutCell | undefined;
+}
+
 export interface Runtime {
   plots?: PlotData[];
   op?: ReturnType<typeof opSnapshot>;
@@ -109,6 +116,13 @@ export interface McpServer {
   /** The project folder of the app window this server attached to, when it did. */
   appProject?: string | null;
   runtime: Map<string, Runtime>;
+  /**
+   * Each cell's saved layout as the server last read it (by runtime key), so `target` sees the app,
+   * the CLI or an editor change it under a session layout (`dropStaleLayouts`).
+   */
+  savedLayouts?: Map<string, SavedLayoutSeen>;
+  /** Said once, on the next tool reply (a session layout dropped because the saved one changed). */
+  notices?: string[];
   live: Live | null;
   /** True once the client sent `initialize`. */
   initialized: boolean;
@@ -171,12 +185,60 @@ export function target(server: McpServer, args: Record<string, any>) {
   const exp = typeof args.experiment === "string" && args.experiment ? args.experiment : null;
   const project = exp ? server.experiments.get(exp).project : server.store.read();
   const pdk = pdkOf(project.pdk.id);
+  const key = (cell: string) => `${exp ?? "live"}:${cell}`;
   const save = (drawn: Project) => {
     // The number beside each design-variable expression follows it (core/model/expr-literals.ts).
     const next = withEvaluatedLiterals(drawn);
-    return exp ? server.experiments.update(exp, next) : server.store.write(next);
+    const out = exp ? server.experiments.update(exp, next) : server.store.write(next);
+    // What this session saved is not a change from outside it (recorded once written: a write that
+    // throws leaves the file, and so what was last seen of it, as it was).
+    for (const c of next.cells) (server.savedLayouts ??= new Map()).set(key(c.name), { id: c.id, layout: c.layout });
+    return out;
   };
-  return { project, pdk, env: { pdk, project } as Env, save, label: exp ?? "live", key: (cell: string) => `${exp ?? "live"}:${cell}` };
+  dropStaleLayouts(server, project, key);
+  return { project, pdk, env: { pdk, project } as Env, save, label: exp ?? "live", key };
+}
+
+const layoutPrint = (l: LayoutCell | undefined) => createHash("sha1").update(JSON.stringify(l ?? null)).digest("hex");
+
+/**
+ * A session layout (generated, edited, filled or wrapped in this server) stands in for the cell's
+ * saved one until it is saved. When the saved layout changes from outside the session (the app, the
+ * CLI's harness or fill, an editor), the session's copy is older than the file: keeping it would
+ * undo that change at the next save (a harness the CLI drew dropped by a regeneration here). It is
+ * dropped, with what it held (a core waiting for its ring, sign-off results), and the next reply says so.
+ */
+export function dropStaleLayouts(server: McpServer, project: Project, key: (cell: string) => string): void {
+  const seen = (server.savedLayouts ??= new Map());
+  const setAside = (k: string) => {
+    const rt = server.runtime.get(k);
+    if (!rt) return;
+    rt.layout = undefined;
+    rt.unwrapped = undefined;
+    rt.signoff = undefined;
+  };
+  // A cell removed outside the session: what the session held for it belongs to no cell now.
+  const prefix = key("");
+  const names = new Set(project.cells.map((c) => key(c.name)));
+  for (const k of [...seen.keys()]) {
+    if (!k.startsWith(prefix) || names.has(k)) continue;
+    seen.delete(k);
+    setAside(k);
+  }
+  for (const cell of project.cells) {
+    const k = key(cell.name);
+    const before = seen.get(k);
+    seen.set(k, { id: cell.id, layout: cell.layout });
+    const rt = server.runtime.get(k);
+    if (!before || !rt?.layout || rt.layout === cell.layout) continue;
+    if (before.id === cell.id) {
+      if (before.layout === cell.layout) continue;
+      const now = layoutPrint(cell.layout);
+      if (layoutPrint(before.layout) === now || layoutPrint(rt.layout) === now) continue;
+    }
+    setAside(k);
+    (server.notices ??= []).push(`The saved layout of ${cell.name} changed outside this session (the app, the CLI or an editor), so this session's own copy of it, and anything not saved in it, was set aside: tools use the saved layout now. Generate or edit it again if the change was not meant.`);
+  }
 }
 
 export function cellArg(project: Project, name?: string): Cell {
