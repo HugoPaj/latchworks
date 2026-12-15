@@ -1,0 +1,399 @@
+Flattening unmatched subcell sky130_fd_sc_hd__fill_1 in circuit div (1)(6 instances)
+Flattening unmatched subcell sky130_fd_sc_hd__fill_2 in circuit div (1)(2 instances)
+Flattening unmatched subcell sky130_fd_sc_hd__tapvpwrvgnd_1 in circuit div (1)(12 instances)
+
+Cell div (0) disconnected node: VPWR
+Class div (0):  Merged 10 parallel devices.
+Class div (1):  Merged 15 parallel devices.
+Cell div (0) disconnected node: VPWR
+Subcircuit summary:
+Circuit 1: div                             |Circuit 2: div                             
+-------------------------------------------|-------------------------------------------
+sky130_fd_sc_hd__dfrtp_1 (4)               |sky130_fd_sc_hd__dfrtp_1 (4)               
+sky130_fd_sc_hd__xnor2_1 (2)               |sky130_fd_sc_hd__xnor2_1 (2)               
+sky130_fd_sc_hd__nand3_1 (1)               |sky130_fd_sc_hd__nand3_1 (1)               
+sky130_fd_sc_hd__decap_8 (6->3)            |sky130_fd_sc_hd__decap_8 (6->1) **Mismatch 
+sky130_fd_sc_hd__diode_2 (2)               |sky130_fd_sc_hd__diode_2 (2)               
+sky130_fd_sc_hd__decap_6 (5->2)            |sky130_fd_sc_hd__decap_6 (5->1) **Mismatch 
+sky130_fd_sc_hd__decap_4 (7->3)            |sky130_fd_sc_hd__decap_4 (7->1) **Mismatch 
+sky130_fd_sc_hd__nand2_1 (1)               |sky130_fd_sc_hd__nand2_1 (1)               
+sky130_fd_sc_hd__clkbuf_1 (1)              |sky130_fd_sc_hd__clkbuf_1 (1)              
+sky130_fd_sc_hd__clkinv_1 (1)              |sky130_fd_sc_hd__clkinv_1 (1)              
+sky130_fd_sc_hd__xor2_1 (1)                |sky130_fd_sc_hd__xor2_1 (1)                
+Number of devices: 21 **Mismatch**         |Number of devices: 16 **Mismatch**         
+Number of nets: 17 **Mismatch**            |Number of nets: 15 **Mismatch**            
+---------------------------------------------------------------------------------------
+NET mismatches: Class fragments follow (with fanout counts):
+Circuit 1: div                             |Circuit 2: div                             
+
+---------------------------------------------------------------------------------------
+Net: VGND                                  |(no matching net)                          
+  sky130_fd_sc_hd__dfrtp_1/VGND = 4        |                                           
+  sky130_fd_sc_hd__dfrtp_1/VNB = 4         |                                           
+  sky130_fd_sc_hd__xnor2_1/VGND = 2        |                                           
+  sky130_fd_sc_hd__xnor2_1/VNB = 2         |                                           
+  sky130_fd_sc_hd__nand3_1/VNB = 1         |                                           
+  sky130_fd_sc_hd__nand3_1/VGND = 1        |                                           
+  sky130_fd_sc_hd__decap_8/VGND = 3        |                                           
+  sky130_fd_sc_hd__decap_8/VNB = 3         |                                           
+  sky130_fd_sc_hd__diode_2/VGND = 2        |                                           
+  sky130_fd_sc_hd__diode_2/VNB = 2         |                                           
+  sky130_fd_sc_hd__decap_6/VGND = 2        |                                           
+  sky130_fd_sc_hd__decap_6/VNB = 2         |                                           
+  sky130_fd_sc_hd__decap_4/VGND = 3        |                                           
+  sky130_fd_sc_hd__decap_4/VNB = 3         |                                           
+  sky130_fd_sc_hd__nand2_1/VNB = 1         |                                           
+  sky130_fd_sc_hd__nand2_1/VGND = 1        |                                           
+  sky130_fd_sc_hd__clkbuf_1/VGND = 1       |                                           
+  sky130_fd_sc_hd__clkbuf_1/VNB = 1        |                                           
+  sky130_fd_sc_hd__clkinv_1/VNB = 1        |                                           
+  sky130_fd_sc_hd__clkinv_1/VGND = 1       |                                           
+  sky130_fd_sc_hd__xor2_1/VNB = 1          |                                           
+  sky130_fd_sc_hd__xor2_1/VGND = 1         |                                           
+                                           |                                           
+Net: sky130_fd_sc_hd__fill_2_0/VPB         |(no matching net)                          
+  sky130_fd_sc_hd__dfrtp_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__dfrtp_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__xnor2_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__xnor2_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__nand3_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__nand3_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_8/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_8/VPB = 1         |                                           
+  sky130_fd_sc_hd__diode_2/VPWR = 1        |                                           
+  sky130_fd_sc_hd__diode_2/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_4/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_4/VPB = 1         |                                           
+                                           |                                           
+Net: sky130_fd_sc_hd__fill_2_1/VPB         |(no matching net)                          
+  sky130_fd_sc_hd__dfrtp_1/VPWR = 2        |                                           
+  sky130_fd_sc_hd__dfrtp_1/VPB = 2         |                                           
+  sky130_fd_sc_hd__xnor2_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__xnor2_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_8/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_8/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_6/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_6/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_4/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_4/VPB = 1         |                                           
+  sky130_fd_sc_hd__clkbuf_1/VPWR = 1       |                                           
+  sky130_fd_sc_hd__clkbuf_1/VPB = 1        |                                           
+                                           |                                           
+Net: sky130_fd_sc_hd__xor2_1_0/VPB         |(no matching net)                          
+  sky130_fd_sc_hd__dfrtp_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__dfrtp_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__diode_2/VPWR = 1        |                                           
+  sky130_fd_sc_hd__diode_2/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_6/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_6/VPB = 1         |                                           
+  sky130_fd_sc_hd__decap_8/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_8/VPB = 1         |                                           
+  sky130_fd_sc_hd__nand2_1/VPB = 1         |                                           
+  sky130_fd_sc_hd__nand2_1/VPWR = 1        |                                           
+  sky130_fd_sc_hd__clkinv_1/VPB = 1        |                                           
+  sky130_fd_sc_hd__clkinv_1/VPWR = 1       |                                           
+  sky130_fd_sc_hd__decap_4/VPWR = 1        |                                           
+  sky130_fd_sc_hd__decap_4/VPB = 1         |                                           
+  sky130_fd_sc_hd__xor2_1/VPB = 1          |                                           
+  sky130_fd_sc_hd__xor2_1/VPWR = 1         |                                           
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+(no matching net)                          |Net: VPWR                                  
+                                           |  sky130_fd_sc_hd__clkinv_1/VPB = 1        
+                                           |  sky130_fd_sc_hd__clkinv_1/VPWR = 1       
+                                           |  sky130_fd_sc_hd__nand2_1/VPB = 1         
+                                           |  sky130_fd_sc_hd__nand2_1/VPWR = 1        
+                                           |  sky130_fd_sc_hd__xor2_1/VPB = 1          
+                                           |  sky130_fd_sc_hd__xor2_1/VPWR = 1         
+                                           |  sky130_fd_sc_hd__nand3_1/VPB = 1         
+                                           |  sky130_fd_sc_hd__nand3_1/VPWR = 1        
+                                           |  sky130_fd_sc_hd__xnor2_1/VPWR = 2        
+                                           |  sky130_fd_sc_hd__xnor2_1/VPB = 2         
+                                           |  sky130_fd_sc_hd__dfrtp_1/VPWR = 4        
+                                           |  sky130_fd_sc_hd__dfrtp_1/VPB = 4         
+                                           |  sky130_fd_sc_hd__diode_2/VPWR = 2        
+                                           |  sky130_fd_sc_hd__diode_2/VPB = 2         
+                                           |  sky130_fd_sc_hd__decap_6/VPWR = 1        
+                                           |  sky130_fd_sc_hd__decap_6/VPB = 1         
+                                           |  sky130_fd_sc_hd__decap_4/VPWR = 1        
+                                           |  sky130_fd_sc_hd__decap_4/VPB = 1         
+                                           |  sky130_fd_sc_hd__decap_8/VPWR = 1        
+                                           |  sky130_fd_sc_hd__decap_8/VPB = 1         
+                                           |  sky130_fd_sc_hd__clkbuf_1/VPWR = 1       
+                                           |  sky130_fd_sc_hd__clkbuf_1/VPB = 1        
+                                           |                                           
+(no matching net)                          |Net: VGND                                  
+                                           |  sky130_fd_sc_hd__clkinv_1/VNB = 1        
+                                           |  sky130_fd_sc_hd__clkinv_1/VGND = 1       
+                                           |  sky130_fd_sc_hd__nand2_1/VNB = 1         
+                                           |  sky130_fd_sc_hd__nand2_1/VGND = 1        
+                                           |  sky130_fd_sc_hd__xor2_1/VNB = 1          
+                                           |  sky130_fd_sc_hd__xor2_1/VGND = 1         
+                                           |  sky130_fd_sc_hd__nand3_1/VNB = 1         
+                                           |  sky130_fd_sc_hd__nand3_1/VGND = 1        
+                                           |  sky130_fd_sc_hd__xnor2_1/VGND = 2        
+                                           |  sky130_fd_sc_hd__xnor2_1/VNB = 2         
+                                           |  sky130_fd_sc_hd__dfrtp_1/VGND = 4        
+                                           |  sky130_fd_sc_hd__dfrtp_1/VNB = 4         
+                                           |  sky130_fd_sc_hd__diode_2/VGND = 2        
+                                           |  sky130_fd_sc_hd__diode_2/VNB = 2         
+                                           |  sky130_fd_sc_hd__decap_6/VGND = 1        
+                                           |  sky130_fd_sc_hd__decap_6/VNB = 1         
+                                           |  sky130_fd_sc_hd__decap_4/VGND = 1        
+                                           |  sky130_fd_sc_hd__decap_4/VNB = 1         
+                                           |  sky130_fd_sc_hd__decap_8/VGND = 1        
+                                           |  sky130_fd_sc_hd__decap_8/VNB = 1         
+                                           |  sky130_fd_sc_hd__clkbuf_1/VGND = 1       
+                                           |  sky130_fd_sc_hd__clkbuf_1/VNB = 1        
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Net: sky130_fd_sc_hd__xor2_1_0/B           |Net: n[1]                                  
+  sky130_fd_sc_hd__dfrtp_1/Q = 1           |  sky130_fd_sc_hd__dfrtp_1/Q = 1           
+  sky130_fd_sc_hd__nand3_1/B = 1           |  sky130_fd_sc_hd__nand3_1/B = 1           
+  sky130_fd_sc_hd__nand2_1/B = 1           |  sky130_fd_sc_hd__nand2_1/B = 1           
+  sky130_fd_sc_hd__xor2_1/B = 1            |  sky130_fd_sc_hd__xor2_1/B = 1            
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Net: sky130_fd_sc_hd__xnor2_1_1/A          |Net: n[2]                                  
+  sky130_fd_sc_hd__dfrtp_1/Q = 1           |  sky130_fd_sc_hd__dfrtp_1/Q = 1           
+  sky130_fd_sc_hd__xnor2_1/A = 1           |  sky130_fd_sc_hd__xnor2_1/A = 1           
+  sky130_fd_sc_hd__nand3_1/C = 1           |  sky130_fd_sc_hd__nand3_1/C = 1           
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Net: clk                                   |Net: clk                                   
+  sky130_fd_sc_hd__diode_2/DIODE = 1       |  sky130_fd_sc_hd__diode_2/DIODE = 1       
+  sky130_fd_sc_hd__clkbuf_1/A = 1          |  sky130_fd_sc_hd__clkbuf_1/A = 1          
+                                           |                                           
+Net: sky130_fd_sc_hd__dfrtp_1_3/D          |Net: _auto_alumacc.cc:578:replace_alu_9.Y[ 
+  sky130_fd_sc_hd__dfrtp_1/D = 1           |  sky130_fd_sc_hd__xnor2_1/Y = 1           
+  sky130_fd_sc_hd__clkinv_1/Y = 1          |  sky130_fd_sc_hd__dfrtp_1/D = 1           
+                                           |                                           
+Net: q                                     |Net: q                                     
+  sky130_fd_sc_hd__dfrtp_1/Q = 1           |  sky130_fd_sc_hd__dfrtp_1/Q = 1           
+  sky130_fd_sc_hd__xnor2_1/A = 1           |  sky130_fd_sc_hd__xnor2_1/A = 1           
+                                           |                                           
+Net: sky130_fd_sc_hd__xor2_1_0/X           |Net: _auto_alumacc.cc:578:replace_alu_9.Y[ 
+  sky130_fd_sc_hd__dfrtp_1/D = 1           |  sky130_fd_sc_hd__xnor2_1/Y = 1           
+  sky130_fd_sc_hd__xor2_1/X = 1            |  sky130_fd_sc_hd__dfrtp_1/D = 1           
+                                           |                                           
+Net: sky130_fd_sc_hd__xnor2_1_0/B          |Net: _abc_146_new_n12                      
+  sky130_fd_sc_hd__xnor2_1/B = 1           |  sky130_fd_sc_hd__nand3_1/Y = 1           
+  sky130_fd_sc_hd__nand3_1/Y = 1           |  sky130_fd_sc_hd__xnor2_1/B = 1           
+                                           |                                           
+Net: sky130_fd_sc_hd__xnor2_1_1/Y          |Net: _auto_alumacc.cc:578:replace_alu_9.Y[ 
+  sky130_fd_sc_hd__dfrtp_1/D = 1           |  sky130_fd_sc_hd__xor2_1/X = 1            
+  sky130_fd_sc_hd__xnor2_1/Y = 1           |  sky130_fd_sc_hd__dfrtp_1/D = 1           
+                                           |                                           
+Net: sky130_fd_sc_hd__xnor2_1_1/B          |Net: _abc_146_new_n10                      
+  sky130_fd_sc_hd__xnor2_1/B = 1           |  sky130_fd_sc_hd__nand2_1/Y = 1           
+  sky130_fd_sc_hd__nand2_1/Y = 1           |  sky130_fd_sc_hd__xnor2_1/B = 1           
+                                           |                                           
+Net: sky130_fd_sc_hd__xnor2_1_0/Y          |Net: _auto_alumacc.cc:578:replace_alu_9.P[ 
+  sky130_fd_sc_hd__dfrtp_1/D = 1           |  sky130_fd_sc_hd__clkinv_1/Y = 1          
+  sky130_fd_sc_hd__xnor2_1/Y = 1           |  sky130_fd_sc_hd__dfrtp_1/D = 1           
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Net: rst_n                                 |Net: rst_n                                 
+  sky130_fd_sc_hd__dfrtp_1/RESET_B = 4     |  sky130_fd_sc_hd__dfrtp_1/RESET_B = 4     
+  sky130_fd_sc_hd__diode_2/DIODE = 1       |  sky130_fd_sc_hd__diode_2/DIODE = 1       
+                                           |                                           
+Net: sky130_fd_sc_hd__xor2_1_0/A           |Net: clk_cts_0                             
+  sky130_fd_sc_hd__dfrtp_1/Q = 1           |  sky130_fd_sc_hd__dfrtp_1/CLK = 4         
+  sky130_fd_sc_hd__nand3_1/A = 1           |  sky130_fd_sc_hd__clkbuf_1/X = 1          
+  sky130_fd_sc_hd__nand2_1/A = 1           |                                           
+  sky130_fd_sc_hd__clkinv_1/A = 1          |                                           
+  sky130_fd_sc_hd__xor2_1/A = 1            |                                           
+                                           |                                           
+Net: sky130_fd_sc_hd__clkbuf_1_0/X         |Net: n[0]                                  
+  sky130_fd_sc_hd__dfrtp_1/CLK = 4         |  sky130_fd_sc_hd__clkinv_1/A = 1          
+  sky130_fd_sc_hd__clkbuf_1/X = 1          |  sky130_fd_sc_hd__nand2_1/A = 1           
+                                           |  sky130_fd_sc_hd__xor2_1/A = 1            
+                                           |  sky130_fd_sc_hd__nand3_1/A = 1           
+                                           |  sky130_fd_sc_hd__dfrtp_1/Q = 1           
+---------------------------------------------------------------------------------------
+DEVICE mismatches: Class fragments follow (with node fanout counts):
+Circuit 1: div                             |Circuit 2: div                             
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__decap_8_0       |Instance: sky130_fd_sc_hd__decap_8:DECAP_1 
+  VPWR = 12                                |  VPWR = 32                                
+  VGND = 42                                |  VGND = 32                                
+  VPB = 12                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+                                           |                                           
+Instance: sky130_fd_sc_hd__decap_8_3       |Instance: sky130_fd_sc_hd__decap_6:DECAP_0 
+  VPWR = 14                                |  VPWR = 32                                
+  VGND = 42                                |  VGND = 32                                
+  VPB = 14                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+                                           |                                           
+Instance: sky130_fd_sc_hd__decap_8_5       |Instance: sky130_fd_sc_hd__decap_4:DECAP_1 
+  VPWR = 16                                |  VGND = 32                                
+  VGND = 42                                |  VPWR = 32                                
+  VPB = 16                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+                                           |                                           
+Instance: sky130_fd_sc_hd__decap_4_0       |(no matching instance)                     
+  VGND = 42                                |                                           
+  VPWR = 12                                |                                           
+  VPB = 12                                 |                                           
+  VNB = 42                                 |                                           
+                                           |                                           
+Instance: sky130_fd_sc_hd__decap_4_4       |(no matching instance)                     
+  VGND = 42                                |                                           
+  VPWR = 14                                |                                           
+  VPB = 14                                 |                                           
+  VNB = 42                                 |                                           
+                                           |                                           
+Instance: sky130_fd_sc_hd__decap_4_5       |(no matching instance)                     
+  VGND = 42                                |                                           
+  VPWR = 16                                |                                           
+  VPB = 16                                 |                                           
+  VNB = 42                                 |                                           
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__xor2_1_0        |Instance: sky130_fd_sc_hd__xor2_1:$abc$146 
+  VNB = 42                                 |  VNB = 32                                 
+  VPB = 16                                 |  VPB = 32                                 
+  VPWR = 16                                |  VPWR = 32                                
+  VGND = 42                                |  VGND = 32                                
+  A = 5                                    |  A = 5                                    
+  X = 2                                    |  X = 2                                    
+  B = 4                                    |  B = 4                                    
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__clkinv_1_0      |Instance: sky130_fd_sc_hd__clkinv_1:$abc$1 
+  VPB = 16                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 16                                |  VPWR = 32                                
+  A = 5                                    |  A = 5                                    
+  Y = 2                                    |  Y = 2                                    
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__clkbuf_1_0      |Instance: sky130_fd_sc_hd__clkbuf_1:cts_cl 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 14                                |  VPWR = 32                                
+  X = 5                                    |  X = 5                                    
+  A = 2                                    |  A = 2                                    
+  VPB = 14                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__nand2_1_0       |Instance: sky130_fd_sc_hd__nand2_1:$abc$14 
+  VPB = 16                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 16                                |  VPWR = 32                                
+  A = 5                                    |  A = 5                                    
+  Y = 2                                    |  Y = 2                                    
+  B = 4                                    |  B = 4                                    
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__diode_2_1       |Instance: sky130_fd_sc_hd__diode_2:ANTENNA 
+  DIODE = 2                                |  DIODE = 5                                
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 16                                |  VPWR = 32                                
+  VPB = 16                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+                                           |                                           
+Instance: sky130_fd_sc_hd__diode_2_0       |Instance: sky130_fd_sc_hd__diode_2:ANTENNA 
+  DIODE = 5                                |  DIODE = 2                                
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 12                                |  VPWR = 32                                
+  VPB = 12                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__nand3_1_0       |Instance: sky130_fd_sc_hd__nand3_1:$abc$14 
+  VPB = 12                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 12                                |  VPWR = 32                                
+  A = 5                                    |  A = 5                                    
+  B = 4                                    |  B = 4                                    
+  Y = 2                                    |  Y = 2                                    
+  C = 3                                    |  C = 3                                    
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__xnor2_1_1       |Instance: sky130_fd_sc_hd__xnor2_1:$abc$14 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 14                                |  VPWR = 32                                
+  B = 2                                    |  B = 2                                    
+  Y = 2                                    |  Y = 2                                    
+  A = 3                                    |  A = 2                                    
+  VPB = 14                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+                                           |                                           
+Instance: sky130_fd_sc_hd__xnor2_1_0       |Instance: sky130_fd_sc_hd__xnor2_1:$abc$14 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 12                                |  VPWR = 32                                
+  B = 2                                    |  B = 2                                    
+  Y = 2                                    |  Y = 2                                    
+  A = 2                                    |  A = 3                                    
+  VPB = 12                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+---------------------------------------------------------------------------------------
+
+---------------------------------------------------------------------------------------
+Instance: sky130_fd_sc_hd__dfrtp_1_3       |Instance: sky130_fd_sc_hd__dfrtp_1:$auto$f 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 14                                |  VPWR = 32                                
+  VPB = 14                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  CLK = 5                                  |  CLK = 5                                  
+  D = 2                                    |  D = 2                                    
+  RESET_B = 5                              |  RESET_B = 5                              
+  Q = 5                                    |  Q = 2                                    
+                                           |                                           
+Instance: sky130_fd_sc_hd__dfrtp_1_2       |Instance: sky130_fd_sc_hd__dfrtp_1:$auto$f 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 16                                |  VPWR = 32                                
+  VPB = 16                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  CLK = 5                                  |  CLK = 5                                  
+  D = 2                                    |  D = 2                                    
+  RESET_B = 5                              |  RESET_B = 5                              
+  Q = 4                                    |  Q = 3                                    
+                                           |                                           
+Instance: sky130_fd_sc_hd__dfrtp_1_1       |Instance: sky130_fd_sc_hd__dfrtp_1:$auto$f 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 14                                |  VPWR = 32                                
+  VPB = 14                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  CLK = 5                                  |  CLK = 5                                  
+  D = 2                                    |  D = 2                                    
+  RESET_B = 5                              |  RESET_B = 5                              
+  Q = 3                                    |  Q = 4                                    
+                                           |                                           
+Instance: sky130_fd_sc_hd__dfrtp_1_0       |Instance: sky130_fd_sc_hd__dfrtp_1:$auto$f 
+  VGND = 42                                |  VGND = 32                                
+  VPWR = 12                                |  VPWR = 32                                
+  VPB = 12                                 |  VPB = 32                                 
+  VNB = 42                                 |  VNB = 32                                 
+  CLK = 5                                  |  CLK = 5                                  
+  D = 2                                    |  D = 2                                    
+  RESET_B = 5                              |  RESET_B = 5                              
+  Q = 2                                    |  Q = 5                                    
+---------------------------------------------------------------------------------------
+Netlists do not match.
+
+Subcircuit pins:
+Circuit 1: div                             |Circuit 2: div                             
+-------------------------------------------|-------------------------------------------
+Cell pin lists are equivalent.
+Device classes div and div are equivalent.
+
+Final result: Netlists do not match.

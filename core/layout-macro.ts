@@ -22,6 +22,7 @@ import { deriveRules, LAYER, METAL_STACK, newShapeId, type Box, type DrcRules, t
 import { flattenLayout, refBoxOf, refPoint } from "./layout-spatial.ts";
 import { cutBetween, pushViaStack } from "./layout-via-stack.ts";
 import { withUpdatedBounds } from "./layout-instance.ts";
+import { layoutCoreOrSelf } from "./layout-core.ts";
 
 /** Where a placed macro's GDS is handed to the exporter (`provideFoundryGds`): the project's `macros/<cell>/<cell>.gds`. */
 export const macroGdsFile = (cell: string) => `macros/${cell}/${cell}.gds`;
@@ -382,7 +383,9 @@ export function placedMacroFileProblem(f: Pick<LayoutFoundry, "cell" | "macro">,
  */
 function placedGroundNets(layout: LayoutCell, f: LayoutFoundry): string[] {
   const ground = f.macro!.groundNet;
-  const nets = flattenLayout(layout)
+  // On the core: the parent's ground is the cell's schematic ground, which a harness or pad ring wires
+  // out under its own name (the core's 0 as the frame's VGND).
+  const nets = flattenLayout(layoutCoreOrSelf(layout))
     .opaque?.filter((o) => o.foundry.macro && o.foundry.structure === f.structure)
     .map((o) => o.pins.find((p) => p.name === ground)?.net ?? ground);
   return nets?.length ? [...new Set(nets)] : [ground];

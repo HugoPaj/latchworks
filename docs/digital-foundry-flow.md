@@ -266,8 +266,9 @@ Place and route, engine-agnostic (`core/digital-pnr.ts`, pure; `test/digital-pnr
 - `checkStructuralEquivalence` folds inserted buffers, clock buffers, delay cells and antenna
   diodes (checked against the Liberty function), ignores physical cells, and requires every logic
   cell and port to match one-to-one, naming the instance, pin and net that differ;
-  `buildYosysEquivScript` writes the formal proof (`read_liberty`, `equiv_make`, `equiv_simple`,
-  `equiv_induct`, `equiv_status -assert`).
+  `buildYosysEquivScript` writes the formal proof (`read_liberty`, both sides split into one-bit wires with `splitnets` so
+  `equiv_make` pairs a register bit renamed after its output port, `equiv_simple`, `equiv_induct`,
+  `equiv_status -assert`).
 
 ## Milestones
 

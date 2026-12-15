@@ -103,6 +103,29 @@ test("runYosysEquiv proves the mapped netlist equal to the RTL, and refuses a mu
   }
 });
 
+// An output that is one bit of a register: synthesis names that bit after the port (n[3] as q), so the
+// mapped netlist's n is three bits wide against the RTL's four, and equiv_make (pairing wires by name,
+// skipping a pair of other widths) left n unpaired until both sides were split into single bits.
+const DIVIDER = `module div (input clk, input rst, output q);
+  reg [3:0] n;
+  always @(posedge clk) if (rst) n <= 4'd0; else n <= n + 4'd1;
+  assign q = n[3];
+endmodule
+`;
+
+test("runYosysEquiv proves a counter whose output is one of its register's bits, and refuses the wrong bit", { skip }, async () => {
+  const synth = await runYosysSynth({ verilog: { "div.v": DIVIDER }, top: "div", liberty: TT, ...ties, engine });
+  assert.ok(synth.ok, !synth.ok ? synth.error : "");
+  if (!synth.ok) return;
+  const gate = emitStructuralVerilog(parseYosysJsonNetlist(synth.json, setup().lib));
+  assert.match(gate, /^ {2}wire \[2:0\] n;$/m, "the register's top bit is named after the port");
+  const eq = await runYosysEquiv({ top: "div", gold: { files: { "div.v": DIVIDER }, kind: "rtl" }, gate: { files: { "div_gate.v": gate } }, liberty: [TT], engine });
+  assert.ok(eq.ok, !eq.ok ? `${eq.error}\n${eq.log.slice(-2000)}` : "");
+  const wrong = DIVIDER.replace("assign q = n[3]", "assign q = n[2]");
+  const bad = await runYosysEquiv({ top: "div", gold: { files: { "div.v": wrong }, kind: "rtl" }, gate: { files: { "div_gate.v": gate } }, liberty: [TT], engine });
+  assert.equal(bad.ok, false);
+});
+
 let hardenedGds: Uint8Array | null = null;
 
 const bundled = bundledYosysInfo();

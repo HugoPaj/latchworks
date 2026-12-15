@@ -190,7 +190,7 @@ export function pinsOffTop(layout: LayoutCell): boolean {
  * the cell's own ports), whose layout is generated here with the cell's options and constraints and
  * handed over in `blockLayouts`. Null when the cell has no such block or no devices of its own.
  */
-function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): { circuit: Circuit; opts: GenerateOptions; note: string } | null {
+function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions, trail: string[]): { circuit: Circuit; opts: GenerateOptions; note: string; id: string; inner: string[] } | null {
   const offChip = new Set(circuit.offChip ?? []);
   const subs = new Set((circuit.subcircuits ?? []).map((sc) => sc.name));
   const isMacro = (i: Circuit["instances"][number]) => {
@@ -220,6 +220,9 @@ function devicesBesideMacros(circuit: Circuit, env: LayoutEnv, opts: GenerateOpt
   return {
     circuit: { ...circuit, instances: [...rest, inst], subcircuits: [...(circuit.subcircuits ?? []), sub] },
     opts: { ...opts, blockLayouts: { ...opts.blockLayouts, [name]: child } },
+    id,
+    // The nets only these devices use: the cell's own nets, not the block's private ones.
+    inner: [...inside].filter((n) => !(n in nets)).sort(),
     note: `${devices.map((d) => d.id).join(", ")}: laid out as the block ${id} (${name}) beside ${asides.every((i) => !subs.has((i as { block: string }).block)) ? `the hardened macro${asides.length > 1 ? "s" : ""}` : `${asides.map((i) => i.id).join(", ")} (a layout with pins off its top edge, which only blocks are routed to)`}, so the cell is made of blocks; LVS compares them as the cell's own devices.`,
   };
 }
@@ -1636,7 +1639,12 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
   const circuit = wrapped?.circuit ?? circuit0;
   const opts = wrapped?.opts ?? opts0;
   const built = buildUnits(circuit, env, opts, trail);
-  if (wrapped) built.notes.unshift(wrapped.note);
+  if (wrapped) {
+    built.notes.unshift(wrapped.note);
+    // The block holds devices of the cell's own, so a net only they use keeps the cell's name (qb, not
+    // XDEV/qb), as the schematic, LVS and the extraction call it.
+    for (const u of built.units) if (u.ref?.id === wrapped.id) u.ref = { ...u.ref, nets: { ...Object.fromEntries(wrapped.inner.map((n) => [n, n])), ...u.ref.nets } };
+  }
   const { notes, withheld } = built;
   const library: Record<string, LayoutCell> = { ...built.library };
   const constraints = opts.layoutConstraints ?? [];
@@ -1664,7 +1672,9 @@ function generateCell(circuit0: Circuit, env: LayoutEnv, opts0: GenerateOptions,
     if (built.units.every((u) => u.ref)) {
       const supplies = supplyNets(circuit);
       // The cell's own pins (every net the blocks share when it names none), and its supplies.
-      const own = opts.ports ?? (circuit.ports?.length ? circuit.ports : [...new Set(built.units.flatMap((u) => Object.values(u.ref!.nets ?? {})))]);
+      // (A net only the cell's own devices beside a macro use is on their block alone: not a pin.)
+      const inner = new Set(wrapped?.inner ?? []);
+      const own = opts.ports ?? (circuit.ports?.length ? circuit.ports : [...new Set(built.units.flatMap((u) => Object.values(u.ref!.nets ?? {})))].filter((n) => !inner.has(n)));
       const ports = [...new Set([...own, ...supplies])];
       const template: LayoutCell = { name: opts.name ?? circuit.name, pdk: pdk.id, lambda: lam, shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [], bbox: { x1: 0, y1: 0, x2: 0, y2: 0 }, rules, notes: [] };
       let blocks = built.units.map((u) => ({ id: u.ref!.id, child: library[u.ref!.cell], nets: u.ref!.nets ?? {} }));

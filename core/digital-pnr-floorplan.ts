@@ -325,6 +325,28 @@ function checkLayers(ctx: Ctx, maxRouteLayer: LayerName, straps: LayerName[]) {
       );
   }
   if (!routeLayersUpTo(ctx.cfg, maxRouteLayer).length) throw new Error(`No routing layer of layout.stdCells.routeLayers is at or below ${maxRouteLayer}. Raise maxRouteLayer.`);
+  // The rails run along the rows; only a strap across them joins one row's supply to the next.
+  if (!straps.some((l) => strapDirection(ctx.cfg, straps, l) === "V")) {
+    const across = powerStrapLayersUpTo(ctx.cfg, maxRouteLayer).filter((l) => !straps.includes(l));
+    throw new Error(
+      `${straps.length ? `The power straps on ${straps.map((l) => `${layerLabel(ctx.pdk, l)} (${l})`).join(", ")} run along the rows, parallel to the rails` : "There are no power straps"}, so nothing joins one row's supply rail to the next. ${across.length ? `Give a strap layer that runs across the rows: powerStrapLayers ${JSON.stringify([...straps, ...across])}.` : `No routing layer at or below ${maxRouteLayer} runs across the rows: raise maxRouteLayer.`}`,
+    );
+  }
+}
+
+/**
+ * The power strap layers for a highest routing layer: the package's own at or below it, and when none
+ * of those runs across the rows (vertical, the rails being horizontal), the highest vertical routing
+ * layer above the rails and at or below it, so every row's rails are joined. A lower `maxRouteLayer`
+ * (a shuttle that keeps the top metals) otherwise left horizontal straps that join no rows.
+ */
+export function powerStrapLayersUpTo(cfg: PdkStdCellConfig, maxRouteLayer: LayerName): LayerName[] {
+  const keep = cfg.powerGrid.strapLayers.filter((l) => metalIndex(l) >= 0 && metalIndex(l) <= metalIndex(maxRouteLayer));
+  if (keep.some((l) => strapDirection(cfg, keep, l) === "V")) return keep;
+  const across = cfg.routeLayers
+    .filter((r) => r.direction === "V" && metalIndex(r.layer) > metalIndex(cfg.powerGrid.railLayer) && metalIndex(r.layer) <= metalIndex(maxRouteLayer))
+    .sort((a, b) => metalIndex(b.layer) - metalIndex(a.layer))[0];
+  return across ? [...keep, across.layer] : keep;
 }
 
 /**

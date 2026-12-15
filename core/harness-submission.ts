@@ -7,7 +7,7 @@
 
 import { bboxOf, flattenLayout } from "./layout-spatial.ts";
 import { exportGds } from "./layout-gds.ts";
-import { layerLabel, type Box, type LayoutCell } from "./layout-types.ts";
+import { layerLabel, METAL_STACK, type Box, type LayerName, type LayoutCell } from "./layout-types.ts";
 import { generateLef, type LefDirection } from "./macro-char.ts";
 import type { Circuit } from "./netlist.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
@@ -122,11 +122,23 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
       // A device drawn on the layer (a MIM capacitor's top plate) cannot be rerouted: name it and what to use instead.
       const devs = [...new Set(flat.shapes.filter((s) => s.layer === l && s.device).map((s) => s.device!))];
       const kinds = [...new Set(devs.map((id) => flat.devices.find((d) => d.id === id)?.device).filter((x): x is string => !!x))];
+      // A hardened macro's hookups (its supply straps brought out one metal up, over the macro): the fix
+      // is the macro's own top layer, not the core's wiring.
+      const macroOf = (sh: (typeof flat.shapes)[number]) => {
+        if (!sh.owner) return undefined;
+        const placed = `${sh.id.slice(0, sh.id.lastIndexOf("/") + 1)}${sh.owner}`;
+        return flat.opaque?.find((o) => o.foundry.macro && o.id === placed);
+      };
+      const hooked = [...new Set(flat.shapes.filter((sh) => sh.layer === l).map(macroOf).filter((o) => !!o).map((o) => o.foundry.cell))];
+      const metals = METAL_STACK.filter((m) => pdk.layout?.layers?.[m]);
+      const lower = metals[metals.indexOf(l as LayerName) - 2];
       out.push({
         id: "layers",
         message: devs.length
           ? forbiddenDeviceMessage(devs, kinds, l, h, pdk, "then place the core again")
-          : `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.`,
+          : hooked.length
+            ? `The hookups of the hardened macro${hooked.length > 1 ? "s" : ""} ${hooked.join(", ")} are drawn on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid: a supply strap inside a macro is brought out one metal above it. ${lower ? `Harden ${hooked.length > 1 ? "them" : "it"} with its wiring up to ${layerLabel(lower, pdk)} (cli harden --max-layer ${lower}, maxLayer for harden_digital_block)` : `Harden ${hooked.length > 1 ? "them" : "it"} with fewer metal layers`}, then generate the core and place it again.`
+            : `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.`,
       });
     }
   }

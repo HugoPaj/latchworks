@@ -93,7 +93,10 @@ is `buildYosysSynthScript` in `core/yosys-wasm.ts`), `hardenDigitalBlock` and `r
 files, SPEF and a report. Without an SDC the constraints are `defaultSdc`, with a false path from each
 asynchronous reset input (`asyncResetPorts`). `--isolate-ground` (with `--dnwell-tie`, `--ground`) puts the macro's
 ground in the package's deep N-well, `--xspice` adds `<top>.xspice.cir`, `--sdf` writes `<top>.sdf`
-into `--out`. It exits 2, saying what to do, when the PDK declares no `layout.stdCells` (SKY130 declares
+into `--out`. `--max-layer` below the package's strap layers (a shuttle that keeps the top metals) takes
+the highest vertical routing layer at or below it for the straps (`powerStrapLayersUpTo`), since straps
+along the rows join no row's rails; `checkLayers` refuses such a grid, and a strap on the layer just
+above the first routing layer keeps pin landings from under it (`powerGridAccessShapes`). It exits 2, saying what to do, when the PDK declares no `layout.stdCells` (SKY130 declares
 `sky130_fd_sc_hd`, IHP SG13G2 `sg13g2_stdcell`, GF180MCU `gf180mcu_fd_sc_mcu7t5v0`), no `layout.stdCells.isolation` for
 `--isolate-ground`, or Yosys is missing. MCP:
 `import_hardened_macro` and `harden_digital_block` (`isolateGround`, `dnwellTie`, `parentGround`,
@@ -180,7 +183,8 @@ the record written with the backends' `writeMacroSignoff` / `write_macro_signoff
 show its state (`macroSignoffStatus`, `localMacroSignoff`: Signed off, Not signed off, Stale,
 Incomplete, Not clean). The tapeout precheck's `macros` item holds each placed macro to its files,
 its placement's hash and that record (`placedMacroPrechecks`; `projectMacroPrechecks` for the CLI and
-MCP, `placedMacroPrechecksOf` in the app's tapeout dialog) and fails a layout that places a macro
+MCP, `placedMacroPrechecksOf` in the app's tapeout dialog; the ground read on the core, `layoutCoreOrSelf`,
+since a harness or ring wires the core's ground out under its own name) and fails a layout that places a macro
 when it was not given them. Its XSPICE model becomes a cell view with
 `patch_schematic`'s `set_view` op (`{macro: true}`, view `xspice`) or `cli view --macro`; the same op
 and command add a SPICE, extracted or Verilog view from text, checked before it is kept, and
@@ -203,7 +207,8 @@ macro (`blockLayouts`, from `projectMacroCells` in `core/digital-macro-node.ts`,
 `projectMacroLayouts` over `Project.macros`; the block's nets matched to the macro's pins by
 `macroBlockNets`, `dac[3]` as `dac_3`) in a cell made of blocks only, orders up to seven blocks for
 the shortest nets (`shortestBlockOrder`); a cell that also has devices of its own gets them as a
-block of their own, `<cell>_devices` (`devicesBesideMacros`), so it is made of blocks; it turns a macro so its pins face their blocks (`faceMacros`)
+block of their own, `<cell>_devices` (`devicesBesideMacros`), so it is made of blocks (a net only those
+devices use keeps the cell's name on the placement, `mid` not `XDEV/mid`, so LVS and the extraction match it); it turns a macro so its pins face their blocks (`faceMacros`)
 and routes from the access points; `routeOpenNets` retries a failed connection once after the
 others, then lets what is still open go round a block (a net between a wide macro's two faces).
 `placeMacro` (`layout-hierarchy.ts`) places one by hand, its nets from the schematic's
@@ -669,11 +674,13 @@ pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`, in
 that places the cell, `benchSources` in `core/model/circuit.ts`) and lists, before writing,
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
 `harness` item and `buildTapeoutBundle` use). A device drawn on a layer the area keeps
-(`forbiddenLayers`: the analog tile's Metal5, where every GF180MCU capacitor has its MIM top plate;
+(`forbiddenLayers`: the analog tile's Metal5, where every GF180MCU capacitor has its MIM top plate, and
+SKY130's met5, `TOPMETAL1`;
 `deviceDrawsOn` reads the device's `layout.devices` entry) is named with what to use instead: a
 device of its kind drawn clear of it, else for a capacitor a MOS capacitor at the default NMOS's
 measured `cox`, else off chip; MCP `harness` op=plan says so before placing (`harnessDeviceProblems`,
-over the cell's on-chip devices and its blocks'). `cli export --format tapeout --unpack` and MCP
+over the cell's on-chip devices and its blocks'). A placed macro's hookups on such a layer (its supply straps
+brought out one metal up) are named with the macro and the `--max-layer` to harden it at. `cli export --format tapeout --unpack` and MCP
 `build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
 default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
 `gpio_analog` pins are INOUT). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
@@ -1728,7 +1735,8 @@ metal and the tree's other trunks, so the router drops none), `estimateNetRcs` (
 (fanout/cap/slew buffering, then delay cells only where hold slack across SS/TT/FF is under skew
 bound + `holdMargin`, reverted if setup breaks), `insertFillersAndDecaps` / `removeFillersAndDecaps`,
 `emitDef`, `parseDefRoutes`, `emitPoweredCdl`, `checkStructuralEquivalence` (buffers folded,
-physical cells ignored) and `buildYosysEquivScript` (`read_liberty`, `equiv_induct`,
+physical cells ignored) and `buildYosysEquivScript` (`read_liberty`, `splitnets` on both sides so a register bit synthesis
+names after its output port still pairs, `equiv_induct`,
 `equiv_status -assert`); `ecoInsertCells` adds delay chains and antenna diodes to a placed design;
 `test/digital-pnr.test.ts`. Routing: `core/digital-router.ts` (pure; the entry re-exports
 `digital-router-types.ts` (buffers, layers, results, the typed heap, `routerStack`), `-kernel.ts`

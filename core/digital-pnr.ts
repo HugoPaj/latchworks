@@ -44,7 +44,7 @@ export {
   type PnrDesign,
   type PnrContext,
 } from "./digital-pnr-types.ts";
-export { parseYosysJsonNetlist, planFloorplan, buildPowerGrid, type YosysJson, type PnrPinConstraint, type FloorplanOptions } from "./digital-pnr-floorplan.ts";
+export { parseYosysJsonNetlist, planFloorplan, buildPowerGrid, powerStrapLayersUpTo, type YosysJson, type PnrPinConstraint, type FloorplanOptions } from "./digital-pnr-floorplan.ts";
 export {
   totalHpwlUm,
   placeStandardCells,

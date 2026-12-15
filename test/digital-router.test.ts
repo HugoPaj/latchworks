@@ -317,7 +317,7 @@ test("routeDesign on a random 300-cell block at 50 % utilization: complete and D
 
 test("routeDesign honours a lower maxRouteLayer: nothing above it", () => {
   const { ctx } = setup();
-  const r = hardenDigitalBlock({ netlist: adderJson(), context: ctx, timing: TIMING, floorplan: { widthUm: 75, heightUm: 35, maxRouteLayer: "MET4", powerStrapLayers: ["MET4"] }, clock: { maxFanout: 4 }, m1aMode: true });
+  const r = hardenDigitalBlock({ netlist: adderJson(), context: ctx, timing: TIMING, floorplan: { widthUm: 75, heightUm: 35, maxRouteLayer: "MET4", powerStrapLayers: ["MET3"] }, clock: { maxFanout: 4 }, m1aMode: true });
   const route = routeDesign(r.design, ctx);
   assert.ok(route.complete, route.unrouted.map((u) => u.reason).join(" "));
   assert.deepEqual(route.layers.map((l) => l.layer), ["MET2", "MET3", "MET4"]);

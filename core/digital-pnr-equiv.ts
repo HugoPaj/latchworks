@@ -199,10 +199,10 @@ export function buildYosysEquivScript(opts: YosysEquivOptions): string {
     for (const f of opts.gold.files) o.push(`read_verilog ${yq(f)}`);
     o.push(`hierarchy -check -top ${opts.top}`);
   }
-  o.push("flatten", `rename ${opts.top} gold`, "design -stash gold");
+  o.push("flatten", "splitnets", `rename ${opts.top} gold`, "design -stash gold");
   o.push("# gate", ...libs);
   for (const f of opts.gate.files) o.push(`read_verilog ${yq(f)}`);
-  o.push(`hierarchy -check -top ${opts.top}`, "flatten", `rename ${opts.top} gate`, "design -stash gate");
+  o.push(`hierarchy -check -top ${opts.top}`, "flatten", "splitnets", `rename ${opts.top} gate`, "design -stash gate");
   o.push("# prove", "design -copy-from gold -as gold gold", "design -copy-from gate -as gate gate", "equiv_make gold gate equiv", "hierarchy -top equiv", "async2sync", `equiv_induct -seq ${seq}`, `equiv_simple -seq ${seq}`, `equiv_induct -seq ${seq}`, "equiv_status -assert", "");
   return o.join("\n");
 }

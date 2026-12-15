@@ -425,3 +425,18 @@ for (const pdk of PDKS) {
     await server.close();
   });
 }
+
+test("MCP generate_and_verify_layout refuses a cell with nothing inside the chip, saving nothing", async () => {
+  // Pins and a test bench's source only: the CLI's layout commands refuse such a cell; the tool used to
+  // save a 0.36 µm stand-in over whatever layout the cell had.
+  const pdk = loadPdk("sky130");
+  const empty = patchProject({ format: "latchworks.project/0", name: "bare", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] }, "top", [
+    { op: "add_part", kind: "pin", name: "in", props: { dir: "in" } },
+    { op: "add_part", kind: "vsource", name: "VIN", props: { dc: 0.9, offChip: true }, connections: { p: "in", n: "0" } },
+  ] as PatchOp[], pdk);
+  assert.equal(empty.ok, true, empty.errors.join("; "));
+  const server = await createMcpServer({ project: empty.project, log: () => {} });
+  const r = await call(server, "generate_and_verify_layout", { cell: "top", save: true });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text!, /^Error: top has nothing to lay out: its schematic has no devices or blocks inside the chip\. Add them with patch_schematic.*then generate again\.$/);
+});

@@ -2696,6 +2696,7 @@
         "stripes": {"layer": "MET5", "width": 2000, "minWidth": 1200, "inset": 5000, "reach": 10000, "spacing": 1000, "source": "Tiny Tapeout's analog specification, Power pins (https://tinytapeout.com/specs/analog/): vertical met4 stripes starting within the bottom 10 µm and reaching the top 10 µm, at least 1.2 µm wide; tt-support-tools precheck/pin_check.py; the 5 µm inset and 2 µm width are those of tt-support-tools' magic_init_project.tcl"},
         "tie": {"net": "VGND", "pins": ["uo_out[", "uio_out[", "uio_oe["], "source": "Tiny Tapeout's analog specification, Pin locations: connect any unused uo_out, uio_out and uio_oe pins to GND"},
         "analogUsable": 6,
+        "forbiddenLayers": ["TOPMETAL1"],
         "submission": {
           "topPrefix": "tt_um_",
           "files": {"gds": "gds/{top}.gds", "lef": "lef/{top}.lef", "verilog": "src/project.v", "info": "info.yaml", "doc": "docs/info.md"},

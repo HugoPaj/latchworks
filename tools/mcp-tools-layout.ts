@@ -152,6 +152,9 @@ export const layoutTools: ToolDef[] = [
     const macros = macroCellsOf(server, t.pdk);
     if (Object.keys(macros).length) gen.blockLayouts = { ...macros, ...(gen.blockLayouts ?? {}) };
     const core = generateLayoutFromCell(circuit, { pdk: t.pdk }, gen);
+    // Nothing laid out (a cell of pins and test-bench sources only): saving it would replace a layout with
+    // an empty one, and the CLI's layout commands refuse the cell too.
+    if (!core.devices.length && !core.refs?.length) throw new ToolError(`${cell.name} has nothing to lay out: its schematic has no devices or blocks inside the chip. Add them with patch_schematic (a block of a hardened macro's cell places the macro), then generate again.`);
     const rt = runtimeOf(server, t.key(cell.name));
     // A chip or a harnessed core is regenerated in place: the new core goes back in its ring or harness.
     // A session core that a last generation could not put back keeps the ring or harness it came from.

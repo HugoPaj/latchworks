@@ -225,6 +225,18 @@ test("Netgen report: a match, and a size difference named in plain words", () =>
   assert.deepEqual(parseNetgenReport("Netgen 1.5\nReading netlist").done, false, "a report that stops early is not a result");
 });
 
+test("Netgen report (captured): decaps as many on each side but merged into other groups say their nets differ, and the split supply is named", () => {
+  // A SKY130 macro whose power straps ran along the rows: VPWR in three islands, so its decaps merge into
+  // three parallel groups in the layout against one in the schematic ("(6->3)" | "(6->1)").
+  const r = parseNetgenReport(fixture("netgen-split-supply.txt"));
+  assert.deepEqual([r.done, r.clean], [true, false]);
+  const messages = r.findings.map((f) => f.message);
+  assert.ok(messages.includes("sky130_fd_sc_hd__decap_8: 6 on each side, but merged into 3 parallel groups in the layout and 1 in the schematic: the copies are wired to other nets."), JSON.stringify(messages));
+  assert.ok(!messages.some((m) => /: (\d+) in the layout, \1 in the schematic\./.test(m)), "equal counts are never a count finding");
+  assert.match(r.findings.find((f) => f.message.startsWith("sky130_fd_sc_hd__decap_4"))!.fix, /supply or bulk net in pieces/);
+  assert.ok(messages.some((m) => /^These nets connect differently .*\bVPWR\b/.test(m)), JSON.stringify(messages));
+});
+
 test("KLayout LVS database: a match, and a resized device named in plain words", () => {
   const good = parseKlayoutLvsReport(fixture("klayout-lvs-match.lvsdb"));
   assert.deepEqual([good.done, good.clean, good.findings.length], [true, true, 0]);

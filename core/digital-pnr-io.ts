@@ -416,6 +416,8 @@ export function emitStructuralVerilog(netlist: StaNetlist): string {
   // Internal bits of an RTL vector (a register `mask[0]`, `mask[1]`, …) as one vector wire too:
   // `equiv_make` pairs state by name, so a register written as scalars `\mask[0]` would never
   // meet the RTL's `mask` and the induction could not prove anything that depends on it.
+  // `buildYosysEquivScript` then splits both sides into one-bit wires (`splitnets`), so a vector
+  // narrower than the RTL's (its top bit named after the output port it drives) still pairs bit by bit.
   const wires = new Map<string, [number, number]>();
   const taken = new Set([...nets, ...decls.map((d) => d.name)]);
   for (const n of nets) {

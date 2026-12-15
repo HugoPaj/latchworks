@@ -13,7 +13,7 @@ import { wasmContentSha256 } from "./addons-node.ts";
 import { readTechFile, type LoadedPdk } from "./pdk-node.ts";
 import type { PdkStdCellConfig } from "./pdk.ts";
 import { buildStdCellLibrary, generatePinAccessTable, tieCellPort, usableStdCells, type StdCellLibrary } from "./digital-stdcell.ts";
-import { emitStructuralVerilog, type PnrContext, type PnrTiming } from "./digital-pnr.ts";
+import { emitStructuralVerilog, powerStrapLayersUpTo, type PnrContext, type PnrTiming } from "./digital-pnr.ts";
 import { hardenDigitalBlock, type HardenResult, type IsolateGroundOption } from "./digital-harden.ts";
 import { parseLiberty, subsetLiberty, type LibertyLibrary } from "./macro-char.ts";
 import type { StaCorner } from "./digital-sta.ts";
@@ -182,7 +182,7 @@ export async function hardenRtl(o: HardenRtlOptions): Promise<HardenRtlResult> {
   const timing: PnrTiming = { corners: assets.corners, sdc };
   const maxLayer = o.maxRouteLayer ?? cfg.defaultMaxRouteLayer;
   if (!METAL_STACK.includes(maxLayer)) return { ok: false, step: "floorplan", error: `${maxLayer} is not a metal layer.`, fix: `Give one of ${cfg.routeLayers.map((l) => l.layer).join(", ")}.` };
-  const straps = cfg.powerGrid.strapLayers.filter((l) => METAL_STACK.indexOf(l) <= METAL_STACK.indexOf(maxLayer));
+  const straps = powerStrapLayersUpTo(cfg, maxLayer);
   let harden: HardenResult;
   try {
     harden = hardenDigitalBlock({
@@ -190,7 +190,7 @@ export async function hardenRtl(o: HardenRtlOptions): Promise<HardenRtlResult> {
       context: assets.context,
       timing,
       name: top,
-      floorplan: { utilization: o.utilization ?? 0.5, maxRouteLayer: maxLayer, powerStrapLayers: straps.length ? straps : [maxLayer] },
+      floorplan: { utilization: o.utilization ?? 0.5, maxRouteLayer: maxLayer, powerStrapLayers: straps },
       ...(o.eco === false ? { enableEco: false } : {}),
       ...(o.isolateGround ? { isolateGround: o.isolateGround } : {}),
       ...(o.xspice ? { xspice: true } : {}),

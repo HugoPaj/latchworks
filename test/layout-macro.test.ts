@@ -17,6 +17,8 @@ import { composeBlockRows, faceMacros } from "../core/layout-compose.ts";
 import { arrayRef, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
 import { macroSignoffChecks, macroSignoffJobInput, macroSignoffRecordProblem } from "../core/macro-signoff.ts";
 import { translateItems } from "../core/layout-edit.ts";
+import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { hookUpMacros, macroBlockNets, macroCdlFile, macroGdsFile, macroLayoutCell, macroPortName, placedMacroFileProblem, placedMacroPrechecks, placedMacros, rawSubcktPorts } from "../core/layout-macro.ts";
 import { macroSignoffStatus, type MacroPlacementAbstract, type MacroSignoffRecord } from "../core/digital-macro.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
@@ -93,6 +95,14 @@ function flatParent(pdk: Pdk, swap = false): Circuit {
     return { ...d, conn };
   });
   return { ...c, instances: [...devs, c.instances[1]], subcircuits: [] } as unknown as Circuit;
+}
+
+/** Two inverters of the cell's own in a chain beside the macro: their middle net (mid) is used by no other part. */
+function chainParent(pdk: Pdk): Circuit {
+  const c = flatParent(pdk);
+  const devs = c.instances.filter((i) => "conn" in i) as unknown as { id: string; conn: Record<string, string> }[];
+  const stage = (suffix: string, from: string, to: string) => devs.map((d) => ({ ...d, id: `${d.id}${suffix}`, conn: Object.fromEntries(Object.entries(d.conn).map(([k, v]) => [k, v === "in" ? from : v === "a" ? to : v])) }));
+  return { ...c, instances: [...stage("1", "in", "mid"), ...stage("2", "mid", "a"), ...c.instances.filter((i) => !("conn" in i))] } as unknown as Circuit;
 }
 
 test("macro ports: SPICE names, a raw subcircuit's ports, the block's nets by name", () => {
@@ -183,6 +193,18 @@ for (const pdk of PDKS) {
     const swapped = runLvs(flatParent(pdk, true), layout, { pdk });
     assert.equal(swapped.verdict, "mismatch");
     assert.deepEqual(swapped.netMismatches.filter((m) => m.device === "XM").map((m) => m.message).sort(), ["XM.a (the macro mac) is on en in the schematic but on a in the layout.", "XM.en (the macro mac) is on a in the schematic but on en in the layout."]);
+  });
+
+  test(`[${pdk.id}] a net only the cell's own transistors beside a macro use keeps its name in their block, so LVS matches it`, () => {
+    // The devices' block XDEV holds mid wholly inside; as the cell's own net it is mid, not XDEV/mid.
+    const layout = generateLayoutFromCell(chainParent(pdk), { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abstractFor(pdk)) } });
+    assert.equal(layout.refs?.find((r) => r.cell === "top_devices")?.nets?.mid, "mid");
+    const lvs = runLvs(chainParent(pdk), layout, { pdk });
+    assert.equal(lvs.verdict, "clean", `${lvs.summary} ${lvs.netMismatches.map((m) => m.message).join(" ")}`);
+    assert.ok(flattenLayout(layout).shapes.some((sh) => sh.net === "mid") && !flattenLayout(layout).shapes.some((sh) => sh.net === "XDEV/mid"));
+    // A cell that names no ports takes the nets its blocks share as its pins: mid is not one of them.
+    const unnamed = generateLayoutFromCell({ ...chainParent(pdk), ports: [] } as Circuit, { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abstractFor(pdk)) } });
+    assert.ok(!unnamed.pins.some((p) => p.net === "mid") && !unnamed.notes.some((n) => /\bmid\b/.test(n)), unnamed.notes.join("\n"));
   });
 
   test(`[${pdk.id}] the generator places a macro block, routes to it, and LVS catches a swapped pin`, () => {
@@ -321,6 +343,11 @@ test("the tapeout precheck holds each placed macro to its files, its placement's
   assert.equal(nestedItem(nest("0")).status, "pass", nestedItem(nest("0")).detail);
   // Every placement is checked, not only the first.
   assert.match(nestedItem(nest("0", "gnd2")).detail, /grounded on gnd2.*grounded on 0/);
+  // In a harness (or pad ring) the core's ground goes out under the frame's name (0 as VGND): the
+  // macro is checked on the core, where the parent's ground is the schematic's.
+  const framed: LayoutCell = { ...nest("VGND"), harness: { id: "tt-analog-1x2", core: "XC0", connections: {} } as unknown as LayoutCell["harness"] };
+  assert.deepEqual(placedMacroPrechecks(framed, { mac: good }, { decks, parentGround: "0" }).map((m) => m.groundNet), ["0"]);
+  assert.deepEqual(placedMacroPrechecks({ ...framed, harness: undefined }, { mac: good }, { decks, parentGround: "0" }).map((m) => m.groundNet), ["VGND"], "the same placement unwrapped is on VGND");
   // Checked without the folder: it fails rather than passing silently.
   const blind = runTapeoutPrecheck({ template: "tinytapeout", pdk, layout }).items.find((i) => i.id === "macros")!;
   assert.equal(blind.status, "fail");
@@ -357,6 +384,23 @@ for (const pdk of PDKS) {
     assert.throws(() => placeMacro(base, base, null, two), /not a hardened macro/);
   });
 }
+
+test("[sky130] a macro whose supply straps are on the tile's highest allowed metal: its hookups rise onto met5, which Tiny Tapeout keeps, and the submission check names the macro and the fix", () => {
+  const pdk = sky;
+  const base = abstractFor(pdk);
+  const met4 = pdk.layout!.layers!.MET5!.name;
+  const abs = { ...base, pins: base.pins.map((p) => (p.use === "SIGNAL" ? p : { ...p, layer: met4 })), obs: [...base.obs, { layer: met4, box: base.bbox }] };
+  const core = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, abs) } });
+  assert.ok(core.shapes.some((sh) => sh.owner === "XM" && sh.layer === "TOPMETAL1"), "the straps are brought out one metal up");
+  const id = "tt-analog-1x2";
+  const L = placeInHarness(core, pdk, { harness: id, ...suggestHarnessConnections(core, pdk, id, ["vdd", "0"]) }).layout;
+  const layers = harnessSubmissionProblems(L, pdk).filter((p) => p.id === "layers");
+  assert.deepEqual(layers.map((p) => p.message), ["The hookups of the hardened macro mac are drawn on Top Metal 1 (met5), which the shuttle keeps for its own power grid: a supply strap inside a macro is brought out one metal above it. Harden it with its wiring up to Metal 4 (met3) (cli harden --max-layer MET4, maxLayer for harden_digital_block), then generate the core and place it again."]);
+  // The stand-in's own straps on met3 rise onto met4, which the tile allows.
+  const low = generateLayoutFromCell(parent(pdk), { pdk }, { blockLayouts: { mac: macroLayoutCell(pdk, base) } });
+  const lowL = placeInHarness(low, pdk, { harness: id, ...suggestHarnessConnections(low, pdk, id, ["vdd", "0"]) }).layout;
+  assert.deepEqual(harnessSubmissionProblems(lowL, pdk).filter((p) => p.id === "layers"), []);
+});
 
 test("a placed macro's files are handed to export and the decks only when they are the placement's", () => {
   const f = { cell: "mac", macro: { contentHash: "a".repeat(64), cdl: macroCdlFile("mac"), powerNet: "VPWR", groundNet: "VGND" } };

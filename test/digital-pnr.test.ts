@@ -15,6 +15,7 @@ import type { StaCorner, StaNetlist } from "../core/digital-sta.ts";
 import type { PdkStdCellConfig } from "../core/pdk.ts";
 import {
   buildPowerGrid,
+  powerStrapLayersUpTo,
   buildYosysEquivScript,
   checkPlacementLegal,
   checkStructuralEquivalence,
@@ -385,6 +386,15 @@ test("planFloorplan: a fixed outline on whole sites and rows, pins on tracks cle
   assert.ok(auto.floorplan.core.x2 - auto.floorplan.core.x1 > auto.floorplan.core.y2 - auto.floorplan.core.y1);
   // a strap above the highest routing layer is refused
   assert.throws(() => planFloorplan(pre, ctx, { maxRouteLayer: "MET4" }), /Power strap layer met4 \(MET5\) is above the highest routing layer met3 \(MET4\).*Pick powerStrapLayers/);
+  // Straps that only run along the rows join no row's rails to the next (a macro hardened below the
+  // package's strap layer once left VPWR in islands that only the foundry's LVS found): refused, and the
+  // layers for a lower maxRouteLayer take the highest vertical layer instead.
+  assert.throws(() => planFloorplan(pre, ctx, { maxRouteLayer: "MET4", powerStrapLayers: ["MET4"] }), /run along the rows, parallel to the rails, so nothing joins one row's supply rail to the next\. Give a strap layer that runs across the rows: powerStrapLayers \["MET4","MET3"\]/);
+  assert.deepEqual(powerStrapLayersUpTo(CFG, "MET5"), ["MET5"]);
+  assert.deepEqual(powerStrapLayersUpTo(CFG, "MET4"), ["MET3"]);
+  assert.deepEqual(powerStrapLayersUpTo({ ...CFG, powerGrid: { ...CFG.powerGrid, strapLayers: ["MET4", "MET5"] } }, "MET4"), ["MET4", "MET3"]);
+  assert.deepEqual(powerStrapLayersUpTo(CFG, "MET2"), []);
+  assert.throws(() => planFloorplan(pre, ctx, { maxRouteLayer: "MET2", powerStrapLayers: [] }), /There are no power straps.*raise maxRouteLayer/);
   assert.throws(() => planFloorplan(pre, ctx, { widthUm: 20, heightUm: 15 }), /need .* of row length|leaves no core/);
 });
 
@@ -541,7 +551,7 @@ test("synthesizeClockTree: a balanced, fanout-capped tree with fixed trunks with
   assert.equal(cts.latency.length, 3);
   assert.ok(cts.skewBoundNs >= 0 && cts.skewBoundNs < 0.5, `skew ${cts.skewBoundNs}`);
   // a clock layer above the highest routing layer is refused
-  const low = placeStandardCells(buildPowerGrid(planFloorplan(parseYosysJsonNetlist(adderJson(), setup().lib), ctx, { widthUm: 75, heightUm: 35, maxRouteLayer: "MET4", powerStrapLayers: ["MET4"] }), ctx), ctx).design;
+  const low = placeStandardCells(buildPowerGrid(planFloorplan(parseYosysJsonNetlist(adderJson(), setup().lib), ctx, { widthUm: 75, heightUm: 35, maxRouteLayer: "MET4", powerStrapLayers: powerStrapLayersUpTo(CFG, "MET4") }), ctx), ctx).design;
   assert.throws(() => synthesizeClockTree(low, ctx, { clockPort: "clk", clockLayers: { v: "MET5" } }), /Clock layer met4 \(MET5\) is above the highest routing layer met3 \(MET4\)/);
   const ok = synthesizeClockTree(low, ctx, { clockPort: "clk" });
   assert.ok(ok.routes.every((r) => r.segments.every((s) => METAL_STACK.indexOf(s.layer) <= METAL_STACK.indexOf("MET4"))));
@@ -750,6 +760,11 @@ test("buildYosysEquivScript reads the cells from Liberty, never from UDP Verilog
   // register that only holds by induction on them (a SAR's mask) would stay unproven.
   const proof = lines.filter((l) => /^(async2sync|equiv_simple|equiv_induct|equiv_status)/.test(l));
   assert.deepEqual(proof, ["async2sync", "equiv_induct -seq 4", "equiv_simple -seq 4", "equiv_induct -seq 4", "equiv_status -assert"]);
+  // Both sides split into one-bit wires before equiv_make, which pairs wires by name and skips a pair of
+  // other widths: synthesis names a register bit on an output port after the port (n[3] as q), leaving
+  // n[2:0] against the RTL's n[3:0], whose other bits would then stay unpaired state.
+  assert.deepEqual(lines.filter((l) => l === "splitnets").length, 2);
+  assert.ok(lines.indexOf("splitnets") < lines.indexOf("rename adder gold") && lines.lastIndexOf("splitnets") < lines.indexOf("rename adder gate"));
   const rtl = buildYosysEquivScript({ top: "adder", gold: { files: ["rtl/adder.v"], kind: "rtl" }, gate: { files: ["out.v"] }, liberty: ["a.lib"] });
   assert.ok(rtl.includes("read_verilog -sv rtl/adder.v\nhierarchy -check -top adder\nproc"));
   assert.throws(() => buildYosysEquivScript({ top: "t", gold: { files: [] }, gate: { files: [] }, liberty: [] }), /read_liberty/);

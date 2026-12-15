@@ -143,16 +143,31 @@ export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netge
       add(`${dev ? `${dev}: ` : ""}${p[1]} is ${p[2]} in the layout and ${p[3]} in the schematic.`, `Make ${p[1]} the same on both sides: regenerate the layout from the schematic, or change the schematic value, then run LVS again.`);
     }
     // Subcircuit (and black-box) counts per kind: "name (n)   |name (m) **Mismatch**" or "|(no matching element)".
-    const kinds = new Map<string, string>();
+    const kinds = new Map<string, { text: string; merged: boolean }>();
     for (const l of lines) {
       // Netgen writes a count it merged parallel copies in as "(2->1)": the count before merging is the number of copies.
       // Netgen cuts each column at 43 characters, so a long name leaves only part of the marker ("**M").
-      const k = /^(\S+) \((\d+)(?:->\d+)?\)(?: \*+\w*\**)?\s*\|(?:(\S+) \((\d+)(?:->\d+)?\) \*+\w*\**|\(no matching element\))/.exec(l) ?? /^\(no matching element\)\s*\|(\S+) \((\d+)(?:->\d+)?\)/.exec(l);
+      const none = /^\(no matching element\)\s*\|(\S+) \((\d+)(?:->\d+)?\)/.exec(l);
+      if (none) {
+        kinds.set(none[1], { text: `${none[1]}: none in the layout, ${none[2]} in the schematic.`, merged: false });
+        continue;
+      }
+      const k = /^(\S+) \((\d+)(?:->(\d+))?\)(?: \*+\w*\**)?\s*\|(?:(\S+) \((\d+)(?:->(\d+))?\) \*+\w*\**|\(no matching element\))/.exec(l);
       if (!k) continue;
-      if (k.length === 3) kinds.set(k[1], `${k[1]}: none in the layout, ${k[2]} in the schematic.`);
-      else kinds.set(k[1], `${k[1]}: ${k[2]} in the layout, ${k[4] ?? "none"} in the schematic.`);
+      const [, name, lay, layMerged, , sch, schMerged] = k;
+      // As many on each side, merged into a different number of parallel groups: the copies sit on other nets
+      // (a supply split into islands in the layout leaves the decaps on it in as many groups).
+      if (sch !== undefined && lay === sch && (layMerged ?? lay) !== (schMerged ?? sch))
+        kinds.set(name, { text: `${name}: ${lay} on each side, but merged into ${layMerged ?? lay} parallel group${(layMerged ?? lay) === "1" ? "" : "s"} in the layout and ${schMerged ?? sch} in the schematic: the copies are wired to other nets.`, merged: true });
+      else kinds.set(name, { text: `${name}: ${lay} in the layout, ${sch ?? "none"} in the schematic.`, merged: false });
     }
-    for (const m of kinds.values()) add(m, "Place, remove or swap that kind of cell so both sides have the same number (a pad of the wrong kind shows as one too many of one kind and one too few of another), then run LVS again.");
+    for (const m of kinds.values())
+      add(
+        m.text,
+        m.merged
+          ? "Look at the nets that connect differently (often a supply or bulk net in pieces in the layout): join them, then run LVS again."
+          : "Place, remove or swap that kind of cell so both sides have the same number (a pad of the wrong kind shows as one too many of one kind and one too few of another), then run LVS again.",
+      );
     // Nets that connect differently: "(no matching net) |Net: out" (schematic) and "Net: in |(no matching net)" (layout).
     const sch = new Set<string>(), lay = new Set<string>();
     for (const l of lines) {

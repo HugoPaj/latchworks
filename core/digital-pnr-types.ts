@@ -4,7 +4,7 @@
 // Pure: no Node or DOM imports, no PDK names. Deterministic: integer nm, every sort broken by name.
 
 import type { Pdk, PdkStdCellConfig, PdkStdCellRouteLayer } from "./pdk.ts";
-import { deriveRules, type Box, type DrcRules, type LayerName } from "./layout-types.ts";
+import { deriveRules, METAL_STACK, type Box, type DrcRules, type LayerName } from "./layout-types.ts";
 import {
   allowedOrientations,
   orientBox,
@@ -358,6 +358,10 @@ function powerGridAccessShapes(design: PnrDesign, table: PinAccessTable): RowFix
   const layers = new Set<LayerName>([table.accessViaLayer, table.firstRouteLayer]);
   const out: RowFixedShape[] = [];
   for (const s of [...pg.rails, ...pg.straps]) if (layers.has(s.layer)) out.push({ layer: s.layer, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
+  // A strap on the layer just above the first routing layer (a grid kept low by maxRouteLayer) covers the
+  // landings under it: one there could not rise and, among its neighbours' pins, often not leave at all.
+  const above = METAL_STACK[METAL_STACK.indexOf(table.firstRouteLayer) + 1];
+  for (const s of pg.straps) if (s.layer === above) out.push({ layer: table.firstRouteLayer, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
   const defs = new Map(pg.viaDefs.map((d) => [d.name, d]));
   for (const v of pg.vias)
     for (const r of defs.get(v.via)?.rects ?? []) if (layers.has(r.layer)) out.push({ layer: r.layer, x1: r.x1 + v.x, y1: r.y1 + v.y, x2: r.x2 + v.x, y2: r.y2 + v.y });
