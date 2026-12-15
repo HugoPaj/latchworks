@@ -28,9 +28,10 @@ import { extractParasiticSubckt } from "./pex.ts";
 import { runLvs } from "./layout-lvs.ts";
 import { layoutCore } from "./layout-core.ts";
 import { parseSpiceSubckts } from "./subckt.ts";
+import { renameSignalNet } from "./wavemath.ts";
 import { cellPorts, localPins, partBox, partPins, supplyNetName, type Box, type Env } from "./model/symbols.ts";
 import { beautifySchematic } from "./model/xschem.ts";
-import { canBeOffChip, cleanNetName, defaultSim, uid, type Cell, type CellView, type Part, type PartKind, type PinDir, type Project, type Volt, type Wire } from "./model/types.ts";
+import { canBeOffChip, cleanNetName, defaultSim, uid, type Cell, type CellView, type Part, type PartKind, type PinDir, type Project, type SimSettings, type SpecSettings, type Volt, type Wire } from "./model/types.ts";
 
 export type { Issue };
 export {
@@ -1315,6 +1316,42 @@ function cleanUndefined<T extends object>(o: T): T {
   return o;
 }
 
+/** `sim` (a copy) with net `isFrom` renamed `to` in every setting that names a net (sources, probes and ports are parts, kept). */
+function renameInSim(sim: SimSettings, isFrom: (n: string) => boolean, to: string): SimSettings {
+  const renamed = <T extends string | undefined>(n: T): T => (n !== undefined && isFrom(n) ? to : n) as T;
+  if (sim.noise) sim.noise = { ...sim.noise, output: renamed(sim.noise.output), ...(sim.noise.reference !== undefined ? { reference: renamed(sim.noise.reference) } : {}) };
+  if (sim.pz) {
+    const pz = sim.pz;
+    sim.pz = { ...pz, input: renamed(pz.input), output: renamed(pz.output), ...(pz.inputRef !== undefined ? { inputRef: renamed(pz.inputRef) } : {}), ...(pz.outputRef !== undefined ? { outputRef: renamed(pz.outputRef) } : {}) };
+  }
+  if (sim.pnoise) sim.pnoise = { ...sim.pnoise, output: renamed(sim.pnoise.output), ...(sim.pnoise.ref !== undefined ? { ref: renamed(sim.pnoise.ref) } : {}) };
+  if (sim.hb?.oscNode !== undefined) sim.hb = { ...sim.hb, oscNode: renamed(sim.hb.oscNode) };
+  if (sim.hb?.noise) sim.hb = { ...sim.hb, noise: { ...sim.hb.noise, output: renamed(sim.hb.noise.output) } };
+  for (const list of [sim.ic, sim.nodeset]) for (const x of list ?? []) if (isFrom(x.net)) x.net = to;
+  if (sim.probeNets) sim.probeNets = sim.probeNets.map((n) => renamed(n));
+  return sim;
+}
+
+/**
+ * `specs` (a copy) with net `isFrom` renamed `to` wherever a spec reads it as a net, as the evaluator
+ * does: `out`, `v(out)`, both of `v(p, n)`, each net of an '=' expression, and in an `expr` each
+ * `v(…)` and a signal call's signal. A source's current or power names the source, a noise spec its
+ * noise curve, and a PAE's reference its supply source.
+ */
+function renameInSpecs(specs: SpecSettings, isFrom: (n: string) => boolean, to: string): SpecSettings {
+  for (const m of specs.measurements ?? []) {
+    if (m.signal !== undefined && !SOURCE_SIGNAL_KINDS.includes(m.kind)) m.signal = renameSignalNet(m.signal, isFrom, to);
+    if (m.reference !== undefined && !SOURCE_REFERENCE_KINDS.includes(m.kind)) m.reference = renameSignalNet(m.reference, isFrom, to);
+    if (m.expr !== undefined) m.expr = renameSignalNet(m.expr, isFrom, to, "expr");
+  }
+  return specs;
+}
+
+/** Spec kinds whose `signal` is not a net: a source (current, power) or a noise curve (`KINDS` in app/src/model/specs.ts). */
+export const SOURCE_SIGNAL_KINDS: readonly string[] = ["current", "power", "noise", "noise_at"];
+/** Spec kinds whose `reference` is a source, not a net (`refSource`). */
+export const SOURCE_REFERENCE_KINDS: readonly string[] = ["rf_pae"];
+
 function renameNet(d: Draft, fromRaw: string, toRaw: string) {
   const from = cleanNetName(startName(d, fromRaw));
   const to = isGroundNet(d.cell, toRaw) ? "0" : cleanNetName(toRaw);
@@ -1341,17 +1378,19 @@ function renameNet(d: Draft, fromRaw: string, toRaw: string) {
     } else parts.push(p);
   }
   if (!count) throw new PatchError(`Net "${fromRaw}" has an automatic name; name it first with connect.`);
-  const sim = structuredClone(d.cell.sim);
-  if (sim.noise && cleanNetName(sim.noise.output) === from) sim.noise.output = to;
-  for (const list of [sim.ic, sim.nodeset]) for (const x of list ?? []) if (cleanNetName(x.net) === from) x.net = to;
-  if (sim.probeNets) sim.probeNets = sim.probeNets.map((n) => (cleanNetName(n) === from ? to : n));
-  const specs = d.cell.specs ? structuredClone(d.cell.specs) : undefined;
-  const swap = (s: string | undefined) => (s === undefined ? s : cleanNetName(s) === from ? to : s.replace(new RegExp(`\\bv\\(${from}\\)`, "gi"), `v(${to})`));
-  for (const m of specs?.measurements ?? []) {
-    m.signal = swap(m.signal);
-    m.reference = swap(m.reference);
-  }
-  d.cell = { ...d.cell, parts, sim, ...(specs ? { specs } : {}) };
+  // A name the settings or a spec give is this net when it is the net's name as written (case and
+  // `<>` aside): `x1.mid` or `v1#branch`, which cleanNetName would fold into `x1_mid` and
+  // `v1_branch`, are inside a block or a source's current, not this net.
+  const isFrom = (n: string) => n.trim().toLowerCase().replace(/</g, "[").replace(/>/g, "]") === from;
+  const sim = renameInSim(structuredClone(d.cell.sim), isFrom, to);
+  const specs = d.cell.specs ? renameInSpecs(structuredClone(d.cell.specs), isFrom, to) : undefined;
+  // Every testbench of the cell, not only the one shown (its entry is refreshed from sim and specs).
+  const testbenches = d.cell.testbenches?.map((tb) => ({
+    ...tb,
+    sim: renameInSim(structuredClone(tb.sim), isFrom, to),
+    ...(tb.specs ? { specs: renameInSpecs(structuredClone(tb.specs), isFrom, to) } : {}),
+  }));
+  d.cell = { ...d.cell, parts, sim, ...(specs ? { specs } : {}), ...(testbenches ? { testbenches } : {}) };
   d.touchedNets.add(to);
 }
 

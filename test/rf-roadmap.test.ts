@@ -112,6 +112,13 @@ test("load-pull settings are checked, and planned as one transient per load", ()
   assert.deepEqual(simProblems(cell, sky), []);
   assert.deepEqual(loadPullProblems(cell, { ...cell.sim.loadPull!, port: "P9" }).length > 0, true);
   assert.match(loadPullProblems(cell, { ...cell.sim.loadPull!, input: "P2" }).join(" "), /different ports/);
+  // A grid too large is refused by its size, without being drawn (spokes 1e300 never ended, 1e6 ran out of memory).
+  for (const [rings, spokes, said] of [[4, 1e6, /4000001 points is too many/], [1e300, 1e300, /rings times the spokes are too many/], [Number.NaN, 8, /whole numbers/], [4, 100, /401 points is too many/]] as const) {
+    const t = Date.now();
+    assert.match(loadPullProblems(cell, { ...cell.sim.loadPull!, rings, spokes }).join(" "), said);
+    assert.ok(Date.now() - t < 500, `rings ${rings}, spokes ${spokes} took ${Date.now() - t} ms`);
+  }
+  assert.throws(() => loadPullGammas({ ...cell.sim.loadPull!, spokes: 1e6 }), /too many/);
   assert.match(simProblems({ ...cell, sim: { ...cell.sim, tran: false } }, sky).map((p) => p.message).join(" "), /transient/);
   const plan = planRuns(cell, env, { corner: "tt" });
   assert.equal(plan.sweep?.target, LOAD_PULL_TARGET);

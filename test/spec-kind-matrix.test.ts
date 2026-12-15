@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { loadPdk } from "../core/pdk-node.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { observedNets, specDirections } from "../core/pex.ts";
+import { SOURCE_REFERENCE_KINDS, SOURCE_SIGNAL_KINDS } from "../core/agent-ops.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { KINDS, SWEEP_WIDE_KINDS, atUnit, contextOf, describe, finishRun, fromCaceYaml, limitsText, toCsv, measureAll, measurementProblem, pendingRun, suggestName, summarise, sweepWideSpecs, toCaceYaml, unitOf, type KindDef, type MatrixRun, type Measurement } from "../app/src/model/specs.ts";
 import type { PlotData } from "../app/src/bridge.ts";
@@ -68,6 +69,12 @@ test("every spec kind is better one way, or is listed here as having no way", ()
   const NEITHER = new Set(["min", "max", "pkpk", "mean", "rms", "value", "cross", "freq", "period", "duty", "op", "phase_at", "sp_gopt", "sp_gopt_phase", "expr"]);
   const dirs = specDirections(KINDS.map((k) => ({ name: k.id, kind: k.id })));
   for (const k of KINDS) assert.equal(k.id in dirs, !NEITHER.has(k.id), `${k.id}: ${k.id in dirs ? "has a direction but is listed as having none" : "has no direction: add it to HIGHER_KINDS or LOWER_KINDS in core/pex.ts, or to NEITHER here"}`);
+});
+
+test("renaming a net leaves alone the spec fields that name a source or a curve, and only those", () => {
+  // rename_net (core/agent-ops.ts) cannot read KINDS, which is the app's: its lists must be KINDS' own.
+  assert.deepEqual([...SOURCE_SIGNAL_KINDS].sort(), KINDS.filter((k) => k.signal === "source" || k.signal === "noise").map((k) => k.id).sort());
+  assert.deepEqual([...SOURCE_REFERENCE_KINDS].sort(), KINDS.filter((k) => k.refSource).map((k) => k.id).sort());
 });
 
 test("the nets every spec kind reads are brought out after layout", () => {

@@ -9,7 +9,7 @@ import type { StabilityNetlists } from "../../../core/netlist.ts";
 import type { MonteCarloMode, Pdk } from "../../../core/pdk.ts";
 import { maxOscillationFrequency, peakVoltageToDbm, returnLossDb, transitionFrequency, twoPortMetrics, twoPortNoiseParams, vswr } from "../../../core/rf.ts";
 import { cpk, crossingTime, delayBetween, distribution, meanProduct, overshoot, settlingTime, slewRate } from "../../../core/specmath.ts";
-import { computeFft, evalWaveExpr } from "../../../core/wavemath.ts";
+import { computeFft, evalWaveExpr, type SIGNAL_CALLS } from "../../../core/wavemath.ts";
 import { dbm, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbThd, phaseNoiseAt, type HbComplex } from "../../../core/harmonic-balance.ts";
 import { analyzePowerSweep, averagePower, extractToneFromTransient, type PowerSweepPoint } from "../../../core/rf-sweeps.ts";
 import type { PlotData } from "../bridge.ts";
@@ -886,7 +886,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
 }
 
 /** Signal functions an expression may call, each reduced to a number before it is evaluated. */
-const SIGNAL_FUNCS: Record<string, (x: Num, y: Num, arg?: number) => number | null> = {
+const SIGNAL_FUNCS: Record<(typeof SIGNAL_CALLS)[number], (x: Num, y: Num, arg?: number) => number | null> = {
   vmin: (x, y) => stats(x, y)?.min ?? null,
   vmax: (x, y) => stats(x, y)?.max ?? null,
   pp: (x, y) => {
@@ -1002,7 +1002,7 @@ function measureExpr(m: Measurement, ctx: EvalContext, others: Record<string, nu
     }
     const at = arg === undefined ? undefined : xOf(fn, signal, arg);
     if (at === null) return "(0)";
-    const v = SIGNAL_FUNCS[fn](c.x, c.re, at);
+    const v = SIGNAL_FUNCS[fn as keyof typeof SIGNAL_FUNCS](c.x, c.re, at);
     if (v === null || !Number.isFinite(v)) failure ??= `${fn}(${signal}) has no value.`;
     return `(${v ?? 0})`;
   });

@@ -134,3 +134,98 @@ for (const pdkId of ["sky130", "gf180mcu", "ihp-sg13g2"]) {
     assert.ok(refused > 20, `only ${refused} patches were refused: the bad ops are not reaching patchProject`);
   });
 }
+
+test("rename_net renames the net in every spec form the evaluator reads, and nothing else", () => {
+  const pdk = loadPdk("sky130");
+  // v_out, i_v1, m1[id], nf and s_2_1 are what v(out), i(v1), @m1[id] and two curve names read as nets.
+  const nets = ["d[0]", "d0", "a", "aa", "a_b", "out", "k", "b", "v_out", "i_v1", "m1[id]", "nf", "s_2_1", "x1_mid", "v1_branch", "e", "x", "loop_gain", "rf_q"];
+  const ops: PatchOp[] = nets.map((n, i) => ({ op: "add_part", kind: "res", name: `R${i}`, props: { value: "1k" }, connections: { p: n, n: "0" } }));
+  const start = patchProject({ format: "latchworks.project/0", name: "r", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] }, "top", ops, pdk, { allowErrors: true });
+  assert.ok(start.ok, JSON.stringify(start));
+  // [from, to, field, before, after]
+  const table: [string, string, "signal" | "reference" | "expr", string, string, string?][] = [
+    ["d[0]", "q", "signal", "d[0]", "q"],
+    ["d[0]", "q", "signal", "v(d[0])", "v(q)"],
+    ["d[0]", "q", "signal", "V(D[0], d0)", "V(q, d0)"],
+    ["d[0]", "q", "signal", "=v(d[0])-v(d0)", "=v(q)-v(d0)"],
+    ["d[0]", "q", "signal", "v(d0)", "v(d0)"],
+    ["d[0]", "q", "reference", "=v(d0, d[0])", "=v(d0, q)"],
+    ["a", "b2", "signal", "=a-out", "=b2-out"],
+    ["a", "b2", "signal", "=abs(a)*1k+aa-a_b", "=abs(b2)*1k+aa-a_b"],
+    ["a", "b2", "signal", "=i(a)+v(a)+@a[i]", "=i(a)+v(b2)+@a[i]"],
+    ["a", "b2", "signal", "i(a)", "i(a)"],
+    ["a", "b2", "signal", "loop_gain", "loop_gain"],
+    ["a", "b2", "expr", "at(v(a), a) - a", "at(v(b2), a) - a"],
+    ["k", "kk", "signal", "=v(out)*1k+k*2e3", "=v(out)*1k+kk*2e3"],
+    ["out", "0", "signal", "=v(out)-v(a)", "=v(0)-v(a)"],
+    // Names that fold to another net's name are not that net.
+    ["v_out", "z", "signal", "v(out)", "v(out)"],
+    ["i_v1", "z", "signal", "i(v1)", "i(v1)"],
+    ["m1[id]", "z", "signal", "@m1[id]", "@m1[id]"],
+    ["v_out", "z", "signal", "v_out", "z"],
+    ["nf", "z", "signal", "=nf-a", "=nf-a"],
+    ["s_2_1", "z", "signal", "s_2_1", "s_2_1"],
+    ["a", "b2", "signal", "=abs((a))+(out)", "=abs((b2))+(out)"],
+    // A block's inner net and a source's current are not the top-level net their names fold into.
+    ["x1_mid", "z", "signal", "v(x1.mid)", "v(x1.mid)"],
+    ["x1_mid", "z", "signal", "=x1.mid-x1_mid", "=x1.mid-z"],
+    ["x1_mid", "z", "expr", "vmax(x1.mid) - vmax(x1_mid)", "vmax(x1.mid) - vmax(z)"],
+    ["v1_branch", "z", "signal", "v1#branch", "v1#branch"],
+    // Read alone, e and x are nets; in an expression they are constants. A curve is never a net.
+    ["e", "em", "signal", "e", "em"],
+    ["e", "em", "signal", "=e*v(e)", "=e*v(em)"],
+    ["e", "em", "expr", "vmax(e) - e", "vmax(em) - e"],
+    ["e", "em", "expr", "vmax(e*2) + at(e, x)", "vmax(e*2) + at(em, x)"],
+    ["x", "xx", "signal", " x ", " xx "],
+    ["loop_gain", "lg", "signal", "loop_gain", "loop_gain"],
+    ["loop_gain", "lg", "signal", "=loop_gain*2", "=loop_gain*2"],
+    ["rf_q", "z", "expr", "vmax(rf_q)", "vmax(rf_q)"],
+    // In an expr a bare name is a spec, except inside a signal call's signal.
+    ["a", "b2", "expr", "vmax(a) - a", "vmax(b2) - a"],
+    ["a", "b2", "expr", "at(a, a)", "at(b2, a)"],
+    ["a", "b2", "expr", "at(abs(a - out), t1) + rms(v(a)) / a", "at(abs(b2 - out), t1) + rms(v(b2)) / a"],
+    ["a", "b2", "expr", "abs(a) + vmin(out)", "abs(a) + vmin(out)"],
+    // A source's current or power names the source; a PAE's reference is its supply source.
+    ["a", "b2", "signal", "a", "a", "power"],
+    ["a", "b2", "signal", "a", "a", "current"],
+    ["a", "b2", "signal", "a", "a", "noise_at"],
+    ["a", "b2", "reference", "a", "a", "rf_pae"],
+    ["a", "b2", "signal", "a", "b2", "rf_pae"],
+  ];
+  for (const [from, to, field, before, after, kind] of table) {
+    const project = structuredClone(start.project);
+    const cell = project.cells.find((c) => c.name === "top")!;
+    cell.specs = { measurements: [{ id: "m1", name: "s", analysis: "tran", kind: kind ?? (field === "expr" ? "expr" : "delay"), signal: "b", [field]: before } as never], matrix: {} };
+    const res = patchProject(project, "top", [{ op: "rename_net", from, to }], pdk, { allowErrors: true });
+    assert.ok(res.ok, `${from} -> ${to}: ${JSON.stringify(res)}`);
+    const m = res.project.cells.find((c) => c.name === "top")!.specs!.measurements[0] as unknown as Record<string, string>;
+    assert.equal(m[field], after, `rename ${from} -> ${to} in ${kind ?? ""} ${field} "${before}"`);
+  }
+  // Every setting that names a net.
+  const project = structuredClone(start.project);
+  const cell = project.cells.find((c) => c.name === "top")!;
+  cell.sim = {
+    ...cell.sim,
+    noise: { on: true, output: "a", reference: "a", input: "V1", start: 1, stop: 1e6, points: 10, scale: "dec" },
+    pz: { on: true, input: "a", output: "a", inputRef: "a", outputRef: "out", transfer: "vol" },
+    pnoise: { on: true, output: "a", ref: "a" },
+    hb: { on: true, f1: 1e6, harmonics: 5, oscillator: true, oscNode: "a" },
+    ic: [{ net: "a", value: 1 }],
+    nodeset: [{ net: "a", value: 1 }],
+    probeNets: ["a", "out"],
+  } as never;
+  // Every testbench, not only the one shown.
+  cell.testbenches = [
+    { name: "default", sim: structuredClone(cell.sim) },
+    { name: "other", sim: { ...structuredClone(cell.sim), ic: [{ net: "a", value: 2 }] }, specs: { measurements: [{ id: "m2", name: "t", analysis: "tran", kind: "max", signal: "v(a)" }], matrix: {} } as never },
+  ];
+  const res = patchProject(project, "top", [{ op: "rename_net", from: "a", to: "b2" }], pdk, { allowErrors: true });
+  assert.ok(res.ok, JSON.stringify(res));
+  const other = res.project.cells.find((c) => c.name === "top")!.testbenches?.find((t) => t.name === "other");
+  assert.deepEqual([other?.sim.ic?.[0].net, other?.sim.pz?.input, other?.specs?.measurements[0].signal], ["b2", "b2", "v(b2)"]);
+  const sim = res.project.cells.find((c) => c.name === "top")!.sim;
+  assert.deepEqual([sim.noise?.output, sim.noise?.reference, sim.noise?.input], ["b2", "b2", "V1"]);
+  assert.deepEqual([sim.pz?.input, sim.pz?.output, sim.pz?.inputRef, sim.pz?.outputRef], ["b2", "b2", "b2", "out"]);
+  assert.deepEqual([sim.pnoise?.output, sim.pnoise?.ref, sim.hb?.oscNode], ["b2", "b2", "b2"]);
+  assert.deepEqual([sim.ic?.[0].net, sim.nodeset?.[0].net, sim.probeNets], ["b2", "b2", ["b2", "out"]]);
+});

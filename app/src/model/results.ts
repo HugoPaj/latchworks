@@ -5,6 +5,9 @@
 import { backend, type PlotData } from "../bridge.ts";
 import type { SweepInfo } from "./run.ts";
 import type { SimSettings } from "../../../core/model/types.ts";
+import { isCurveName, isRfDerived } from "../../../core/wavemath.ts";
+
+export { isRfDerived };
 
 export type ResultKind = "tran" | "dc" | "ac" | "noise" | "op" | "stb" | "sp" | "hb";
 
@@ -132,23 +135,9 @@ export interface ResultSet {
   tones?: number[];
 }
 
-/** Variables the viewer derives from S-parameters (mixed-mode, Z / Y, passive L, C, Q): see ui/wave-rf.ts. */
-export const isRfDerived = (name: string) => /^(?:s(?:dd|cc|cd|dc)|[zy](?:re|im))_\d+_\d+$/.test(name) || ["rf_cmrr", "rf_leff", "rf_ceff", "rf_q", "rf_zin_re", "rf_zin_im"].includes(name);
-
 /** The variable a trace (a net name, or a literal such as "i(vv1)", "s_2_1", "loop_gain") refers to. */
 export const traceVariable = (trace: string) =>
-  trace.startsWith("=") ||
-  isRfDerived(trace) ||
-  /^[a-z_@]+\(.*\)$/.test(trace) ||
-  trace.startsWith("@") ||
-  trace.includes("_spectrum") ||
-  /^s_\d+_\d+$/.test(trace) ||
-  trace === "loop_gain" ||
-  trace === "nf" ||
-  trace === "nfmin" ||
-  trace === "phase_noise"
-    ? trace
-    : `v(${trace})`;
+  trace.startsWith("=") || isCurveName(trace) || /^[a-z_@]+\(.*\)$/.test(trace) || trace.startsWith("@") ? trace : `v(${trace})`;
 
 /** Unit of a variable, from its name. */
 export function variableUnit(name: string): string {

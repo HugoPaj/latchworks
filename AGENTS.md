@@ -1544,7 +1544,21 @@ result or a refusal that says what to do: no TypeError or RangeError behind it, 
 or `[object Object]` in what the agent reads, a refused call changing nothing, nothing written outside
 the project, and the CLI's exit codes 0, 1 (with a report) or 2 (with a reason, the folder unchanged).
 `LATCHWORKS_FUZZ_SEED`, `LATCHWORKS_FUZZ_CALLS`, `LATCHWORKS_FUZZ_TOOLS` (tool names, `cli:<command>`)
-and `LATCHWORKS_FUZZ_VERBOSE` steer it; a failure prints the seed and the call to replay.
+and `LATCHWORKS_FUZZ_VERBOSE` steer it; a failure prints the seed and the call to replay. A
+successful `patch_schematic`, `set_specs` or `set_analyses` call is also held to what it asked for
+(`intentProblems`: the part, net, value, spec field or analysis setting is what was stored).
+`test/mcp-stateful-fuzz.test.ts` runs seeded sequences of those tools on every PDK (parts, values,
+nets, renames, variables, analyses, `.ic`, specs in each signal form; bad calls and server restarts
+mixed in) against a plain model of what the steps asked for, read back from the folder after each
+step (`LATCHWORKS_FUZZ_SEEDS`, `LATCHWORKS_FUZZ_STEPS`). `rename_net` renames the net wherever it is
+read as one, in every testbench of the cell (`renameSignalNet` in `core/wavemath.ts`: a plain signal,
+inside `v(…)`, a bare name of an '=' expression, the signal of an `expr`'s signal call (`SIGNAL_CALLS`);
+the analysis settings that name nets), by its name as written (`x1.mid` and `v1#branch` are not the
+nets `x1_mid` and `v1_branch`), and never a curve (`isCurveName`, which `traceVariable` and the
+waveform evaluator's dependencies share), a constant inside an expression, a source or a spec
+(`SOURCE_SIGNAL_KINDS`, `SOURCE_REFERENCE_KINDS`, held to the spec kinds in
+`test/spec-kind-matrix.test.ts`). A load-pull grid is refused by its size before it is drawn
+(`loadPullProblems`: at most 400 points).
 `test/cli-mcp-parity.test.ts` holds the CLI and the MCP server to the same work: every flag of every
 command (`COMMAND_FLAGS`) is decided in its `PARITY` table, as the argument of the MCP tool that does
 it, another tool's, a patch op's field, or why an agent has no need of it; a new flag fails it until

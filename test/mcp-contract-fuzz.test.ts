@@ -8,6 +8,8 @@
  * - what the agent reads never says `undefined`, `NaN` or `[object Object]`;
  * - a refused call leaves the project as it was;
  * - nothing is written outside the project folder;
+ * - a call that edits the schematic, the analyses or the specs and succeeds stored what it asked
+ *   (`intentProblems`: the name, net, value or setting as given, read back from the folder);
  * - the JSON-RPC reply is a result, never a rejection.
  *
  * Seeded: LATCHWORKS_FUZZ_SEED picks the run, LATCHWORKS_FUZZ_CALLS how many calls per tool
@@ -40,7 +42,8 @@ import { generatePadRing, suggestPads } from "../core/pad-ring.ts";
 import { createMcpServer, handleJsonRpc, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
 import { TOOL_SCHEMAS, badShapeArgs, wrapLoneItems } from "../tools/mcp-schemas.ts";
 import { COMMAND_FLAGS, readProjectDir, writeProjectDir } from "../tools/cli.ts";
-import type { Project } from "../core/model/types.ts";
+import { cleanNetName, type Cell, type Project } from "../core/model/types.ts";
+import { connectivity } from "../core/model/connectivity.ts";
 
 const SEED = Number(process.env.LATCHWORKS_FUZZ_SEED ?? 20261215);
 const CALLS = Number(process.env.LATCHWORKS_FUZZ_CALLS ?? 12);
@@ -168,6 +171,135 @@ function hasNaN(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasNaN);
   if (v && typeof v === "object") return Object.values(v).some(hasNaN);
   return false;
+}
+
+/**
+ * What a successful call that edits the schematic, the analyses or the specs did not store as it
+ * asked, read back from the folder: patch_schematic's last op (a part added or removed by its name,
+ * pins on the net asked, a net renamed, a device's number, a variable), set_specs' specs (each
+ * field as given, a spec removed gone) and set_analyses' numbers, switches and initial conditions.
+ * `args` as the server reads them (`wrapLoneItems`). Other tools and forms are not judged here.
+ */
+/** Spec fields that hold a number, which set_specs also takes as text with a suffix. */
+const NUMERIC_SPEC_KEYS = ["at", "from", "to", "min", "max", "target", "nth"];
+
+function intentProblems(tool: string, args: Record<string, unknown>, before: Project, after: Project, reply: unknown): string[] {
+  const out: string[] = [];
+  const lower = (x: unknown) => String(x).trim().toLowerCase();
+  const changed = after.cells.find((c) => !isDeepStrictEqual(c, before.cells.find((b) => b.id === c.id)));
+  const named = typeof args.cell === "string" ? after.cells.find((c) => lower(c.name) === lower(args.cell)) : undefined;
+  const cell: Cell | undefined = named ?? changed ?? after.cells[0];
+  if (!cell) return [`no cell after a successful ${tool}`];
+  // An experiment branch's edits are kept apart from the project.
+  if (typeof args.experiment === "string" && args.experiment.trim()) return out;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  if (tool === "set_specs") {
+    if (args.testbench !== undefined) return out;
+    const specs = cell.specs?.measurements ?? [];
+    const asked = new Map<string, Record<string, unknown>>();
+    for (const u of Array.isArray(args.upsert) ? (args.upsert as Record<string, unknown>[]) : []) {
+      if (!u || typeof u !== "object" || typeof u.name !== "string") continue;
+      asked.set(lower(u.name), { ...(asked.get(lower(u.name)) ?? {}), ...u });
+    }
+    for (const name of Array.isArray(args.remove) ? args.remove : [])
+      if (!asked.has(lower(name)) && specs.some((m) => lower(m.name) === lower(name))) out.push(`set_specs removed "${name}" but it is still there`);
+    for (const [key, u] of asked) {
+      const m = specs.find((x) => lower(x.name) === key) as unknown as Record<string, unknown> | undefined;
+      if (!m) {
+        out.push(`set_specs upserted "${u.name}" but there is no such spec`);
+        continue;
+      }
+      for (const [k, v] of Object.entries(u)) {
+        if (k === "name" || k === "id") continue;
+        if (v === null) {
+          if (m[k] !== undefined) out.push(`set_specs ${u.name}.${k}: asked to clear, stored ${JSON.stringify(m[k])}`);
+        } else if (typeof v === "string" && NUMERIC_SPEC_KEYS.includes(k)) {
+          // A number given as text ("5n") is read as one; what is stored is the number.
+        } else if (typeof v === "string" || num(v) !== undefined) {
+          if (m[k] !== v) out.push(`set_specs ${u.name}.${k}: asked ${JSON.stringify(v)}, stored ${JSON.stringify(m[k])}`);
+        }
+      }
+    }
+  } else if (tool === "set_analyses") {
+    if (args.testbench !== undefined) return out;
+    const sim = cell.sim as unknown as Record<string, unknown>;
+    const on = (v: unknown) => v !== false && v !== null && !(typeof v === "object" && (v as { on?: unknown }).on === false);
+    const tran = args.tran as Record<string, unknown> | undefined;
+    // Phase noise and load-pull ride on a transient, so turning either on turns it on.
+    const rides = ["pnoise", "loadPull"].some((k) => args[k] !== undefined && on(args[k]));
+    if (tran !== undefined && !(rides && !on(tran))) {
+      if (sim.tran !== on(tran)) out.push(`set_analyses tran: asked ${on(tran) ? "on" : "off"}, stored ${JSON.stringify(sim.tran)}`);
+      if (on(tran) && typeof tran === "object")
+        for (const k of ["stop", "step"]) if (num(tran[k]) !== undefined && sim[k] !== tran[k]) out.push(`set_analyses tran.${k}: asked ${tran[k]}, stored ${JSON.stringify(sim[k])}`);
+    }
+    if (typeof args.op === "boolean" && sim.op !== args.op) out.push(`set_analyses op: asked ${args.op}, stored ${JSON.stringify(sim.op)}`);
+    if (num(args.temp) !== undefined && sim.temperature !== args.temp) out.push(`set_analyses temp: asked ${args.temp}, stored ${JSON.stringify(sim.temperature)}`);
+    for (const key of ["dc", "ac", "noise", "stb", "sp"]) {
+      const v = args[key] as Record<string, unknown> | undefined;
+      if (v === undefined) continue;
+      const stored = sim[key] as Record<string, unknown> | undefined;
+      if (!on(v)) {
+        if (stored && stored.on !== false) out.push(`set_analyses ${key}: asked off, stored on`);
+        continue;
+      }
+      if (!stored || stored.on !== true) out.push(`set_analyses ${key}: asked on, stored ${JSON.stringify(stored)}`);
+      else if (typeof v === "object") for (const k of ["start", "stop", "step", "points"]) if (num(v[k]) !== undefined && stored[k] !== v[k]) out.push(`set_analyses ${key}.${k}: asked ${v[k]}, stored ${JSON.stringify(stored[k])}`);
+    }
+    for (const key of ["ic", "nodeset"]) {
+      const list = args[key];
+      if (!Array.isArray(list) || !list.every((x) => x && typeof x === "object" && num((x as { value?: unknown }).value) !== undefined)) continue;
+      const want = list.map((x) => ({ net: cleanNetName(String((x as { net: unknown }).net)), value: (x as { value: number }).value }));
+      if (!isDeepStrictEqual(sim[key] ?? [], want)) out.push(`set_analyses ${key}: asked ${JSON.stringify(want)}, stored ${JSON.stringify(sim[key] ?? [])}`);
+    }
+    if (typeof args.corner === "string" && after.corner !== args.corner) out.push(`set_analyses corner: asked ${args.corner}, stored ${after.corner}`);
+  } else if (tool === "patch_schematic") {
+    if ((reply as { ok?: boolean } | undefined)?.ok !== true || !Array.isArray(args.ops) || !args.ops.length) return out;
+    const op = args.ops[args.ops.length - 1] as Record<string, unknown>;
+    if (!op || typeof op !== "object") return out;
+    const part = (name: unknown) => cell.parts.find((p) => typeof name === "string" && p.name && lower(p.name) === lower(name));
+    const pdk = loadPdk(after.pdk.id);
+    const conn = () => connectivity(cell, { pdk, project: after });
+    const netOf = (p: { id: string }, pin: string) => {
+      const n = conn().byPin.get(`${p.id}.${pin}`);
+      return n ? (n.isGround ? "0" : n.name.toLowerCase()) : undefined;
+    };
+    const wantNet = (net: unknown) => (["0", "gnd", "ground", "vss"].includes(lower(net)) ? "0" : cleanNetName(String(net)));
+    if ((op.op === "add_part" || op.op === "add_device") && typeof op.name === "string" && op.kind !== "pin" && op.kind !== "label") {
+      const p = part(op.name);
+      if (!p) out.push(`patch_schematic ${op.op} "${op.name}": no part of that name after it`);
+      else if (op.connections && typeof op.connections === "object")
+        for (const [pin, net] of Object.entries(op.connections as Record<string, unknown>)) {
+          const got = netOf(p, pin);
+          if (got !== undefined && typeof net === "string" && net.trim() && got !== wantNet(net) && !(wantNet(net) === "0" && got === "0")) out.push(`patch_schematic ${op.op} ${op.name}.${pin}: asked ${net}, on ${got}`);
+        }
+    } else if (op.op === "remove_part" && typeof op.name === "string") {
+      if (part(op.name)) out.push(`patch_schematic remove_part "${op.name}": still there`);
+    } else if (op.op === "connect" && typeof op.net === "string" && Array.isArray(op.pins)) {
+      for (const ref of op.pins) {
+        if (typeof ref !== "string" || !ref.includes(".")) continue;
+        const dot = ref.lastIndexOf(".");
+        const p = part(ref.slice(0, dot));
+        const got = p && netOf(p, ref.slice(dot + 1));
+        if (got !== undefined && got !== wantNet(op.net)) out.push(`patch_schematic connect ${ref}: asked ${op.net}, on ${got}`);
+      }
+    } else if (op.op === "rename_net" && typeof op.to === "string" && typeof op.from === "string" && wantNet(op.to) !== "0") {
+      const names = new Set(conn().nets.filter((n) => !n.isGround).map((n) => n.name.toLowerCase()));
+      if (!names.has(wantNet(op.to))) out.push(`patch_schematic rename_net ${op.from} -> ${op.to}: no net ${wantNet(op.to)} after it`);
+      if (cleanNetName(op.from) !== wantNet(op.to) && cell.parts.some((p) => (p.kind === "label" || p.kind === "pin") && cleanNetName(p.name) === cleanNetName(op.from as string))) out.push(`patch_schematic rename_net ${op.from} -> ${op.to}: a label still names ${op.from}`);
+    } else if (op.op === "set_params" && typeof op.name === "string" && op.params && typeof op.params === "object") {
+      const p = part(op.name) as { kind: string; params?: Record<string, unknown> } | undefined;
+      if (p?.kind === "device")
+        for (const [k, v] of Object.entries(op.params as Record<string, unknown>)) if (num(v) !== undefined && ["w", "l", "nf", "m"].includes(k) && p.params?.[k] !== v) out.push(`patch_schematic set_params ${op.name}.${k}: asked ${v}, stored ${JSON.stringify(p.params?.[k])}`);
+    } else if (op.op === "set_vars" && op.vars && typeof op.vars === "object") {
+      const where = op.scope === "project" ? (after.params ?? {}) : (cell.params ?? {});
+      for (const [k, v] of Object.entries(op.vars as Record<string, unknown>)) {
+        const want = String(v);
+        const got = where[k.trim()];
+        if (want === "" || want === "null" ? got !== undefined : got !== want) out.push(`patch_schematic set_vars ${k}: asked ${JSON.stringify(v)}, stored ${JSON.stringify(got)}`);
+      }
+    }
+  }
+  return out;
 }
 
 test("every flag a CLI command reads is in its usage line, so checkFlags never refuses a flag the command takes", () => {
@@ -409,6 +541,8 @@ test("every MCP tool, fuzzed from its own schema, refuses cleanly and never brea
   const logs: string[] = [];
   const server: McpServer = await createMcpServer({ projectDir: dir, log: (s) => logs.push(s) });
   const failures: string[] = [];
+  /** Successful edits held to what they asked, per tool. */
+  const judged = new Map<string, number>();
   let id = 1;
   const call = async (name: string, args: unknown) => {
     const before = readProjectDir(dir);
@@ -433,6 +567,11 @@ test("every MCP tool, fuzzed from its own schema, refuses cleanly and never brea
       const after = readProjectDir(dir);
       if (!isDeepStrictEqual(after, before)) failures.push(`${where}: refused, but the project changed: ${text.slice(0, 300)}`);
     } else {
+      if (["patch_schematic", "set_specs", "set_analyses"].includes(name) && args && typeof args === "object") {
+        const schema = (TOOL_SCHEMAS as unknown as Record<string, { inputSchema: Schema }>)[name].inputSchema;
+        judged.set(name, (judged.get(name) ?? 0) + 1);
+        for (const p of intentProblems(name, wrapLoneItems(schema, JSON.parse(JSON.stringify(args))) as Record<string, unknown>, before, readProjectDir(dir), result.structuredContent)) failures.push(`${where}: ${p}`);
+      }
       if (BUG_IN_REPLY.test(text)) failures.push(`${where}: internal error in the reply: ${(text.match(new RegExp(`.{0,160}(${BUG_IN_REPLY.source}).{0,80}`)) ?? [text.slice(0, 200)])[0]}`);
       if (LEAK.test(text)) failures.push(`${where}: reply leaks: ${(text.match(new RegExp(`.{0,120}${LEAK.source}.{0,80}`)) ?? [text.slice(0, 200)])[0]}`);
       if (hasNaN(result.structuredContent)) failures.push(`${where}: NaN in structuredContent`);
@@ -461,6 +600,7 @@ test("every MCP tool, fuzzed from its own schema, refuses cleanly and never brea
     await server.close?.();
     rmSync(root, { recursive: true, force: true });
   }
+  if (process.env.LATCHWORKS_FUZZ_VERBOSE) console.log(`intent judged: ${JSON.stringify(Object.fromEntries(judged))}`);
   assert.deepEqual(failures, [], `${failures.length} contract failures:\n${failures.slice(0, 25).join("\n\n")}`);
 });
 

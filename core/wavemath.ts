@@ -88,10 +88,109 @@ export function waveExprDeps(expr: string): string[] {
       if (tokens[i + 1]?.kind === "lp" && WAVE_FUNCS.has(lower)) continue;
       if (lower === "pi" || lower === "e" || lower === "x" || lower === "time" || lower === "freq") continue;
       // S-parameter names like s_2_1 or noise curves stay literal; bare net names become v(net).
-      push(/^s_\d+_\d+$/.test(lower) || lower.endsWith("_spectrum") || lower === "nf" || lower === "nfmin" ? lower : `v(${lower})`);
+      push(isCurveName(lower) ? lower : `v(${lower})`);
     }
   }
   return deps;
+}
+
+/** Variables the viewer derives from S-parameters (mixed-mode, Z / Y, passive L, C, Q): see app/src/ui/wave-rf.ts. */
+export const isRfDerived = (name: string) => /^(?:s(?:dd|cc|cd|dc)|[zy](?:re|im))_\d+_\d+$/.test(name) || ["rf_cmrr", "rf_leff", "rf_ceff", "rf_q", "rf_zin_re", "rf_zin_im"].includes(name);
+
+/**
+ * A result curve read by its bare name, not a net: an S-parameter, a noise spectrum, the loop gain,
+ * the noise figures, phase noise and what the viewer derives from S-parameters. Any other bare name
+ * is a net's voltage (`traceVariable` in app/src/model/results.ts, and `evalWaveExpr`'s lookup).
+ */
+export const isCurveName = (name: string) =>
+  isRfDerived(name) || name.includes("_spectrum") || /^s_\d+_\d+$/.test(name) || ["loop_gain", "nf", "nfmin", "phase_noise"].includes(name);
+
+/** The calls of a spec's `expr` whose first argument is a signal (the spec evaluator's `SIGNAL_FUNCS`, typed over this list). */
+export const SIGNAL_CALLS = ["vmin", "vmax", "pp", "avg", "rms", "initial", "final", "at"] as const;
+
+/**
+ * `signal` with the net `isFrom` matches renamed `to`, read as the evaluator reads it: a plain net,
+ * each name inside `v(…)` (both of `v(p, n)`), and in an '=' expression each bare name too, which the
+ * evaluator reads as a net (not a function, a constant, a number's suffix (`1k`) or a curve:
+ * `isCurveName`). A spec's `expr` (`kind: "expr"`) names other specs
+ * bare, so there a bare name is a net only inside the first argument of a signal call (`vmax(out)`,
+ * `at(out, t1)`: `signalCalls`, the spec evaluator's), and its `v(…)` everywhere. Currents,
+ * `@dev[…]` and everything else are kept as written.
+ */
+export function renameSignalNet(
+  signal: string,
+  isFrom: (net: string) => boolean,
+  to: string,
+  kind: "signal" | "expr" = "signal",
+  signalCalls: readonly string[] = SIGNAL_CALLS,
+): string {
+  const inV = (args: string) => args.split(",").map((a) => (a.trim() && isFrom(a.trim()) ? a.replace(a.trim(), () => to) : a)).join(",");
+  // A trace read alone (a plain signal, a signal call's plain argument) is a net unless it is a
+  // curve; inside an expression the constants are not nets either.
+  const traceNet = (name: string) => !isCurveName(name.toLowerCase());
+  const exprNet = (name: string) => traceNet(name) && !["pi", "e", "x", "time", "freq"].includes(name.toLowerCase());
+  const plainName = /^\s*[A-Za-z_][\w#.]*\s*$/;
+  const bare = kind === "signal" && signal.trim().startsWith("=");
+  if (kind === "signal" && !bare) {
+    const whole = /^(\s*[vV]\()([^()]*)(\)\s*)$/.exec(signal);
+    if (whole) return whole[1] + inV(whole[2]) + whole[3];
+    // A whole signal may name a bus bit (`d[0]`), which a signal call's argument cannot.
+    if (/^\s*[A-Za-z_][\w#.[\]]*\s*$/.test(signal)) return traceNet(signal.trim()) && isFrom(signal.trim()) ? signal.replace(signal.trim(), () => to) : signal;
+  }
+  // Each open parenthesis: the call it opens (lower case, "" for grouping), which argument is being
+  // read, and for a signal call whether its signal is a plain name (read as a trace, not an expression).
+  const stack: { fn: string; arg: number; plain: boolean }[] = [];
+  /** The innermost signal call whose signal is being read, if any. */
+  const signalArg = () => [...stack].reverse().find((s) => s.arg === 0 && signalCalls.includes(s.fn));
+  /** The first argument of the call opened at `open` (the index after its parenthesis). */
+  const firstArg = (open: number) => {
+    let depth = 0;
+    for (let k = open; k < signal.length; k++) {
+      const ch = signal[k];
+      if (ch === "(") depth++;
+      else if ((ch === ")" || ch === ",") && depth === 0) return signal.slice(open, k);
+      else if (ch === ")") depth--;
+    }
+    return signal.slice(open);
+  };
+  let out = "";
+  for (let i = 0; i < signal.length; ) {
+    const rest = signal.slice(i);
+    const after = !/[\w#.]/.test(signal[i - 1] ?? "");
+    const v = /^[vV]\(([^()]*)\)/.exec(rest);
+    if (v && after) {
+      out += `${rest[0]}(${inV(v[1])})`;
+      i += v[0].length;
+      continue;
+    }
+    const lit = /^(?:[iI]\([^()]+\)|@[A-Za-z_][\w.]*\[[^\]]+\]|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[A-Za-z]*)/.exec(rest);
+    if (lit && after) {
+      out += lit[0];
+      i += lit[0].length;
+      continue;
+    }
+    const id = /^[A-Za-z_][A-Za-z0-9_#.]*/.exec(rest);
+    if (id) {
+      const called = /^\s*\(/.exec(signal.slice(i + id[0].length));
+      const lower = id[0].toLowerCase();
+      const call = kind === "expr" ? signalArg() : undefined;
+      const isNet = bare ? exprNet(id[0]) : call ? (call.plain ? traceNet(id[0]) : exprNet(id[0])) : false;
+      out += isNet && !called && isFrom(id[0]) ? to : id[0];
+      i += id[0].length;
+      if (called) {
+        out += called[0];
+        i += called[0].length;
+        stack.push({ fn: lower, arg: 0, plain: signalCalls.includes(lower) && plainName.test(firstArg(i)) });
+      }
+      continue;
+    }
+    const ch = signal[i++];
+    if (ch === "(") stack.push({ fn: "", arg: 0, plain: false });
+    else if (ch === ")") stack.pop();
+    else if (ch === "," && stack.length) stack[stack.length - 1].arg++;
+    out += ch;
+  }
+  return out;
 }
 
 interface Val {

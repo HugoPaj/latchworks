@@ -51,8 +51,9 @@ export function loadPullGammas(s: LoadPullSettings): Complex[] {
     return pts.filter((g) => Math.hypot(g.re, g.im) < 0.99);
   }
   const c = s.center ? polar(s.center.mag, s.center.angleDeg) : { re: 0, im: 0 };
-  const rings = Math.max(1, Math.round(s.rings ?? 4));
-  const spokes = Math.max(3, Math.round(s.spokes ?? 8));
+  const { rings, spokes, points } = polarGrid(s);
+  // A grid this large is refused by loadPullProblems before it is ever drawn.
+  if (!(points <= MAX_DRAWN_GRID)) throw new Error(Number.isNaN(points) ? NOT_COUNTS : tooMany(points));
   const out: Complex[] = [c];
   for (let k = 1; k <= rings; k++) {
     const r = ((s.magMax ?? 0.7) * k) / rings;
@@ -64,6 +65,23 @@ export function loadPullGammas(s: LoadPullSettings): Complex[] {
   }
   return out;
 }
+
+/** The most load points a load-pull runs (one transient each). */
+export const MAX_LOAD_POINTS = 400;
+/** Past this many grid points the grid is not drawn to count the ones inside |Γ| < 0.99. */
+const MAX_DRAWN_GRID = 100_000;
+
+/** A polar grid's rings and spokes as drawn, and its points before those outside |Γ| < 0.99 are dropped. */
+function polarGrid(s: LoadPullSettings): { rings: number; spokes: number; points: number } {
+  const rings = Math.max(1, Math.round(s.rings ?? 4));
+  const spokes = Math.max(3, Math.round(s.spokes ?? 8));
+  return { rings, spokes, points: 1 + rings * spokes };
+}
+
+const tooMany = (n: number) =>
+  `Load-pull: ${Number.isFinite(n) && n < 1e15 ? `${n} points is` : "the rings times the spokes are"} too many. Use fewer rings or spokes (at most ${MAX_LOAD_POINTS} points).`;
+
+const NOT_COUNTS = "Load-pull: the rings and the spokes must be whole numbers (4 rings of 8 spokes is usual).";
 
 /** Problems with the load-pull settings, in plain language (empty when it can run). */
 export function loadPullProblems(cell: Cell, s: LoadPullSettings): string[] {
@@ -81,9 +99,14 @@ export function loadPullProblems(cell: Cell, s: LoadPullSettings): string[] {
     if (!(s.magMax! > 0 && s.magMax! < 1)) out.push("Load-pull: the largest |Γ| must be between 0 and 1 (0.7 is usual).");
     if (s.center && !(s.center.mag >= 0 && s.center.mag < 0.99)) out.push("Load-pull: the centre's |Γ| must be from 0 to below 0.99.");
   }
+  const grid = s.grid === "list" ? 0 : polarGrid(s).points;
+  if (!(grid <= MAX_DRAWN_GRID)) {
+    out.push(Number.isNaN(grid) ? NOT_COUNTS : tooMany(grid));
+    return out;
+  }
   const n = loadPullGammas(s).length;
   if (n < 4) out.push("Load-pull: at least four load points are needed for contours. Add rings or points.");
-  if (n > 400) out.push(`Load-pull: ${n} points is too many. Use fewer rings or spokes (at most 400 points).`);
+  if (n > MAX_LOAD_POINTS) out.push(tooMany(n));
   return out;
 }
 
