@@ -814,9 +814,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
   for (const [k, g] of tails) {
     // Not halves of a pair: a mirror's diode, a MOS capacitor or dummy switch (drain on source), a
     // switch. A device with its gate on its own drain and no copy on that gate and source is a
-    // unity-gain buffer's inverting input, and a half of the pair.
+    // unity-gain buffer's inverting input, and a half of the pair. A start-up's devices are no half
+    // either: an injector on the loop's tail only has to overpower it.
     const mirrorDiode = (t: Mos) => t.d === t.g && mos.some((o) => o !== t && o.kind === t.kind && o.g === t.g && o.s === t.s);
-    const pairs = g.filter((t) => !mirrorDiode(t) && t.d !== t.s && !switches(t));
+    const pairs = g.filter((t) => !mirrorDiode(t) && t.d !== t.s && !switches(t) && !startupDevice(t));
     // Diodes alone on a node (bias diodes stacked from it) are no pair: a pair has an input.
     if (pairs.every((t) => t.d === t.g)) continue;
     const gates = new Set(pairs.map((t) => t.g));
