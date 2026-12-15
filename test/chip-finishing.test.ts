@@ -170,7 +170,8 @@ test("[gf180mcu] fill keeps the package's clearance from the resistor marker (DP
   // Poly fill kept only 5 µm from drawn poly, so KLayout flagged DPF.8 beside every poly resistor of a
   // filled GF180MCU chip: RES_MK is a mask the package writes around the body, not a drawn layer.
   const pdk = loadPdk("gf180mcu");
-  assert.deepEqual(pdk.layout!.density!.POLY.fill!.keepoutMasks, { RES_MK: 19700 });
+  // Also DPF.6 from Dualgate, LVPWELL and DNWELL (test/fill-rules-engine.test.ts reads them from the deck).
+  assert.deepEqual(pdk.layout!.density!.POLY.fill!.keepoutMasks, { RES_MK: 19700, DNWELL: 2000, Dualgate: 1000, LVPWELL: 1000 });
   const circuit = { format: "latchworks.circuit/0", name: "r", ground: "0", analyses: [], instances: [{ id: "R1", device: "ppolyf_u_1k", conn: { p: "a", n: "b", b: "0" }, params: { w: 1, l: 5 } }] } as unknown as Circuit;
   const layout = generateLayoutFromCell(circuit, { pdk });
   const r = addFill(layout, pdk, { area: die(layout) });
