@@ -1510,6 +1510,52 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 .to-st.good { background: var(--good-soft); color: var(--good); }
 .to-st.bad { background: var(--error-soft); color: var(--error); }
 .to-st.warn { background: var(--warn-soft); color: var(--warn); }
+
+/* Tapeout bundle: settings, a check list for the precheck (as the layout's Verify list), the files folded away. */
+.tapeout-tools > .seg { width: fit-content; margin-bottom: 16px; }
+.tb { display: flex; flex-direction: column; gap: 12px; }
+.tb .set-grid { margin: 0; }
+.tb .set-row input, .tb .set-row button.select { width: 190px; }
+.tb-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--sheet); }
+.tb-opt { display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
+.tb-sum { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.tb-sum b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.tb-pips { display: flex; gap: 3px; }
+.tb-pips i { flex: 1; height: 4px; border-radius: 999px; background: var(--line); }
+.tb-pips i.good { background: var(--good); }
+.tb-pips i.bad { background: var(--error); }
+.tb-pips i.warn { background: var(--warn); }
+.tb-checks { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--panel); }
+.tb-row + .tb-row { border-top: 1px solid var(--line); }
+.tb-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; text-align: left; font-size: 13px; }
+.tb-head:hover:not(:disabled) { background: var(--hover); }
+.tb-head:disabled { cursor: default; opacity: 1; }
+.tb-head > b { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-head > .ico { color: var(--ink-faint); flex: none; transition: transform 0.12s; }
+.tb-row.open .tb-head > .ico { transform: rotate(90deg); }
+.tb-res { font-size: 12px; font-weight: 550; color: var(--ink-dim); white-space: nowrap; }
+.tb-res.bad { color: var(--error); }
+.tb-res.warn { color: var(--warn); }
+.tb-body { padding: 8px 12px 10px 38px; border-top: 1px solid var(--line); background: var(--sheet); font-size: 12px; line-height: 1.5; }
+.tb-passes { display: flex; flex-direction: column; gap: 4px; color: var(--ink-dim); }
+.tb-st { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.tb-st svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tb-st.good { background: var(--good-soft); color: var(--good); }
+.tb-st.bad { background: var(--error-soft); color: var(--error); }
+.tb-st.warn { background: var(--warn-soft); color: var(--warn); }
+.tb-st.none { border: 1.5px dashed var(--line-strong); }
+.tb-files > summary { list-style: none; display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; font-weight: 550; color: var(--ink-dim); }
+.tb-files > summary::-webkit-details-marker { display: none; }
+.tb-files > summary:hover { color: var(--ink); }
+.tb-files > summary .ico { transition: transform 0.12s; }
+.tb-files[open] > summary .ico { transform: rotate(90deg); }
+.tb-files .n { font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: 5px; background: var(--shell); border: 1px solid var(--line); line-height: 15px; font-variant-numeric: tabular-nums; }
+.tb-files .spacer { flex: 1; }
+.tb-size { color: var(--ink-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tb-list { margin-top: 8px; max-height: 200px; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.tb-list > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 10px; font-size: 12px; font-family: var(--mono); }
+.tb-list > div + div { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+@media (max-width: 700px) { .tb-pick { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* A file input dressed as a button. */
 .file-btn { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
 .file-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }

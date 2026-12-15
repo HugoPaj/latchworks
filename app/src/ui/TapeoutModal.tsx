@@ -58,6 +58,17 @@ const STATUS_TONE: Record<string, { tone: "good" | "bad" | "warn" | "none"; labe
   skip: { tone: "none", label: "Skipped" },
 };
 
+/** A failed check opens to say why; a warning stays shut until asked. */
+const isOpenByDefault = (status: string | undefined) => status === "fail";
+
+const MARK_PATH: Record<string, string> = { good: "m3.5 8.5 3 3 6-7", bad: "M8 4.5v4M8 11.2h.01", warn: "M8 4.5v4M8 11.2h.01" };
+
+/** The round status mark at the start of a check row (as the layout's Verify list draws it). */
+function Mark({ tone }: { tone: string }) {
+  const d = MARK_PATH[tone];
+  return <span className={`tb-st ${tone}`} aria-hidden="true">{d && <svg viewBox="0 0 16 16"><path d={d} /></svg>}</span>;
+}
+
 const kib = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
 const fmt = (v: number | undefined, d = 4) => (v === undefined || !Number.isFinite(v) ? "—" : Number(v.toPrecision(d)).toString());
 
@@ -171,6 +182,8 @@ function BundleTab() {
   const [include, setInclude] = useState<Record<Deliverable, boolean>>({ gds: true, lef: true, lib: true, spice: true, pex: true, cace: true, rf: true, docs: true });
   const [result, setResult] = useState<TapeoutBundleResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pick, setPick] = useState(false);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
 
   if (!project || !pdk) return <p className="muted">Open a project first.</p>;
 
@@ -219,8 +232,15 @@ function BundleTab() {
     }
   };
 
+  const included = DELIVERABLES.filter((d) => include[d.id]).length;
+  const items = result?.precheck.items ?? [];
+  const RANK: Record<string, number> = { fail: 0, warn: 1, skip: 2 };
+  const attention = items.filter((i) => i.status !== "pass").sort((a, b) => (RANK[a.status] ?? 3) - (RANK[b.status] ?? 3));
+  const passes = items.filter((i) => i.status === "pass");
+  const toggle = (id: string) => setOpen((o) => ({ ...o, [id]: !(o[id] ?? isOpenByDefault(items.find((i) => i.id === id)?.status)) }));
+
   return (
-    <div>
+    <div className="tb">
       <div className="set-grid">
         <div className="set-row" title={template.notes}>
           <span className="set-label">Shuttle</span>
@@ -232,65 +252,85 @@ function BundleTab() {
             </Select>
           </span>
         </div>
-        <div />
         <label className="set-row">
           <span className="set-label">Power net</span>
           <span className="set-value"><input value={power ?? rails[0]} aria-label="Power net" onChange={(e) => setPower(e.target.value)} /></span>
         </label>
+        <div className="set-row" title="A layout is generated from the schematic first if there is none.">
+          <span className="set-label">Contents</span>
+          <span className="set-value">
+            <button className="select" aria-expanded={pick} onClick={() => setPick(!pick)}>
+              {included === DELIVERABLES.length ? "Everything" : `${included} of ${DELIVERABLES.length}`}
+            </button>
+          </span>
+        </div>
         <label className="set-row">
           <span className="set-label">Ground net</span>
           <span className="set-value"><input value={ground ?? rails[1]} aria-label="Ground net" onChange={(e) => setGround(e.target.value)} /></span>
         </label>
       </div>
-      <div className="sec-h" title="A layout is generated from the schematic first if there is none. The ZIP carries a precheck and a manifest of SHA-256 hashes."><span>Include</span><span className="n">{DELIVERABLES.filter((d) => include[d.id]).length}</span></div>
-      <div className="toggle-chips">
-        {DELIVERABLES.map((d) => (
-          <label key={d.id} className="toggle-chip">
-            <input type="checkbox" checked={include[d.id]} onChange={(e) => setInclude({ ...include, [d.id]: e.target.checked })} />
-            {d.label}
-          </label>
-        ))}
-      </div>
-      {error && <div className="note bad" style={{ marginTop: 10 }}><Icon name="help" size={14} /><span className="note-text">{error}</span></div>}
+      {pick && (
+        <div className="tb-pick">
+          {DELIVERABLES.map((d) => (
+            <label key={d.id} className="tb-opt">
+              <input type="checkbox" checked={include[d.id]} onChange={(e) => (setInclude({ ...include, [d.id]: e.target.checked }), setResult(null))} />
+              {d.label}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{error}</span></div>}
       {result && (
         <>
-          <div className="sec-h" style={{ marginTop: 16 }}>
-            <span>Precheck</span>
-            <span className={result.precheck.pass ? "si-good" : "si-bad"}>{result.precheck.pass ? "Pass" : "Fail"}</span>
-            <span className="spacer" />
-            <span className="muted small">{result.precheck.summary}</span>
+          <div className="tb-sum">
+            <b>{passes.length === items.length ? "Ready to submit" : `${passes.length} of ${items.length} pass`}</b>
+            <div className="tb-pips">{[...attention, ...passes].map((i) => <i key={i.id} className={(STATUS_TONE[i.status] ?? STATUS_TONE.skip).tone} />)}</div>
           </div>
-          <table className="data-table">
-            <tbody>
-              {result.precheck.items.map((i) => {
-                const st = STATUS_TONE[i.status] ?? STATUS_TONE.skip;
-                return (
-                  <tr key={i.id} className={st.tone === "bad" ? "bad" : st.tone === "warn" ? "warn" : ""}>
-                    <td style={{ width: 84 }}><span className={`to-st ${st.tone}`}>{st.label}</span></td>
-                    <td>{i.label}</td>
-                    <td className="small">{i.detail}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <div className="sec-h"><span>Files</span><span className="n">{result.manifest.files.length + 1}</span><span className="spacer" /><span className="muted small">{kib(result.zipBytes.length)} zipped</span></div>
-          <div style={{ maxHeight: 200, overflowY: "auto", borderRadius: 9 }}>
-            <table className="data-table">
-              <thead>
-                <tr><th>File</th><th className="num">Size</th><th>SHA-256</th></tr>
-              </thead>
-              <tbody>
-                {result.manifest.files.map((f) => (
-                  <tr key={f.path}>
-                    <td>{f.path}</td>
-                    <td className="num">{kib(f.bytes)}</td>
-                    <td className="muted" title={f.sha256}>{f.sha256.slice(0, 16)}…</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="tb-checks">
+            {attention.map((i) => {
+              const st = STATUS_TONE[i.status] ?? STATUS_TONE.skip;
+              const opens = i.status !== "pass" && !!i.detail;
+              const isOpen = opens && (open[i.id] ?? isOpenByDefault(i.status));
+              return (
+                <div key={i.id} className={`tb-row${isOpen ? " open" : ""}`}>
+                  <button className="tb-head" disabled={!opens} aria-expanded={opens ? isOpen : undefined} title={opens ? undefined : i.detail} onClick={() => toggle(i.id)}>
+                    <Mark tone={st.tone} />
+                    <b>{i.label}</b>
+                    {st.tone !== "good" && <span className={`tb-res ${st.tone}`}>{st.label}</span>}
+                    {opens && <Icon name="right" size={14} />}
+                  </button>
+                  {isOpen && <div className="tb-body">{i.detail}</div>}
+                </div>
+              );
+            })}
+            {passes.length > 0 && (
+              <div className={`tb-row${open.passes ? " open" : ""}`}>
+                <button className="tb-head" aria-expanded={!!open.passes} onClick={() => setOpen((o) => ({ ...o, passes: !o.passes }))}>
+                  <Mark tone="good" />
+                  <b>{attention.length ? `${passes.length} more pass` : `${passes.length} checks pass`}</b>
+                  <Icon name="right" size={14} />
+                </button>
+                {open.passes && (
+                  <div className="tb-body tb-passes">
+                    {passes.map((i) => <div key={i.id} title={i.detail}>{i.label}</div>)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
+          <details className="tb-files">
+            <summary>
+              <Icon name="right" size={12} />
+              Files<span className="n">{result.manifest.files.length + 1}</span>
+              <span className="spacer" />
+              <span className="tb-size">{kib(result.zipBytes.length)}</span>
+            </summary>
+            <div className="tb-list">
+              {result.manifest.files.map((f) => (
+                <div key={f.path} title={`SHA-256 ${f.sha256}`}><span>{f.path}</span><span className="tb-size">{kib(f.bytes)}</span></div>
+              ))}
+            </div>
+          </details>
         </>
       )}
       <div className="dialog-foot">
@@ -470,7 +510,7 @@ export function TapeoutModalBody(props: { initialTab?: Tab; onClose?: () => void
   const [tab, setTab] = useState<Tab>(props.initialTab ?? "bundle");
   return (
     <div className="tapeout-tools">
-      <div className="seg" role="tablist" aria-label="Tapeout" style={{ marginBottom: 14, width: "fit-content" }}>
+      <div className="seg" role="tablist" aria-label="Tapeout">
         <button role="tab" aria-selected={tab === "bundle"} className={tab === "bundle" ? "on" : ""} onClick={() => setTab("bundle")}>Tapeout bundle</button>
         <button role="tab" aria-selected={tab === "macro"} className={tab === "macro" ? "on" : ""} onClick={() => setTab("macro")}>Macro</button>
         <button role="tab" aria-selected={tab === "touchstone"} className={tab === "touchstone" ? "on" : ""} onClick={() => setTab("touchstone")}>Touchstone</button>
