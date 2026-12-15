@@ -519,7 +519,7 @@ export function spiceValue(tok: string): number | null {
  * model of an EM-extracted coil, `rfModelIntoProject`), as a block whose resistors can be given
  * their noise. Null for anything else (another element, a parameter, an expression, two blocks).
  */
-export function rlckSubcircuit(raw: string): Subcircuit | null {
+export function rlckSubcircuit(raw: string): (Omit<Subcircuit, "instances"> & { instances: PassiveInstance[] }) | null {
   const lines: string[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const t = line.replace(/\s;.*$|\s\$.*$/, "").trim();
