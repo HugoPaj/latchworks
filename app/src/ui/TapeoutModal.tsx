@@ -282,10 +282,7 @@ function BundleTab() {
       {error && <div className="note bad"><Icon name="help" size={14} /><span className="note-text">{error}</span></div>}
       {result && (
         <>
-          <div className="tb-sum">
-            <b>{passes.length === items.length ? "Ready to submit" : `${passes.length} of ${items.length} pass`}</b>
-            <div className="tb-pips">{[...attention, ...passes].map((i) => <i key={i.id} className={(STATUS_TONE[i.status] ?? STATUS_TONE.skip).tone} />)}</div>
-          </div>
+          <b className="tb-sum">{passes.length === items.length ? "Ready to submit" : `${passes.length} of ${items.length} pass`}</b>
           <div className="tb-checks">
             {attention.map((i) => {
               const st = STATUS_TONE[i.status] ?? STATUS_TONE.skip;

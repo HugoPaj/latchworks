@@ -1518,13 +1518,7 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 .tb .set-row input, .tb .set-row button.select { width: 190px; }
 .tb-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--sheet); }
 .tb-opt { display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
-.tb-sum { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
-.tb-sum b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-.tb-pips { display: flex; gap: 3px; }
-.tb-pips i { flex: 1; height: 4px; border-radius: 999px; background: var(--line); }
-.tb-pips i.good { background: var(--good); }
-.tb-pips i.bad { background: var(--error); }
-.tb-pips i.warn { background: var(--warn); }
+.tb-sum { margin: 4px 0 -4px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .tb-checks { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--panel); }
 .tb-row + .tb-row { border-top: 1px solid var(--line); }
 .tb-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; text-align: left; font-size: 13px; }
