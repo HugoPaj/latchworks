@@ -191,6 +191,23 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
     });
 
   // Floating pins, and bulks on the wrong net.
+  // What the bulk check asks of a rail, once per net: every bulk on a sheet sits on one of a few
+  // rails, so scanning the rail's pins for each bulk would grow with the square of the sheet.
+  const railFacts = new Map<Net, { powerPin: boolean; groundPin: boolean; pinned: boolean; drivenRail: boolean }>();
+  const railOf = (net: Net) => {
+    let f = railFacts.get(net);
+    if (!f) {
+      f = {
+        powerPin: net.pins.some((p) => p.part.kind === "pin" && p.part.dir === "power"),
+        groundPin: net.pins.some((p) => p.part.kind === "pin" && p.part.dir === "ground"),
+        pinned: net.pins.some((p) => p.part.kind === "pin"),
+        // A rail a DC voltage source drives against ground (a testbench's own supply) is a supply too.
+        drivenRail: net.pins.some((p) => p.part.kind === "vsource" && (p.part.wave?.type ?? "dc") === "dc" && partPins(p.part, env).some((q) => q.name !== p.pin && conn.byPin.get(`${p.part.id}.${q.name}`)?.isGround)),
+      };
+      railFacts.set(net, f);
+    }
+    return f;
+  };
   for (const part of electrical) {
     const dev = part.kind === "device" ? pdk.devices.find((d) => d.id === part.device) : undefined;
     if (part.kind === "device" && !dev) {
@@ -225,15 +242,15 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
         continue;
       }
       if (rule) {
-        const hasPowerPin = net.pins.some((p) => p.part.kind === "pin" && p.part.dir === (wantGround ? "ground" : "power"));
-        // A rail a DC voltage source drives against ground (a testbench's own supply) is a supply too.
-        const drivenRail = net.pins.some((p) => p.part.kind === "vsource" && (p.part.wave?.type ?? "dc") === "dc" && partPins(p.part, env).some((q) => q.name !== p.pin && conn.byPin.get(`${p.part.id}.${q.name}`)?.isGround));
+        const rail = railOf(net);
+        const hasPowerPin = wantGround ? rail.groundPin : rail.powerPin;
+        const drivenRail = rail.drivenRail;
         const ok = wantGround ? net.isGround || hasPowerPin : net.supply !== null || hasPowerPin || drivenRail;
         const onOwn = (role: string) => {
           const name = dev?.pins.find((p) => p.role === role)?.name;
           return !!name && conn.byPin.get(`${part.id}.${name}`) === net;
         };
-        const pinned = net.pins.some((p) => p.part.kind === "pin");
+        const pinned = rail.pinned;
         // A well on an inner node that is the device's own source or drain follows that node on
         // purpose (a bootstrapped switch's boosted plate, a level shifter): the block owns it, and
         // the lint's junction rules watch it forward-biasing at the operating point and in a transient.
