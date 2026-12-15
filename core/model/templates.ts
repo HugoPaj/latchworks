@@ -8,7 +8,7 @@ import { clampParam } from "../gmid.ts";
 import type { DeviceKind, Pdk, PdkDevice, PinRole } from "../pdk.ts";
 import { addPart, addWires } from "./edit.ts";
 import { connectivity, type Net } from "./connectivity.ts";
-import { partPins, type Env } from "./symbols.ts";
+import { partPins, supplyNetName, type Env } from "./symbols.ts";
 import { uid, type Cell, type Measurement, type Part, type Project, type SimSettings, type Volt, type Wave } from "./types.ts";
 
 export type TemplateCategory = "Analog" | "Mixed-Signal" | "RF" | "Oscillators";
@@ -94,16 +94,16 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     id: "rf_lc_vco",
     name: "Cross-coupled LC VCO",
     category: "Oscillators",
-    description: "NMOS cross-coupled pair across a differential LC tank (two inductors to the supply, a tank capacitor and loss resistors), fed by a tail current source. When the PDK names a differential varactor (`defaultDevices.varactor`), it sits across the tank beside CT with its well on a tuning source VTUNE; otherwise CT alone sets the frequency. Initial conditions kick the tank so the transient starts oscillating at once.",
+    description: "Complementary cross-coupled pairs (NMOS and PMOS) across a differential LC tank (two inductors in series, a tank capacitor and loss resistors), fed by a tail current source, so each output swings between the rails. When the PDK names a differential varactor (`defaultDevices.varactor`), it sits across the tank beside CT with its well on a tuning source VTUNE; otherwise CT alone sets the frequency. Initial conditions kick the tank so the transient starts oscillating at once.",
     summary: "Differential LC oscillator around 2.5 GHz.",
-    highlights: ["Cross-coupled NMOS negative resistance", "Differential LC tank with loss resistors", "The PDK's MOS varactor on a tuning voltage", "Tail current source", "Initial-condition start-up kick", "Frequency and swing measurements"],
+    highlights: ["Complementary cross-coupled negative resistance", "Differential LC tank with loss resistors", "The PDK's MOS varactor on a tuning voltage", "Tail current source", "Initial-condition start-up kick", "Frequency and swing measurements"],
     analyses: ["Transient (frequency, swing)", "Phase noise (transient noise on ngspice)"],
   },
   {
     id: "rf_mixer",
     name: "Single-balanced active mixer",
     category: "RF",
-    description: "NMOS RF transconductor under an LO-switched differential pair with a resistive IF load and an IF capacitor. A 50 Ω RF port (−30 dBm at 2.4 GHz) and a 50 Ω LO port (0 dBm at 2.3 GHz) drive it through DC blocks, so the IF comes out at 100 MHz.",
+    description: "NMOS RF transconductor under an LO-switched differential pair with a resistive IF load and an IF capacitor. A 50 Ω RF port (−30 dBm at 2.4 GHz) and a 50 Ω LO port (0 dBm at 2.3 GHz, −3 dBm on a 1.2 V process, so bias and LO stay under the gate rating) drive it through DC blocks, so the IF comes out at 100 MHz.",
     summary: "Gilbert-style down-converter with 50 Ω RF and LO ports.",
     highlights: ["RF transconductor + LO switching pair", "RF and LO ports in dBm", "Resistive IF load with an IF capacitor", "Gate bias through resistors", "Transient now, harmonic balance with Xyce"],
     analyses: ["Transient (IF swing)", "Harmonic balance (conversion gain) with Xyce"],
@@ -389,7 +389,8 @@ function millerOpamp(pdk: Pdk, name: string): Cell {
   s.wire(pt(780, 230), ip.at("p"));
   s.wire(ip.at("n"), pt(780, 470), pt(250, 470), pt(250, 240), m1.at("gate"));
   s.label(pt(500, 470), "fb");
-  const v1 = s.put(490, 320, { kind: "vsource", name: "V1", wave: dcV(r3(vdd / 2)), ac: { mag: 1, phase: 0 } }, { p: "inp", n: "0" });
+  // The input a little over half the supply leaves the tail source M6 its VDSAT under the pair.
+  const v1 = s.put(490, 320, { kind: "vsource", name: "V1", wave: dcV(r3(0.55 * vdd)), ac: { mag: 1, phase: 0 } }, { p: "inp", n: "0" });
   s.wire(m2.at("gate"), pt(490, 240), v1.at("p"));
   s.label(pt(470, 240), "inp");
   s.gnd(v1.at("n"));
@@ -519,7 +520,9 @@ function ringVco(pdk: Pdk, name: string): Cell {
   const { n, p } = mosParts(pdk);
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
   const nodes = ["r1", "r2", "r3", "r4", "r5"];
-  const ic = nodes.map((net, i) => ({ net, value: i % 2 === 0 ? 0 : vdd }));
+  // The supply starts at its level too: a uic run starts every node without an .ic at 0 V, and the
+  // supply jumping up in the first step kicks every node past the rails.
+  const ic = [...nodes.map((net, i) => ({ net, value: i % 2 === 0 ? 0 : vdd })), { net: supplyNetName(pdk.defaultSupply, pdk), value: vdd }];
   const s = new Sheet(base(name, { tran: true, stop: 10e-9, step: 2e-12, op: false, uic: true, ic }), pdk);
   const step = 160;
   nodes.forEach((inNet, i) => {
@@ -826,47 +829,73 @@ function rfLna(pdk: Pdk, name: string): Cell {
 }
 
 function rfLcVco(pdk: Pdk, name: string): Cell {
-  const { n } = mosParts(pdk);
+  const { n, p } = mosParts(pdk);
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
-  const ic = [{ net: "outp", value: vdd }, { net: "outn", value: r3(vdd - 0.3) }];
-  const s = new Sheet(base(name, { tran: true, stop: 20e-9, step: 2e-12, op: false, uic: true, ic, hb: { on: false, f1: 2.5e9, harmonics: 7, oscillator: true, oscNode: "outp" } }), pdk);
-  const dev = sized(n, { w: 10, l: "min", m: 4 });
-  const m1 = mos(s, 300, 300, "M1", n, dev, { d: "outp", g: "outn", s: "tail", b: "0" });
-  const m2 = mos(s, 500, 300, "M2", n, dev, { d: "outn", g: "outp", s: "tail", b: "0" }, true);
-  s.wire(m1.at("source"), pt(300, 360), pt(500, 360), m2.at("source"));
-  const i1 = s.put(400, 420, { kind: "isource", name: "I1", wave: dcV(2e-3) }, { p: "tail", n: "0" });
-  s.wire(pt(400, 360), i1.at("p"));
-  s.gnd(i1.at("n"));
-  // The tank: an inductor and a loss resistor from the supply to each side, a capacitor across.
-  const l1 = s.put(300, 200, { kind: "ind", name: "L1", value: 2e-9 }, { p: "vdd", n: "outp" });
-  const r1 = s.put(240, 200, { kind: "res", name: "R1", value: 500 }, { p: "vdd", n: "outp" });
-  const l2 = s.put(500, 200, { kind: "ind", name: "L2", value: 2e-9 }, { p: "vdd", n: "outn" });
-  const r2 = s.put(560, 200, { kind: "res", name: "R2", value: 500 }, { p: "vdd", n: "outn" });
-  for (const x of [l1, r1, l2, r2]) s.vdd(x.at("p"));
-  s.wire(r1.at("n"), l1.at("n"), m1.at("drain"));
-  s.wire(r2.at("n"), l2.at("n"), m2.at("drain"));
-  // A differential varactor (gates on the tank, well on VTUNE) takes about 0.4 pF of the 1 pF.
+  // Complementary cross-coupled pairs (NMOS under, PMOS over the tank): each output swings between
+  // the rails, so no device stands more than the supply. An NMOS pair alone on a tank tied to the
+  // supply swings its drains up to twice the supply, past the devices' rating.
+  const cm = r3(vdd / 2);
   const vk = varactorOf(pdk);
-  const ct = s.put(400, 250, { kind: "cap", name: "CT", value: vk ? 0.6e-12 : 1e-12 }, { p: "outp", n: "outn" }, { rot: 3 });
-  s.wire(pt(300, 250), ct.at("p"));
-  s.wire(ct.at("n"), pt(500, 250));
+  // The supply and the tuning source start at their levels too: a uic run starts every node without
+  // an .ic at 0 V, and a source stepping up at once kicks the tank.
+  const ic = [{ net: "outp", value: r3(cm + 0.15) }, { net: "outn", value: r3(cm - 0.15) }, { net: supplyNetName(pdk.defaultSupply, pdk), value: vdd }, ...(vk ? [{ net: "vtune", value: vdd }] : [])];
+  const s = new Sheet(base(name, { tran: true, stop: 20e-9, step: 2e-12, op: false, uic: true, ic, hb: { on: false, f1: 2.5e9, harmonics: 7, oscillator: true, oscNode: "outp" } }), pdk);
+  // About a third of the supply each side, in the current-limited regime: I·R = 0.5 mA/V·vdd · 1 kΩ.
+  const itail = Math.round(5 * vdd) / 10 * 1e-3;
+  const pd = sized(p, { w: 10, l: "min", m: 4 });
+  const nd = sized(n, { w: 10, l: "min", m: 2 });
+  const m3 = mos(s, 300, 220, "M3", p, pd, { d: "outp", g: "outn", s: "vdd", b: "vdd" });
+  const m4 = mos(s, 500, 220, "M4", p, pd, { d: "outn", g: "outp", s: "vdd", b: "vdd" }, true);
+  s.vdd(m3.at("source"));
+  s.vdd(m4.at("source"));
+  const m1 = mos(s, 300, 420, "M1", n, nd, { d: "outp", g: "outn", s: "tail", b: "0" });
+  const m2 = mos(s, 500, 420, "M2", n, nd, { d: "outn", g: "outp", s: "tail", b: "0" }, true);
+  s.wire(m3.at("drain"), m1.at("drain"));
+  s.wire(m4.at("drain"), m2.at("drain"));
+  s.wire(m1.at("source"), pt(300, 480), pt(500, 480), m2.at("source"));
+  const i1 = s.put(400, 540, { kind: "isource", name: "I1", wave: dcV(itail) }, { p: "tail", n: "0" });
+  s.wire(pt(400, 480), i1.at("p"));
+  s.gnd(i1.at("n"));
+  // The tank between the outputs: two inductors in series, each with its loss resistor across it,
+  // and a capacitor.
+  const ct = s.put(400, 280, { kind: "cap", name: "CT", value: vk ? 0.6e-12 : 1e-12 }, { p: "outp", n: "outn" }, { rot: 3 });
+  s.wire(pt(300, 280), ct.at("p"));
+  s.wire(ct.at("n"), pt(500, 280));
+  const l1 = s.put(360, 320, { kind: "ind", name: "L1", value: 2e-9 }, { p: "outp", n: "mid" }, { rot: 3 });
+  const l2 = s.put(440, 320, { kind: "ind", name: "L2", value: 2e-9 }, { p: "mid", n: "outn" }, { rot: 3 });
+  const r1 = s.put(360, 360, { kind: "res", name: "R1", value: 500 }, { p: "outp", n: "mid" }, { rot: 3 });
+  const r2 = s.put(440, 360, { kind: "res", name: "R2", value: 500 }, { p: "mid", n: "outn" }, { rot: 3 });
+  s.wire(pt(300, 320), l1.at("p"));
+  s.wire(l1.at("n"), l2.at("p"));
+  s.wire(l2.at("n"), pt(500, 320));
+  s.wire(pt(300, 360), r1.at("p"));
+  s.wire(r1.at("n"), r2.at("p"));
+  s.wire(r2.at("n"), pt(500, 360));
+  s.wire(pt(400, 320), pt(400, 360));
+  // A differential varactor (gates on the tank, well on VTUNE) takes about 0.4 pF of the 1 pF.
   if (vk) {
-    const cv = s.put(400, 130, { kind: "device", name: "CV1", device: vk.id, params: sized(vk, { w: 1e9, l: 1e9, m: 2, nx: 1e9 }) }, { plus: "outp", minus: "outn", bulk: "vtune", substrate: "0" }, { rot: 1, bodyByHand: true });
-    s.wire(cv.at("plus"), pt(cv.at("plus").x + 50, cv.at("plus").y));
-    s.label(pt(cv.at("plus").x + 50, cv.at("plus").y), "outp");
-    s.wire(cv.at("minus"), pt(cv.at("minus").x - 50, cv.at("minus").y));
-    s.label(pt(cv.at("minus").x - 50, cv.at("minus").y), "outn");
-    const vt = s.put(660, 140, { kind: "vsource", name: "VTUNE", wave: dcV(vdd) }, { p: "vtune", n: "0" });
+    const cv = s.put(400, 100, { kind: "device", name: "CV1", device: vk.id, params: sized(vk, { w: 1e9, l: 1e9, m: 2, nx: 1e9 }) }, { plus: "outp", minus: "outn", bulk: "vtune", substrate: "0" }, { rot: 1, bodyByHand: true });
+    s.wire(cv.at("plus"), pt(cv.at("plus").x + 40, cv.at("plus").y));
+    s.label(pt(cv.at("plus").x + 40, cv.at("plus").y), "outp");
+    s.wire(cv.at("minus"), pt(cv.at("minus").x - 40, cv.at("minus").y));
+    s.label(pt(cv.at("minus").x - 40, cv.at("minus").y), "outn");
+    const vt = s.put(660, 90, { kind: "vsource", name: "VTUNE", wave: dcV(vdd) }, { p: "vtune", n: "0" });
     s.gnd(vt.at("n"));
-    s.wire(cv.at("bulk"), pt(cv.at("bulk").x, 60), pt(vt.at("p").x, 60), vt.at("p"));
+    s.wire(cv.at("bulk"), pt(cv.at("bulk").x, 40), pt(vt.at("p").x, 40), vt.at("p"));
+    s.label(pt(530, 40), "vtune");
   }
   // Cross-coupling by name: each gate sits on the other side's output.
-  s.wire(m1.at("gate"), pt(240, 300));
-  s.wire(m2.at("gate"), pt(560, 300));
-  s.label(pt(240, 300), "outn");
-  s.label(pt(560, 300), "outp");
-  s.label(pt(340, 250), "outp");
-  s.label(pt(460, 250), "outn");
+  s.wire(m3.at("gate"), pt(230, 220));
+  s.wire(m4.at("gate"), pt(570, 220));
+  s.wire(m1.at("gate"), pt(230, 420));
+  s.wire(m2.at("gate"), pt(570, 420));
+  s.label(pt(230, 220), "outn");
+  s.label(pt(570, 220), "outp");
+  s.label(pt(230, 420), "outn");
+  s.label(pt(570, 420), "outp");
+  s.label(pt(340, 280), "outp");
+  s.label(pt(460, 280), "outn");
+  s.label(pt(450, 480), "tail");
   return withSpecs(s.done(), [
     { name: "Oscillation frequency", analysis: "tran", kind: "freq", signal: "outp", from: 8e-9, min: 0.5e9, max: 10e9 },
     { name: "Single-ended swing", analysis: "tran", kind: "pkpk", signal: "outp", from: 8e-9, min: r3(0.1 * vdd) },
@@ -880,7 +909,13 @@ function rfMixer(pdk: Pdk, name: string): Cell {
   const { n } = mosParts(pdk);
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
   const vb1 = r3(Math.max(0.55, 0.4 * vdd));
-  const vb2 = r3(0.75 * vdd);
+  // The LO drive and its bias: the LO's peak into the gate (the port's open-circuit voltage, 0.63 V
+  // at 0 dBm) on top of the bias stays under the gate's rating; a 1.2 V process takes the LO 3 dB
+  // lower, so the bias still leaves the transconductor M1 its VDSAT.
+  const vgsMax = n.ratings.vgsMax ?? pdk.supplies[pdk.defaultSupply].max ?? vdd;
+  const loDbm = vdd < 1.5 ? -3 : 0;
+  const loPeak = 2 * Math.sqrt(2 * 50 * 1e-3 * 10 ** (loDbm / 10));
+  const vb2 = r3(Math.min(0.7 * vdd, vgsMax - loPeak - 0.05));
   const s = new Sheet(base(name, { tran: true, stop: 40e-9, step: 5e-12, op: false, hb: { on: false, f1: 2.4e9, f2: 2.3e9, harmonics: 5 } }), pdk);
   // IF load and the IF capacitor.
   const rl1 = s.put(400, 100, { kind: "res", name: "RL1", value: 1e3 }, { p: "vdd", n: "ifp" });
@@ -912,7 +947,7 @@ function rfMixer(pdk: Pdk, name: string): Cell {
   s.wire(rb1.at("n"), v1.at("p"));
   s.gnd(v1.at("n"));
   // LO in: port 2 through a DC block onto M2; M3's gate is held at the LO bias.
-  const p2 = s.put(200, 260, rfPort("P2", 2, 0, 2.3e9), { p: "loin", n: "0" });
+  const p2 = s.put(200, 260, rfPort("P2", 2, loDbm, 2.3e9), { p: "loin", n: "0" });
   const clo = s.put(300, 220, { kind: "cap", name: "CLO", value: 5e-12 }, { p: "loin", n: "lop" }, { rot: 3 });
   s.wire(p2.at("p"), pt(200, 220), clo.at("p"));
   s.gnd(p2.at("n"));

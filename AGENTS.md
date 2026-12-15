@@ -1283,6 +1283,20 @@ in a pad ring and in a harness; `--circuits` picks some); `laidOutCircuit` (`cor
 keeps a chip's or harness's core devices and its placed blocks. A difference that stays is listed in
 `KNOWN_DIFFERENCES` with why (Magic counting a SKY130 MIM's top plate strap over its bottom plate).
 
+Lint corpus: `test/lint-corpus-engine.test.ts` (in `npm run test:engine`) holds the checks, the analog
+lint and the motif detector to every starter template, a five-transistor OTA in unity gain and a
+clocked inverter on every PDK: no check or lint warning on any of them (an ideal part inside the cell
+aside), the motifs each is built of and none it is not (`TEMPLATE_MOTIFS`, `NOT_MOTIFS`); and to
+one-fault variants, each of which must raise the rule it breaks (a mismatched pair, a mirror of two
+lengths, an NMOS bulk off ground, an NMOS bulk on the supply, an input too low for the tail's
+headroom, a floating gate, an input below ground, an overdriven gate in a transient). A starter that the lint flags is fixed in the template, not waived: the LC VCO is a
+complementary pair so its tank swings between the rails. The motif detector (`detectAnalogMotifs`
+in `core/agent-motifs.ts`; `test/analog-motifs.test.ts`) reads a current probe as a wire, passives
+in series on a net nothing else touches as one branch (a Miller capacitor with its nulling
+resistor; a package passive by its two terminals, not its substrate), an NMOS-PMOS cross pair only when neither device is in a pair of its own kind, a passive
+across a cross-coupled pair as its load rather than feedback, and a device with its gate on its own
+drain as half of a pair (a unity-gain buffer's inverting input) unless it is a mirror's diode (a
+copy on its gate and source), and two diodes on one node as no pair, as the lint's `diffpair-size` does.
 
 ## Review tools, run history, testbenches, E2EE live sessions
 
@@ -1416,9 +1430,14 @@ is refused) is written `dc V pwl(0 0 t V)` (`SourceInstance.ramp`, set in `toCir
 before the supply) and the operating point, DC, AC and noise keep the level, and a supply corner or
 sweep moves both. A start-up test is that, not `uic`,
 whose start is not physical (every node without an `.ic`, the supply too, starts at 0 V): the lint
-reports a transient SOA peak in the first steps of a `uic` run as a warning that says so, unless
+reports a transient SOA peak in the start of a `uic` run (its first 1 % of time, at least three
+samples, however finely the simulator stepped there: `startEnd`) as a warning that says so, unless
 the rest of the run overstresses on its own (`peak` in `core/analog-lint.ts`); a PWL on a supply net drawn by hand is a rail at its final
-level. The lint finds self-biased loops and their start-up injectors before the saturation rule, so
+level. Each transient SOA finding on a MOS terminal pair (`soa-tran-vgs` … `vsb`) says how long the stress
+lasts (`overFor`, from the end of a uic run's start): a peak under the error margin that stays over
+the rating for less than 1 % of the run is a brief overshoot (info), as
+Spectre's device checks take a duration; past the margin it counts however brief
+(`test/lint-transient-soa.test.ts`). The lint finds self-biased loops and their start-up injectors before the saturation rule, so
 the transistor driving an injector's gate (the start-up's switch, in triode by design) is info, and
 neither it nor the injector counts as a mirror copy (`startupDevice`). A current source in triode at
 the operating point only because the switch its current flows through is off there (a charge pump's)

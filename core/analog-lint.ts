@@ -8,6 +8,7 @@
 // PDK-agnostic: voltage limits come from each device's ratings and supply domain in the
 // PDK package; nothing here names a specific PDK. Pure: runs in the UI and in Node.
 
+import { eng } from "./format.ts";
 import { LAYER, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { resolveValue, type Circuit, type DeviceInstance, type SourceInstance } from "./netlist.ts";
 import { CUTOFF_CURRENT, mosRegion, opPlan, readOp, type OpValues } from "./oppoint.ts";
@@ -121,6 +122,7 @@ interface Mos {
 
 const lc = (s: string) => s.toLowerCase();
 const fmtV = (v: number) => `${Number(v.toPrecision(3))} V`;
+const fmtTime = (s: number) => eng(s, "s", 3);
 
 function pinNet(flat: FlatDevice, dev: PdkDevice, role: string): string | null {
   const pin = dev.pins.find((p) => p.role === role);
@@ -630,14 +632,39 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     // too, starts at 0 V, and the first steps jump to reconcile them. A peak there is the start,
     // not the circuit, so it is a warning that says so (a power-up is tested with a supply ramp).
     const uic = input.circuit.analyses.some((a) => a.type === "tran" && a.uic);
-    // The peak to judge against `lim`: in a uic run whose peak is in the first steps, the rest of
-    // the run is judged on its own first, so a real overstress later is reported as one.
+    // The start: the first three steps, or the first 1 % of the run when the simulator took many
+    // tiny steps there (it does at t = 0, reconciling the nodes), whichever is longer.
+    const t0 = tr.time[0], span = tr.time[tr.time.length - 1] - t0;
+    const startTime = Math.max(tr.time[Math.min(2, tr.time.length - 1)], t0 + 0.01 * span);
+    let startEnd = 0;
+    while (startEnd < tr.time.length && tr.time[startEnd] <= startTime) startEnd++;
+    // The peak to judge against `lim`: in a uic run whose peak is in the start, the rest of the run
+    // is judged on its own first, so a real overstress later is reported as one.
     const peak = (a: string | null, b: string | null, lim: number, skip?: (i: number) => boolean) => {
       const all = peakFrom(a, b, 0, skip);
-      if (!all || !uic || all.i >= 3) return all && { ...all, start: false };
-      const late = peakFrom(a, b, 3, skip);
+      if (!all || !uic || all.i >= startEnd) return all && { ...all, start: false };
+      const late = peakFrom(a, b, startEnd, skip);
       return late && level(late.v, lim) ? { ...late, start: false } : { ...all, start: true };
     };
+    /** How long |v(a) − v(b)| stays above `lim` in all (s), from sample `from` on. */
+    const overFor = (a: string | null, b: string | null, lim: number, from: number, skip?: (i: number) => boolean) => {
+      let total = 0;
+      const above = (i: number) => {
+        const va = at(a, i), vb = at(b, i);
+        return va !== undefined && vb !== undefined && !(skip && skip(i)) && Math.abs(va - vb) > lim;
+      };
+      // Only the intervals after `from`: the run it is judged against starts there.
+      for (let i = from + 1; i < tr.time.length; i++) {
+        const n = (above(i - 1) ? 1 : 0) + (above(i) ? 1 : 0);
+        total += (n / 2) * (tr.time[i] - tr.time[i - 1]);
+      }
+      return total;
+    };
+    // A peak less than the error margin over the rating that stays over it for under 1 % of the
+    // run (a clock edge's kick on an internal node) is an overshoot, not a stress the device
+    // lives with: noted, not warned about. Spectre's device checks take a duration for the same
+    // reason. A larger peak counts however brief.
+    const BRIEF = 0.01;
     const startNote = " The peak is at the first steps of a run that skips the DC operating point (uic), where nodes without an initial condition, the supply included, start at 0 V; it may be that start, not the circuit. Test power-up with a supply ramp instead (Transient → Supply ramp; MCP tran.rampSupplies) and run again.";
     for (const t of mos) {
       const vgsLim = t.dev.ratings.vgsMax ?? domainMax(t.dev);
@@ -658,7 +685,12 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         tranChecked = true;
         const lvl = level(pk.v, lim);
         if (!lvl) continue;
-        const sev: LintSeverity = pk.start ? "warning" : lvl;
+        const from = uic && !pk.start ? startEnd : 0;
+        const over = overFor(a, b, warnF * lim, from, key === "vgb" ? on : undefined);
+        const runSpan = tr.time[tr.time.length - 1] - tr.time[from];
+        const brief = !pk.start && lvl === "warning" && runSpan > 0 && over < BRIEF * runSpan;
+        const sev: LintSeverity = pk.start ? "warning" : brief ? "info" : lvl;
+        const howLong = runSpan > 0 ? ` It is over the rating for ${fmtTime(over)} in all (${+((100 * over) / runSpan).toPrecision(2)} % of the run)${brief ? ", a brief overshoot" : ""}.` : "";
         add({
           severity: sev,
           category: "soa",
@@ -667,7 +699,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
           value: pk.v,
           limit: lim,
           unit: "V",
-          message: `${t.path} (${t.dev.label}): ${label} peaks at ${fmtV(pk.v)} at t = ${Number(pk.t.toPrecision(3))} s during the transient, above the ${fmtV(lim)} rating.`,
+          message: `${t.path} (${t.dev.label}): ${label} peaks at ${fmtV(pk.v)} at t = ${Number(pk.t.toPrecision(3))} s during the transient, above the ${fmtV(lim)} rating.${howLong}`,
           fix: `Limit the overshoot (slower edges, series resistance, clamp diode) or use a device rated above ${fmtV(pk.v)}.${pk.start ? startNote : ""}`,
         });
       }
@@ -689,8 +721,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         // As `peak`: a uic run's first steps are judged apart from the rest of the run.
         let fwd = fwdFrom(0);
         let fwdStart = false;
-        if (fwd && uic && fwd.index < 3) {
-          const late = fwdFrom(3);
+        if (fwd && uic && fwd.index < startEnd) {
+          const late = fwdFrom(startEnd);
           if (late && late.best > 0.4) fwd = late;
           else fwdStart = true;
         }
@@ -780,8 +812,13 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     tails.set(k, [...(tails.get(k) ?? []), t]);
   }
   for (const [k, g] of tails) {
-    // Not halves of a pair: a diode, a MOS capacitor or dummy switch (drain on source), a switch.
-    const pairs = g.filter((t) => t.d !== t.g && t.d !== t.s && !switches(t));
+    // Not halves of a pair: a mirror's diode, a MOS capacitor or dummy switch (drain on source), a
+    // switch. A device with its gate on its own drain and no copy on that gate and source is a
+    // unity-gain buffer's inverting input, and a half of the pair.
+    const mirrorDiode = (t: Mos) => t.d === t.g && mos.some((o) => o !== t && o.kind === t.kind && o.g === t.g && o.s === t.s);
+    const pairs = g.filter((t) => !mirrorDiode(t) && t.d !== t.s && !switches(t));
+    // Diodes alone on a node (bias diodes stacked from it) are no pair: a pair has an input.
+    if (pairs.every((t) => t.d === t.g)) continue;
     const gates = new Set(pairs.map((t) => t.g));
     const drains = new Set(pairs.map((t) => t.d));
     if (pairs.length < 2 || gates.size < 2 || drains.size < 2) continue;

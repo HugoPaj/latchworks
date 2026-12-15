@@ -207,7 +207,7 @@ and the difference is not listed.
 | sky130 | ldo | as generated | 92.6 fF on 3 nets | 0.52–1.40; coupling 1.09–1.91 (3 pairs) | agree |  |
 | sky130 | bandgap | as generated | 29.9 fF on 7 nets | 0.53–1.15; coupling 1.16–1.33 (4 pairs) | agree |  |
 | sky130 | rf_lna | as generated | 26.4 fF on 5 nets | 1.12–1.15; coupling 0.90–1.60 (4 pairs) | agree |  |
-| sky130 | rf_lc_vco | as generated | 27.8 fF on 3 nets | 1.16–1.16; coupling 1.02–1.62 (3 pairs) | agree |  |
+| sky130 | rf_lc_vco | as generated | 50.0 fF on 4 nets | 0.50–1.14; coupling 1.02–1.38 (5 pairs) | agree |  |
 | sky130 | rf_mixer | as generated | 9.3 fF on 6 nets | 1.09–1.28 | agree |  |
 | sky130 | rf_pa | as generated | 33.2 fF on 4 nets | 1.16–1.37; coupling 0.90–1.89 (4 pairs) | agree |  |
 | sky130 | two_blocks | as generated | 19.7 fF on 4 nets | 0.76–1.03; coupling 1.04–1.14 (5 pairs) | agree |  |
@@ -222,7 +222,7 @@ and the difference is not listed.
 | gf180mcu | ldo | as generated | 128.1 fF on 3 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
 | gf180mcu | bandgap | as generated | 83.2 fF on 7 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
 | gf180mcu | rf_lna | as generated | 37.3 fF on 5 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
-| gf180mcu | rf_lc_vco | as generated | 36.2 fF on 3 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
+| gf180mcu | rf_lc_vco | as generated | 64.0 fF on 4 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
 | gf180mcu | rf_mixer | as generated | 11.7 fF on 6 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
 | gf180mcu | rf_pa | as generated | 43.9 fF on 4 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
 | gf180mcu | two_blocks | as generated | 24.6 fF on 4 nets | no reference | no reference | Magic PEX: the PDK ships no Magic tech file |
@@ -237,7 +237,7 @@ and the difference is not listed.
 | ihp-sg13g2 | ldo | as generated | 135.7 fF on 3 nets | 1.01–1.10; coupling 0.77–2.01 (3 pairs) | known difference | Magic's IHP extraction counts each transistor's gate against its own source and drain (its allpoly includes the FET types, so the gate's edges over the active area and the well become coupling), which the transistor model's overlap capacitance already holds; the built-in PEX leaves them to the model. The pairs out of tolerance are the pass PMOS's gate n1 against its source vdd and its drain vout, and so n1's total is low by the same amount; vdd / vout and every net's capacitance to ground agree. |
 | ihp-sg13g2 | bandgap | as generated | 40.5 fF on 7 nets | 0.86–1.11; coupling 0.86–1.26 (4 pairs) | agree |  |
 | ihp-sg13g2 | rf_lna | as generated | 36.0 fF on 5 nets | 0.92–1.08; coupling 0.93–1.58 (4 pairs) | agree |  |
-| ihp-sg13g2 | rf_lc_vco | as generated | 148.9 fF on 4 nets | 0.50–1.10; coupling 0.41–6.42 (5 pairs) | known difference | Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net n1 differs (outn and outp agree). |
+| ihp-sg13g2 | rf_lc_vco | as generated | 185.3 fF on 5 nets | 0.49–1.11; coupling 0.40–2.94 (7 pairs) | known difference | Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net vtune differs (outn and outp agree). |
 | ihp-sg13g2 | rf_mixer | as generated | 11.9 fF on 6 nets | 1.04–1.08; coupling 0.94–0.94 (2 pairs) | agree |  |
 | ihp-sg13g2 | rf_pa | as generated | 46.7 fF on 4 nets | 1.01–1.09; coupling 0.94–1.98 (4 pairs) | agree |  |
 | ihp-sg13g2 | two_blocks | as generated | 25.9 fF on 4 nets | 0.97–1.03; coupling 1.00–1.10 (5 pairs) | agree |  |
@@ -306,9 +306,10 @@ and the difference is not listed.
 | sky130 | rf_lna | n5 | 2.72 | 2.44 | 1.12 |
 | sky130 | rf_lna | n8 | 5.68 | 5.03 | 1.13 |
 | sky130 | rf_lna | vdd | 2.76 | 2.48 | 1.12 |
-| sky130 | rf_lc_vco | n1 | 11.80 | 10.21 | 1.16 |
-| sky130 | rf_lc_vco | outn | 7.96 | 6.84 | 1.16 |
-| sky130 | rf_lc_vco | outp | 8.06 | 6.94 | 1.16 |
+| sky130 | rf_lc_vco | outn | 13.95 | 12.23 | 1.14 |
+| sky130 | rf_lc_vco | outp | 14.72 | 13.00 | 1.13 |
+| sky130 | rf_lc_vco | tail | 8.19 | 7.16 | 1.14 |
+| sky130 | rf_lc_vco | vdd | 13.09 | 26.00 | 0.50 |
 | sky130 | rf_mixer | ifn | 0.99 | 0.88 | 1.12 |
 | sky130 | rf_mixer | ifp | 0.99 | 0.88 | 1.12 |
 | sky130 | rf_mixer | n1 | 0.57 | 0.49 | 1.16 |
@@ -390,10 +391,11 @@ and the difference is not listed.
 | ihp-sg13g2 | rf_lna | n5 | 2.55 | 2.76 | 0.92 |
 | ihp-sg13g2 | rf_lna | n8 | 8.16 | 7.55 | 1.08 |
 | ihp-sg13g2 | rf_lna | vdd | 2.59 | 2.80 | 0.92 |
-| ihp-sg13g2 | rf_lc_vco | n1 | 26.63 | 52.95 | 0.50 |
-| ihp-sg13g2 | rf_lc_vco | n2 | 16.49 | 14.99 | 1.10 |
-| ihp-sg13g2 | rf_lc_vco | outn | 51.69 | 47.27 | 1.09 |
-| ihp-sg13g2 | rf_lc_vco | outp | 54.09 | 49.67 | 1.09 |
+| ihp-sg13g2 | rf_lc_vco | outn | 63.41 | 58.70 | 1.08 |
+| ihp-sg13g2 | rf_lc_vco | outp | 67.15 | 62.47 | 1.07 |
+| ihp-sg13g2 | rf_lc_vco | tail | 10.18 | 9.18 | 1.11 |
+| ihp-sg13g2 | rf_lc_vco | vdd | 18.67 | 18.22 | 1.02 |
+| ihp-sg13g2 | rf_lc_vco | vtune | 25.86 | 52.25 | 0.49 **out of tolerance** |
 | ihp-sg13g2 | rf_mixer | ifn | 1.37 | 1.27 | 1.08 |
 | ihp-sg13g2 | rf_mixer | ifp | 1.37 | 1.27 | 1.08 |
 | ihp-sg13g2 | rf_mixer | n1 | 0.59 | 0.57 | 1.04 |
@@ -488,9 +490,11 @@ and the difference is not listed.
 | sky130 | rf_lna | n4 / n8 | 2.66 | 2.96 | 0.90 |
 | sky130 | rf_lna | n4 / vdd | 0.90 | 0.56 | 1.60 |
 | sky130 | rf_lna | n5 / n8 | 0.90 | 0.56 | 1.60 |
-| sky130 | rf_lc_vco | n1 / outn | 3.61 | 3.53 | 1.02 |
-| sky130 | rf_lc_vco | n1 / outp | 3.41 | 3.33 | 1.02 |
-| sky130 | rf_lc_vco | outn / outp | 1.87 | 1.16 | 1.62 |
+| sky130 | rf_lc_vco | outn / outp | 4.02 | 2.91 | 1.38 |
+| sky130 | rf_lc_vco | outn / tail | 2.17 | 2.14 | 1.02 |
+| sky130 | rf_lc_vco | outn / vdd | 4.84 | 4.35 | 1.11 |
+| sky130 | rf_lc_vco | outp / tail | 1.97 | 1.93 | 1.02 |
+| sky130 | rf_lc_vco | outp / vdd | 5.89 | 5.41 | 1.09 |
 | sky130 | rf_pa | n1 / n5 | 4.56 | 5.07 | 0.90 |
 | sky130 | rf_pa | n1 / vdd | 1.44 | 0.76 | 1.89 |
 | sky130 | rf_pa | n5 / n6 | 1.45 | 0.77 | 1.89 |
@@ -575,11 +579,13 @@ and the difference is not listed.
 | ihp-sg13g2 | rf_lna | n4 / n8 | 4.99 | 5.34 | 0.93 |
 | ihp-sg13g2 | rf_lna | n4 / vdd | 0.84 | 0.53 | 1.58 |
 | ihp-sg13g2 | rf_lna | n5 / n8 | 0.83 | 0.53 | 1.58 |
-| ihp-sg13g2 | rf_lc_vco | n1 / outn | 9.63 | 23.40 | 0.41 **out of tolerance** |
-| ihp-sg13g2 | rf_lc_vco | n1 / outp | 15.72 | 29.48 | 0.53 |
-| ihp-sg13g2 | rf_lc_vco | n2 / outn | 5.85 | 5.86 | 1.00 |
-| ihp-sg13g2 | rf_lc_vco | n2 / outp | 5.89 | 5.92 | 1.00 |
-| ihp-sg13g2 | rf_lc_vco | outn / outp | 22.34 | 3.48 | 6.42 **out of tolerance** |
+| ihp-sg13g2 | rf_lc_vco | outn / outp | 29.10 | 9.90 | 2.94 **out of tolerance** |
+| ihp-sg13g2 | rf_lc_vco | outn / tail | 2.96 | 2.97 | 1.00 |
+| ihp-sg13g2 | rf_lc_vco | outn / vdd | 7.53 | 7.54 | 1.00 |
+| ihp-sg13g2 | rf_lc_vco | outn / vtune | 9.07 | 22.84 | 0.40 **out of tolerance** |
+| ihp-sg13g2 | rf_lc_vco | outp / tail | 3.25 | 3.27 | 0.99 |
+| ihp-sg13g2 | rf_lc_vco | outp / vdd | 8.72 | 8.74 | 1.00 |
+| ihp-sg13g2 | rf_lc_vco | outp / vtune | 15.74 | 29.34 | 0.54 |
 | ihp-sg13g2 | rf_mixer | ifn / n3 | 0.49 | 0.52 | 0.94 |
 | ihp-sg13g2 | rf_mixer | ifp / n3 | 0.49 | 0.52 | 0.94 |
 | ihp-sg13g2 | rf_pa | n1 / n5 | 9.10 | 9.72 | 0.94 |

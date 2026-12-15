@@ -94,7 +94,7 @@ const KNOWN_DIFFERENCES: KnownDifference[] = [
     check: "PEX",
     variant: "as generated",
     reference: "Magic PEX",
-    why: "Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net n1 differs (outn and outp agree).",
+    why: "Magic's IHP extraction counts the varactor's gate area and edges as poly-to-N-well coupling (its allpoly includes the varactor types), which the varactor's own model already holds; the built-in PEX leaves the gate to the model. Only the varactor's bulk net vtune differs (outn and outp agree).",
   },
   {
     pdk: "ihp-sg13g2",

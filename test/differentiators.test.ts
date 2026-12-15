@@ -309,7 +309,7 @@ test("SKY130 → IHP SG13G2 → GF180MCU migration: devices, sizes, supplies, vo
   assert.equal(v.wave!.type, "pulse");
   if (v.wave!.type === "pulse") assert.deepEqual(v.wave!.v2, { supply: "default" });
   const vin = p1.cells[1].parts.find((p) => p.name === "V1")!;
-  assert.ok(vin.wave!.type === "dc" && Math.abs((vin.wave!.v as number) - 0.6) < 1e-9, "0.9 V × 1.2/1.8");
+  assert.ok(vin.wave!.type === "dc" && Math.abs((vin.wave!.v as number) - 0.99 * (1.2 / 1.8)) < 1e-9, "0.99 V × 1.2/1.8");
   assert.ok(report.filter((e) => e.kind === "device").every((e) => e.severity !== "error"));
   assert.ok(warnings.some((w) => /scaled by 0\.6667/.test(w)));
   // Analog lengths are kept, only clamped.
@@ -330,7 +330,7 @@ test("SKY130 → IHP SG13G2 → GF180MCU migration: devices, sizes, supplies, vo
   // Without voltage scaling or aspect-ratio keeping.
   const { project: p3 } = migrateProjectPdk(p0, sky, ihp, { scaleVoltages: false, preserveAspectRatio: false });
   const v3 = p3.cells[1].parts.find((p) => p.name === "V1")!;
-  assert.ok(v3.wave!.type === "dc" && v3.wave!.v === 0.9);
+  assert.ok(v3.wave!.type === "dc" && v3.wave!.v === 0.99);
   const n3 = p3.cells[0].parts.find((p) => p.kind === "device" && p.device === ihp.defaultDevices.nmos)!;
   assert.equal(n3.params!.w, clampParam(findDevice(ihp, "nmos").params.w, wOld));
 });

@@ -138,10 +138,23 @@ interface MosView {
  * one diode-connected), differential pairs (shared tail), cascode stacks, CMOS inverters,
  * cross-coupled pairs and feedback paths.
  */
-export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: string[]; supplies: string[] } = { ground: ["0"], supplies: ["vdd"] }): AnalogMotif[] {
+export function detectAnalogMotifs(all: DigestDevice[], rails: { ground: string[]; supplies: string[] } = { ground: ["0"], supplies: ["vdd"] }): AnalogMotif[] {
   const motifs: AnalogMotif[] = [];
   const railSet = new Set([...rails.ground, ...rails.supplies].map((n) => n.toLowerCase()));
   const isRail = (n: string) => railSet.has(n.toLowerCase());
+  // A current probe (a loop-gain probe in a feedback path) is a wire: its two nets are one, under
+  // the name of its first pin (a rail's when either is one).
+  const alias = new Map<string, string>();
+  const find = (n: string) => {
+    for (let i = 0; alias.has(n) && i < all.length; i++) n = alias.get(n)!;
+    return n;
+  };
+  for (const dv of all) {
+    if (dv.kind !== "iprobe" || !dv.pins.p || !dv.pins.n) continue;
+    const a = find(dv.pins.p), b = find(dv.pins.n);
+    if (a !== b) isRail(b) ? alias.set(a, b) : alias.set(b, a);
+  }
+  const devices = !alias.size ? all : all.filter((dv) => dv.kind !== "iprobe").map((dv) => ({ ...dv, pins: Object.fromEntries(Object.entries(dv.pins).map(([k, v]) => [k, find(v)])) }));
   const gndSet = new Set(rails.ground.map((x) => x.toLowerCase()));
   const supSet = new Set(rails.supplies.map((x) => x.toLowerCase()));
   const mos: MosView[] = [];
@@ -182,15 +195,18 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
     motifs.push({ type: "current_mirror", devices: [ref.name, ...outs.map((o) => o.name)], nets: [ref.g, ...outs.map((o) => o.d)], note: `${ref.kind.toUpperCase()} mirror: ${ref.name} (diode, gate ${ref.g}) → ${ratio}` });
     for (const m of group) inMirror.add(m.name);
   }
-  for (const m of diode) if (!inMirror.has(m.name)) motifs.push({ type: "diode_connected", devices: [m.name], nets: [m.d], note: `${m.name} is diode-connected (gate = drain = ${m.d})` });
 
   // Differential pairs: same kind, same non-rail source, different gates and drains.
+  const mirrorRef = (m: MosView) => m.d === m.g && mos.some((o) => o !== m && o.kind === m.kind && o.g === m.g && o.s === m.s);
   const seenPair = new Set<string>();
+  const inPair = new Set<string>();
   for (let i = 0; i < mos.length; i++)
     for (let j = i + 1; j < mos.length; j++) {
       const a = mos[i], b = mos[j];
       if (a.kind !== b.kind || a.s !== b.s || isRail(a.s) || a.g === b.g || a.d === b.d) continue;
-      if (a.d === a.g || b.d === b.g) continue;
+      // A mirror's diode is no input; a pair device with its gate on its own drain is a unity-gain
+      // buffer's inverting input (its gate on the output it drives).
+      if (mirrorRef(a) || mirrorRef(b) || (a.d === a.g && b.d === b.g)) continue;
       // One's gate on the other's drain is positive feedback (a latch, a Schmitt trigger's
       // hysteresis device), not a pair amplifying a difference of two inputs.
       if (a.g === b.d || b.g === a.d) continue;
@@ -199,8 +215,12 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
       seenPair.add(key);
       const tail = mos.find((t) => t.d === a.s && t !== a && t !== b);
       const matched = a.w !== undefined && a.w === b.w && a.l === b.l;
+      inPair.add(a.name);
+      inPair.add(b.name);
       motifs.push({ type: "diff_pair", devices: [a.name, b.name, ...(tail ? [tail.name] : [])], nets: [a.g, b.g, a.d, b.d, a.s], note: `${a.kind.toUpperCase()} differential pair ${a.name}/${b.name}: inputs ${a.g}/${b.g}, outputs ${a.d}/${b.d}, tail ${a.s}${tail ? ` (tail ${tail.name})` : ""}${matched ? "" : " — sizes differ (offset!)"}` });
     }
+
+  for (const m of diode) if (!inMirror.has(m.name) && !inPair.has(m.name)) motifs.push({ type: "diode_connected", devices: [m.name], nets: [m.d], note: `${m.name} is diode-connected (gate = drain = ${m.d})` });
 
   // Cascodes: drain of one device is the source of another of the same kind, and nothing else uses that node's gate.
   const nodeDeviceCount = new Map<string, number>();
@@ -282,18 +302,27 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
     }
     return null;
   };
-  // Cross-coupled pairs and active loops (gate-drain cycles of two or more stages).
+  // Cross-coupled pairs and active loops (gate-drain cycles of two or more stages). Pairs of one
+  // kind first: in a latch or a complementary VCO of two cross-coupled inverters, the NMOS pair and
+  // the PMOS pair are the motifs, and an NMOS with the opposite PMOS is the same loop again. An
+  // NMOS-PMOS pair is one only when neither device is in a pair of its own kind.
   const loops = new Set<string>();
-  for (const a of mos)
-    for (const b of mos) {
-      if (a === b || a.d === a.g || b.d === b.g) continue;
-      if (a.g === b.d && b.g === a.d) {
+  const crossed = new Set<string>();
+  for (const sameKind of [true, false])
+    for (const a of mos)
+      for (const b of mos) {
+        if (a === b || a.d === a.g || b.d === b.g || (a.kind === b.kind) !== sameKind) continue;
+        if (a.g !== b.d || b.g !== a.d) continue;
         const key = [a.name, b.name].sort().join("|");
         if (loops.has(key)) continue;
         loops.add(key);
+        if (!sameKind && (crossed.has(a.name) || crossed.has(b.name))) continue;
+        crossed.add(a.name);
+        crossed.add(b.name);
         motifs.push({ type: "cross_coupled", devices: [a.name, b.name], nets: [a.d, b.d], note: `Cross-coupled ${a.kind === b.kind ? a.kind.toUpperCase() : "CMOS"} pair ${a.name}/${b.name} (positive feedback: latch / negative resistance)` });
       }
-    }
+  const crossNets = motifs.filter((m) => m.type === "cross_coupled").map((m) => new Set(m.nets));
+  const acrossPair = (a: string, b: string) => crossNets.some((n) => n.size === 2 && n.has(a) && n.has(b));
   for (const start of edges.keys()) {
     for (const nxt of edges.get(start)!) {
       const back = reach(nxt, start);
@@ -303,28 +332,54 @@ export function detectAnalogMotifs(devices: DigestDevice[], rails: { ground: str
       if (loops.has(key)) continue;
       loops.add(key);
       const devs = cyc.slice(0, -1).map((n, i) => via.get(`${n}>${cyc[i + 1]}`) ?? "?");
-      if (devs.length === 2 && motifs.some((m) => m.type === "cross_coupled" && m.devices.every((x) => devs.includes(x)))) continue;
+      if (devs.length === 2 && acrossPair(cyc[0], cyc[1])) continue;
       motifs.push({ type: "feedback", devices: devs, nets: cyc.slice(0, -1), note: `Active loop ${cyc.join(" → ")} through ${devs.join(", ")} (${devs.length % 2 ? "odd stage count: likely oscillator / negative feedback" : "even stage count: latch / positive feedback"})` });
     }
   }
-  // Passive feedback: a resistor or capacitor from a stage output back to its input.
-  const passives = [
-    ...devices.filter((dv) => ["res", "cap", "ind", "resistor", "capacitor"].includes(dv.kind)).map((dv) => ({ name: dv.name, kind: dv.kind, ends: Object.values(dv.pins) })),
-    ...caps.map((c) => ({ name: c.name, kind: "capacitor", ends: [c.g, c.d] })),
+  // Passive feedback: a resistor or capacitor from a stage output back to its input. Passives in
+  // series (joined on a net nothing else touches, a Miller capacitor with its nulling resistor) are
+  // one branch between their outer nets.
+  type Branch = { names: string[]; kinds: string[]; ends: string[] };
+  // A package passive's two terminals; its substrate or well pin (IHP's varactor: w, bn) is no end
+  // of the branch.
+  const passiveEnds = (pins: Record<string, string>) => {
+    const a = pins.p ?? pins.plus, b = pins.n ?? pins.minus;
+    return a !== undefined && b !== undefined ? [a, b] : Object.entries(pins).filter(([k]) => !/^(b|bn|bulk|sub|substrate|w|well)$/i.test(k)).map(([, v]) => v);
+  };
+  let branches: Branch[] = [
+    ...devices.filter((dv) => ["res", "cap", "ind", "resistor", "capacitor", "inductor"].includes(dv.kind)).map((dv) => ({ names: [dv.name], kinds: [dv.kind], ends: passiveEnds(dv.pins) })),
+    ...caps.map((c) => ({ names: [c.name], kinds: ["capacitor"], ends: [c.g, c.d] })),
   ];
-  for (const dv of passives) {
+  for (let joined = true; joined; ) {
+    joined = false;
+    for (const [net, count] of nodeDeviceCount) {
+      if (count !== 2 || isRail(net)) continue;
+      const two = branches.filter((x) => x.ends.length === 2 && x.ends.includes(net));
+      if (two.length !== 2 || two[0] === two[1]) continue;
+      const other = (x: Branch) => x.ends[x.ends[0] === net ? 1 : 0];
+      const merged: Branch = { names: [...two[0].names, ...two[1].names], kinds: [...two[0].kinds, ...two[1].kinds], ends: [other(two[0]), other(two[1])] };
+      branches = [...branches.filter((x) => !two.includes(x)), merged];
+      nodeDeviceCount.delete(net);
+      joined = true;
+      break;
+    }
+  }
+  for (const dv of branches) {
     const ends = dv.ends;
     if (ends.length < 2) continue;
     const [a, b] = ends;
     if (isRail(a) || isRail(b) || a === b) continue;
+    // Across a cross-coupled pair's two outputs: its load (an LC tank, a latch's capacitance).
+    if (acrossPair(a, b)) continue;
     const ab = reach(a, b);
     const ba = reach(b, a);
     const path = ab ?? ba;
     if (!path) continue;
     const out = ab ? b : a;
     const inp = ab ? a : b;
-    const isCap = dv.kind === "cap" || dv.kind === "capacitor";
-    motifs.push({ type: "feedback", devices: [dv.name], nets: [out, inp], note: `${dv.name} feeds ${out} back to ${inp} (${isCap ? (path.length === 2 ? "Miller compensation / capacitive feedback" : "capacitive feedback") : "resistive feedback"})` });
+    const isCap = dv.kinds.some((k) => k === "cap" || k === "capacitor");
+    const name = dv.names.join(" + ");
+    motifs.push({ type: "feedback", devices: dv.names, nets: [out, inp], note: `${name} feeds ${out} back to ${inp} (${isCap ? (path.length === 2 ? "Miller compensation / capacitive feedback" : "capacitive feedback") : "resistive feedback"})` });
   }
   return motifs;
 }
