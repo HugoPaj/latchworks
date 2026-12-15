@@ -39,6 +39,7 @@ import { refBoxOf } from "../core/layout-spatial.ts";
 import { placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { deviceSignoff } from "../core/device-offer.ts";
 import { circuitOf, twoTerminal } from "./layout-fixtures.ts";
+import { chain, everySignedOffBeside, signoffPassives } from "./signoff-circuits.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
 import { createMcpServer, handleJsonRpc, type JsonRpcMessage } from "../tools/mcp-server.ts";
 
@@ -187,42 +188,6 @@ function assertSignedOff(pdk: Pdk, layout: LayoutCell, check: string, rep: Retur
   assert.equal(rep.summary, `${rep.title}: clean; ${expected} finding${expected === 1 ? "" : "s"} inside the foundry's cells, as the package records.`, `${what}: ${rep.note}`);
   assert.equal(rep.clean, true, `${what}: exactly what the package records passes`);
   assert.ok(rep.findings.every((f) => f.foundryRecorded), what);
-}
-
-/** The non-transistor devices a package marks sign-off clean. */
-function signoffPassives(pdk: Pdk) {
-  return pdk.devices.filter((d) => d.kind !== "nmos" && d.kind !== "pmos" && pdk.layout?.devices?.[d.id]?.signoff);
-}
-
-/**
- * A circuit of the given devices in a chain from `from` to `to`; a substrate pin (and a foundry
- * cell's pin that is the substrate, like a vertical PNP's collector) goes to ground.
- */
-function chain(pdk: Pdk, devices: Pdk["devices"], from: string, to: string, params: Record<string, number> = {}): Circuit["instances"] {
-  return devices.map((d, i) => {
-    const junction = pdk.layout?.devices?.[d.id]?.junction;
-    const cellId = pdk.layout?.devices?.[d.id]?.cell;
-    const substrate = new Set((cellId ? pdk.layout?.cells?.[cellId]?.pins ?? [] : []).filter((p) => p.substrate).map((p) => p.name));
-    const ends = [i === 0 ? from : `n${i}`, i === devices.length - 1 ? to : `n${i + 1}`];
-    const conn: Record<string, string> = {};
-    for (const p of d.pins) {
-      if (p.role === "substrate" || p.role === "bulk" || substrate.has(p.name)) conn[p.name] = "0";
-      else if (junction?.other === "substrate" && p.role !== junction.terminal) conn[p.name] = "0";
-      else if (junction?.other === "wellBeside" && p.role === "anode") conn[p.name] = "0"; // the anode is the substrate
-      else conn[p.name] = ends.shift() ?? "0";
-    }
-    return { id: `X${i + 1}`, device: d.id, conn, params: { ...provenParams(pdk, d), ...params } };
-  });
-}
-
-/** For a device signed off except at some values (`signoffExcept`), the first offered value of each such parameter that is proven. */
-function provenParams(pdk: Pdk, d: Pdk["devices"][number]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [k, e] of Object.entries(pdk.layout?.devices?.[d.id]?.signoffExcept ?? {})) {
-    const v = (d.params[k]?.choices ?? []).find((c) => !e.values.includes(c));
-    if (v !== undefined) out[k] = v;
-  }
-  return out;
 }
 
 for (const id of ids) {
@@ -561,27 +526,28 @@ for (const id of ids) {
       }
     });
   }
-  // Every signed-off resistor beside the inverter, filled: the fill keeps clear of the masks the
-  // package writes round them (IHP's SalBlock and pSD, GFil.d; GF180MCU's RES_MK, DPF.8), which no
-  // drawn layer shows. The die steps across one fill pitch, so the fill grid meets the masks at every
-  // phase (on IHP only some phases bring a square within GFil.d's 1.1 µm).
-  const resistors = pdk.devices.filter((d) => d.kind === "resistor" && pdk.layout?.devices?.[d.id]?.signoff);
+  // Every signed-off device beside the inverter, filled: the fill keeps clear of the masks the
+  // package writes round them (IHP's SalBlock and pSD, GFil.d; GF180MCU's RES_MK, DPF.8, and
+  // Dualgate, DCF.6d), which no drawn layer shows, and of the foundry's device cells. The die steps
+  // across one fill pitch, so the fill grid meets them at every phase (on IHP only some phases bring
+  // a square within GFil.d's 1.1 µm). test/fill-rules-engine.test.ts holds the same layouts to the
+  // deck's fill rules at every phase in x and y; this runs the decks on the diagonal.
   const drcDecks = checks.filter((c) => c.kind === "drc");
-  if (densityRules(pdk).some(([, r]) => r.fill) && resistors.length && drcDecks.length) {
-    test(`[${id}] fill beside every resistor (${resistors.map((d) => d.id).join(", ")}); ${drcDecks.map((c) => c.title).join(", ")} clean`, { skip: skip(drcDecks), timeout: 1_800_000 }, () => {
-      const withResistors = { ...circuit, instances: [...circuit.instances, ...resistors.map((d, i) => ({ id: `R${i}`, device: d.id, conn: { p: `r${i}a`, n: `r${i}b`, b: "0" } }))] } as typeof circuit;
-      const l = generateLayoutFromCell(withResistors, { pdk });
+  if (densityRules(pdk).some(([, r]) => r.fill) && drcDecks.length) {
+    const { circuit: beside, devices } = everySignedOffBeside(pdk);
+    test(`[${id}] fill beside every signed-off device (${devices.join(", ")}); ${drcDecks.map((c) => c.title).join(", ")} clean`, { skip: skip(drcDecks), timeout: 3_600_000 }, () => {
+      const l = generateLayoutFromCell(beside, { pdk });
       assert.deepEqual(runDrc(l), [], "built-in DRC before fill");
-      const b = l.bbox, cx = Math.round((b.x1 + b.x2) / 2000) * 1000, cy = Math.round((b.y1 + b.y2) / 2000) * 1000;
+      const b = l.bbox;
       const pitch = Math.max(...densityRules(pdk).map(([, r]) => (r.fill ? r.fill.size + r.fill.spacing : 0)));
       for (let d = 0; d < pitch; d += 500) {
-        const r = addFill(l, pdk, { area: { x1: cx - 80_000 + d, y1: cy - 80_000 + d, x2: cx + 80_000 + d, y2: cy + 80_000 + d } });
+        const r = addFill(l, pdk, { area: { x1: b.x1 - 20_000 + d, y1: b.y1 - 20_000 + d, x2: b.x2 + 20_000 + d, y2: b.y2 + 20_000 + d } });
         assert.deepEqual(runDrc(r.layout), [], `built-in DRC after fill (shift ${d} nm)`);
         for (const c of drcDecks) {
-          const job = buildSignoffJob(c.check, { pdk, layout: r.layout, circuit: withResistors });
+          const job = buildSignoffJob(c.check, { pdk, layout: r.layout, circuit: beside });
           const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
           assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
-          assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message} at ${JSON.stringify(f.bbox)}`), [], `${c.title}, shift ${d} nm: ${rep.summary}`);
+          assertSignedOff(pdk, r.layout, c.check, rep, `${c.title}, shift ${d} nm`);
         }
       }
     });

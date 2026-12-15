@@ -536,10 +536,19 @@ stepped windows against the package's `layout.density` limits, with a fix per fi
 built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it on the
 package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry device cell, such
 as a bipolar transistor, and `fill.keepoutMasks` from the masks the package writes around devices,
-`derivedMaskShapes`: GF180MCU's poly fill 19.7 µm and active fill 3.5 µm from RES_MK, DPF.8 and DCF.8a; IHP's
+`derivedMaskShapes`: GF180MCU's poly fill 19.7 µm and active fill 3.5 µm from RES_MK, DPF.8 and DCF.8a, and
+both from Dualgate, LVPWELL and DNWELL, DPF.6 and DCF.6; IHP's
 poly fill 1.1 µm from the SalBlock and pSD round its resistors and the nBuLay of its varactor, GFil.d and
-GFil.e, active fill 1 µm from nBuLay, AFil.d; the engine test fills beside every signed-off resistor at
-every phase of the fill grid and runs the DRC decks). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
+GFil.e, active fill 1 µm from nBuLay, AFil.d). `test/fill-rules-engine.test.ts` reads the fill rules from
+the installed KLayout DRC deck itself (`deckFillRules` in `test/deck-fill-rules.ts`: the decks' layer
+definitions, joins, values and loops; a rule it cannot follow fails the test) and holds the package to
+them: every layer a rule names that the package writes, drawn or a derived mask, has a keep-out at
+least the rule's distance (so fill meets it by construction, not by where its grid falls), and fill
+beside every signed-off device (`everySignedOffBeside` in `test/signoff-circuits.ts`) at every phase of
+its grid in x and y, 250 nm steps, keeps every rule's distance on the flattened GDS the decks get
+(`fillViolations`), and breaks one without the mask keep-outs. The "fill beside every signed-off
+device" test in `test/signoff-engine.test.ts` runs the real DRC decks on the same layout at each
+500 nm step of the diagonal. The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
 its limits are the whole chip's; on a chip with its pad ring `cli signoff` runs it, and without fill its note

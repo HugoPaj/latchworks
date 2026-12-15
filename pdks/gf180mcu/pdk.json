@@ -3620,6 +3620,9 @@
             "NWELL": 1300
           },
           "keepoutMasks": {
+            "DNWELL": 4000,
+            "Dualgate": 1300,
+            "LVPWELL": 1300,
             "RES_MK": 3500
           }
         }
@@ -3644,6 +3647,9 @@
             "NWELL": 1000
           },
           "keepoutMasks": {
+            "DNWELL": 2000,
+            "Dualgate": 1000,
+            "LVPWELL": 1000,
             "RES_MK": 19700
           }
         }
