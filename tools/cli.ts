@@ -697,7 +697,9 @@ async function cmdSignoff(a: Args, io: Io): Promise<number> {
     const reports = await runDecks(buildSignoffJobs(checks.map((c) => c.check), { pdk, layout, circuit }), pdk, minutes * 60_000, a);
     if (drc.length || !lvs.clean || reports.some((r) => r.status === "failed" || (r.status === "ran" && !r.clean))) failing = true;
     if (reports.some((r) => r.status === "missing")) missing = true;
-    const note = signoffCoverageNote(pdk, layout);
+    // A die short of a density minimum with no fill: the deck's fix names the app's Fill; here it is a flag.
+    const unfilled = !a.flags.fill && !layout.shapes.some((s) => s.role === "fill") && reports.some((r) => all.find((c) => c.check === r.check)?.kind === "density" && r.status === "ran" && !r.clean);
+    const note = [signoffCoverageNote(pdk, layout), unfilled ? `The layout has no dummy fill: run again with --fill, or "density <project> --fill --save" to keep the fill in the layout.` : null].filter(Boolean).join(" ") || null;
     out.push({ cell: cell.name, devices, builtin: { drc: drc.length, lvs: lvs.clean, lvsVerdict: lvs.verdict, lvsSummary: lvs.summary, noLayout: lvs.unlaid.chip.map((p) => ({ id: p.id, what: p.what, fix: p.fix })) }, note, reports });
     if (!a.flags.json) {
       io.out.push(`${cell.name}: ${devices} devices`);
@@ -795,7 +797,7 @@ function cmdDensity(a: Args, io: Io): number {
       file = safeExportPath(root, `${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell"}${filled ? "-filled" : ""}.gds`);
       writeFileSync(file, exportGds(filled?.layout ?? finishLayout(drawn, pdk, a), { pdk }));
     }
-    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}), saved: saved.has(cell) });
+    out.push({ cell: cell.name, area: report.area, layers: report.layers, findings: report.findings, summary: report.summary, ...(report.unread.length ? { unread: report.unread } : {}), ...(filled ? { fill: { added: filled.added, notes: filled.notes, summary: filled.summary } } : {}), ...(file ? { file } : {}), saved: saved.has(cell) });
     if (!a.flags.json) {
       io.out.push(`${cell.name}: ${((report.area.x2 - report.area.x1) / 1000).toFixed(1)} × ${((report.area.y2 - report.area.y1) / 1000).toFixed(1)} µm`);
       if (filled) {
@@ -829,7 +831,7 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
     throw new UsageError(`No testbench called "${want}". Testbenches: ${[...new Set(picked.flatMap((c) => listTestbenches(c).map((t) => t.name)))].join(", ")}.`);
   }
   const benches = picked.flatMap((c) => cellPerTestbench(c).filter((t) => (!want || t.name === want) && t.cell.specs?.measurements.length).map((t) => ({ ...t, several: listTestbenches(c).length > 1 })));
-  if (!benches.length) throw new UsageError("No cell has measurements to verify. Add specs in the Specs panel first.");
+  if (!benches.length) throw new UsageError("No cell has measurements to verify. Add specs to a cell first (the Specs panel in the app, set_specs for an agent), then verify again.");
   const results: { cell: string; testbench: string; engine: SimulatorEngine; verdict: string; tone: string; runs: number; yield: number; rows: unknown[]; viewConfig?: Record<string, string>; notes?: string[] }[] = [];
   let failing = false;
   let missingEngine = false;
@@ -915,9 +917,16 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
   const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
   if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
   const outRoot = resolve(out);
-  mkdirSync(outRoot, { recursive: true });
   const cells = format === "tapeout" && typeof a.flags.cell !== "string" ? [tapeoutTopCell(project)] : pickCells(project, a.flags.cell);
+  // CACE parameters are the specs: a cell without any has nothing to write (refused before the folder is made).
+  const withSpecs = (c: Cell) => listTestbenches(c).some((t) => t.specs?.measurements.length);
+  if (format === "cace" && !cells.some(withSpecs))
+    throw new UsageError(typeof a.flags.cell === "string"
+      ? `${a.flags.cell} has no specs to write as CACE parameters. Add specs to it first (the Specs panel in the app, set_specs for an agent), then export again.`
+      : "No cell has specs to write as CACE parameters. Add specs to a cell first (the Specs panel in the app, set_specs for an agent), then export again.");
+  mkdirSync(outRoot, { recursive: true });
   const written: string[] = [];
+  const prechecks: { cell: string; pass: boolean; summary: string; failed: { id: string; label: string; detail: string }[] }[] = [];
   const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
   for (const cell of cells) {
     if (format === "spice") {
@@ -997,8 +1006,10 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
         written.push(f);
       }
       if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
+      // The bundle is written either way; with --json a script sees the precheck too.
+      prechecks.push({ cell: cell.name, pass: bundle.precheck.pass, summary: bundle.precheck.summary, failed: bundle.precheck.items.filter((x) => x.status === "fail").map(({ id, label, detail }) => ({ id, label, detail })) });
     } else {
-      if (!listTestbenches(cell).some((t) => t.specs?.measurements.length) && typeof a.flags.cell !== "string") continue;
+      if (!withSpecs(cell)) continue;
       const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
       writeFileSync(f, toCaceYaml(cell, pdk));
       written.push(f);
@@ -1013,7 +1024,7 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
       }
     }
   }
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)] }, null, 2));
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)], ...(prechecks.length ? { precheck: prechecks } : {}) }, null, 2));
   else io.out.push(...[...new Set(written)].map((f) => `wrote ${f}`), `${new Set(written).size} files`);
   return 0;
 }

@@ -119,6 +119,9 @@ export const kindOf = (id: string): KindDef | undefined => KINDS.find((k) => k.i
 /** Names people reach for, by the kind that measures it. */
 const KIND_ALIASES: Record<string, string> = { pp: "pkpk", p2p: "pkpk", peak_to_peak: "pkpk", final: "value", last: "value", avg: "mean", average: "mean", frequency: "freq", f: "freq", settling: "settle", slewrate: "slew", slew_rate: "slew", bw: "bandwidth", phase_margin: "pm", gain_margin: "gm", dcgain: "gain", dc_gain: "gain", i: "current", idd: "current", dc: "op", operating_point: "op" };
 
+/** Names for a net's voltage, which kind measures by the analysis (`measurementProblem`). */
+const VOLTAGE_WORDS = new Set(["voltage", "v", "volts", "node_voltage", "net_voltage", "dc_voltage", "level"]);
+
 /**
  * Why a spec cannot be measured as written (an unknown kind, or one its analysis does not give),
  * with the kind or analysis to use instead; null when it can.
@@ -127,8 +130,10 @@ export function measurementProblem(m: { kind: string; analysis: string }): strin
   const k = kindOf(m.kind);
   if (!k) {
     const key = m.kind.trim().toLowerCase().replace(/[\s-]+/g, "_");
-    const near = (Object.hasOwn(KIND_ALIASES, key) ? KIND_ALIASES[key] : undefined) ?? KINDS.find((x) => x.id === key || x.label.toLowerCase() === m.kind.trim().toLowerCase())?.id;
-    const hint = near === "value" ? ` Use kind "value" with at set to the time (the run's stop time for the end of a transient).` : near ? ` Use kind "${near}" (${kindOf(near)!.label}).` : "";
+    // A net's voltage is read by the analysis: its resting value at the operating point, its value at a time or sweep point otherwise.
+    const voltage = VOLTAGE_WORDS.has(key) ? (m.analysis === "op" ? "op" : m.analysis === "tran" || m.analysis === "dc" ? "value" : undefined) : undefined;
+    const near = (Object.hasOwn(KIND_ALIASES, key) ? KIND_ALIASES[key] : undefined) ?? voltage ?? KINDS.find((x) => x.id === key || x.label.toLowerCase() === m.kind.trim().toLowerCase())?.id;
+    const hint = near === "value" ? (m.analysis === "dc" ? ` Use kind "value" with at set to the sweep point.` : ` Use kind "value" with at set to the time (the run's stop time for the end of a transient).`) : near ? ` Use kind "${near}" (${kindOf(near)!.label}).` : "";
     return `There is no measurement kind "${m.kind}".${hint || ` The kinds are: ${KINDS.map((x) => x.id).join(", ")}.`}`;
   }
   if (!Object.hasOwn(RESULT_LABEL, m.analysis)) return `There is no analysis "${m.analysis}" to measure from. Use one of: ${Object.keys(RESULT_LABEL).join(", ")}.`;

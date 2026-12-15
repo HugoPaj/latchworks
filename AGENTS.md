@@ -475,7 +475,16 @@ package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry
 as a bipolar transistor). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
-its limits are the whole chip's. On a cell mostly under an RF device's keep-out (a coil's own cell), a
+its limits are the whole chip's; on a chip with its pad ring `cli signoff` runs it, and without fill its note
+says to run again with `--fill`. The tapeout precheck's `density` item (`densityItem` in
+`core/digital-flow.ts`) holds a layout that is the whole die (`LayoutCell.chip`) to a foundry density
+deck given in `signoff`, else to the built-in estimate, each layer's worst window named with the fix (draw
+more of a layer the package has no fill for); foundry cells whose GDS is not loaded (`DensityReport.unread`)
+make it a warning; a core alone or a harnessed core is the shuttle's to fill. A foundry cell's own dummy
+fill (the package's fill layers) counts as its layer (`foundryCellGeometry`).
+`unionArea` is a sweep with a segment tree of cover counts (a pad ring's hundreds of thousands of boxes
+per layer). `cli export --format tapeout --json` carries each bundle's precheck (`precheck`: pass, summary,
+the failed items) and still exits 0, the bundle being written; `--format cace` with no specs exits 2. On a cell mostly under an RF device's keep-out (a coil's own cell), a
 density finding and fill's shortfall say the keep-out is why (fill would lower Q) and that the limits are
 the chip's (`mostlyRf` in `core/density.ts`, read from `flattenLayout` since the density view drops
 keep-outs; `rfShare` in `core/fill.ts`). The Density row of the layout workspace's Verify tab (`DensityBody` in

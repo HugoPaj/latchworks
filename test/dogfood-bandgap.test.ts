@@ -161,6 +161,11 @@ test("a spec of an unknown kind, or read from an analysis that does not give it,
   assert.match(measurementProblem({ kind: "final", analysis: "tran" }) ?? "", /kind "value" with at/);
   assert.match(measurementProblem({ kind: "value", analysis: "op" }) ?? "", /use kind "op"/);
   assert.match(measurementProblem({ kind: "zzz", analysis: "tran" }) ?? "", /The kinds are: min, max/);
+  // A net's voltage, by the analysis: its resting value at the operating point, a value at a time otherwise.
+  assert.match(measurementProblem({ kind: "voltage", analysis: "op" }) ?? "", /Use kind "op" \(Resting value\)\./);
+  assert.match(measurementProblem({ kind: "Voltage", analysis: "tran" }) ?? "", /kind "value" with at/);
+  assert.match(measurementProblem({ kind: "v", analysis: "dc" }) ?? "", /kind "value" with at set to the sweep point\./);
+  assert.match(measurementProblem({ kind: "voltage", analysis: "ac" }) ?? "", /The kinds are: min, max/);
   assert.equal(measurementProblem({ kind: "pkpk", analysis: "dc" }), null);
   // Names that are an object's own properties in JavaScript are not kinds or analyses.
   assert.match(measurementProblem({ kind: "constructor", analysis: "tran" }) ?? "", /no measurement kind "constructor"/);

@@ -17,8 +17,10 @@ import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { abstractLef, buildSignoffJob, cellTopBox, klayoutLvsSchematicNetlist, lvsBlackBoxes, lvsSchematicNetlist, readSignoffRun, signoffFoundryCells, type SignoffJob, type SignoffRun } from "../core/signoff.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
+import { addFill } from "../core/fill.ts";
+import { densityReport } from "../core/density.ts";
 import { buildTapeoutBundle, padRingChipSpice } from "../core/tapeout.ts";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
@@ -530,7 +532,7 @@ test("a chip's tapeout netlist holds its pad ring: the core as its own subcircui
   assert.match(spice, new RegExp(`^\\.subckt ${coreName} (\\S+ )*0( |$)`, "m"), "the SPICE gives Netgen the ground as a port");
 });
 
-test("the tapeout precheck reads the shuttle's pad and seal ring rules: a chip passes on IHP's MPW, a core alone fails, a ring on a shuttle that provides one fails", () => {
+test("the tapeout precheck reads the shuttle's pad and seal ring rules and the die's density: a chip without fill fails on IHP's MPW, fill clears what it can, a core alone fails, a ring on a shuttle that provides one fails", () => {
   const chip = generatePadRing(core, ihp, { pads: suggestPads(core, ihp) }).layout;
   const lvs = runLvs(circuit, chip, { pdk: ihp });
   const item = (r: ReturnType<typeof runTapeoutPrecheck>, id: string) => r.items.find((i) => i.id === id)!;
@@ -539,7 +541,38 @@ test("the tapeout precheck reads the shuttle's pad and seal ring rules: a chip p
   assert.equal(item(onMpw, "sealring").status, "pass");
   assert.equal(item(onMpw, "power").status, "pass", item(onMpw, "power").detail);
   assert.match(item(onMpw, "power").detail, /vdd and 0 come in through their pads/);
-  assert.equal(onMpw.pass, true, onMpw.summary);
+  // The die is the submission, so its density is the foundry's to check: without fill every metal is short of it.
+  assert.equal(item(onMpw, "density").status, "fail");
+  assert.match(item(onMpw, "density").detail, /Metal 2 \(Metal2\) [\d.]+ % \(at least 35\.0 %\)/);
+  assert.match(item(onMpw, "density").detail, /add dummy fill \(Verify → Chip finishing → Density, Fill; "density <project> --fill --save"/);
+  assert.equal(onMpw.pass, false);
+  // Fill brings every metal in; the stand-in pad cells hold no Activ, so Diffusion stays short of 35 % here
+  // (the real pads have it: the round-4 chip filled clean on KLayout's deck) and is the one layer named.
+  const filled = addFill(chip, ihp).layout;
+  const onMpwFilled = runTapeoutPrecheck({ template: "ihp-mpw", layout: filled, pdk: ihp, lvs, gds: new Uint8Array(exportGds(filled, { pdk: ihp })) });
+  assert.match(item(onMpwFilled, "density").detail, /^Diffusion \(Activ\) [\d.]+ % \(at least 35\.0 %\): add dummy fill/);
+  assert.doesNotMatch(item(onMpwFilled, "density").detail, /Metal/);
+  const noActiv = { ...ihp, layout: { ...ihp.layout!, density: Object.fromEntries(Object.entries(ihp.layout!.density!).filter(([k]) => k !== "DIFF")) } } as Pdk;
+  const passing = runTapeoutPrecheck({ template: "ihp-mpw", layout: filled, pdk: noActiv, lvs, gds: new Uint8Array(exportGds(filled, { pdk: ihp })) });
+  assert.equal(item(passing, "density").status, "pass", item(passing, "density").detail);
+  assert.equal(passing.pass, true, passing.summary);
+  // A foundry density deck given to the precheck decides over the estimate, clean or not.
+  const deck = (clean: boolean) => runTapeoutPrecheck({ template: "ihp-mpw", layout: chip, pdk: ihp, lvs, signoff: [{ check: "density-klayout", status: "ran", clean, summary: clean ? "Density with KLayout: clean." : "Density with KLayout: 7 violations." }] });
+  assert.equal(item(deck(true), "density").status, "pass");
+  assert.match(item(deck(true), "density").detail, /The foundry's density deck passed \(density-klayout\)/);
+  assert.equal(item(deck(false), "density").status, "fail");
+  assert.match(item(deck(false), "density").detail, /^Density with KLayout: 7 violations\. Add dummy fill/);
+  // Without the pad cells' GDS their keep-outs stand in for them: a warning that says so, not a verdict
+  // (the precheck's own GDS export refuses such a die first; a caller that hands its GDS in reaches this).
+  const unloaded = runTapeoutPrecheck({ template: "ihp-mpw", layout: chip, pdk: { ...ihp, id: "ihp-unloaded" } as Pdk, lvs, gds: new Uint8Array(exportGds(chip, { pdk: ihp })) });
+  assert.equal(item(unloaded, "density").status, "warn", item(unloaded, "density").detail);
+  assert.match(densityReport(chip, { ...ihp, id: "ihp-unloaded" } as Pdk).summary, / Estimated without the foundry GDS of sg13g2_\w+.* \(their keep-outs stood in\): install the package's data \(npm run setup\)/);
+  assert.match(item(unloaded, "density").detail, /by the estimate, but the foundry GDS of sg13g2_\w+.* is not loaded, so their keep-outs stood in for them: install the package's data \(npm run setup\)/);
+  // A sparse layer the package describes no fill for: draw more of it, not "add dummy fill".
+  const noPolyFill = { ...ihp, layout: { ...ihp.layout!, density: { ...ihp.layout!.density!, POLY: { ...ihp.layout!.density!.POLY!, fill: undefined } } } } as Pdk;
+  const polyOnly = runTapeoutPrecheck({ template: "ihp-mpw", layout: chip, pdk: noPolyFill, lvs, gds: new Uint8Array(exportGds(chip, { pdk: ihp })) });
+  assert.match(item(polyOnly, "density").detail, /: add dummy fill .*, and draw more Poly/, "the other layers still take fill");
+  assert.match(item(polyOnly, "density").detail, /draw more Poly \(GatPoly\) \(the package describes no fill for it\)/);
   // The core alone on the same shuttle: IHP's MPW does not supply the rings, so both fail and say what to do.
   const bare = runTapeoutPrecheck({ template: "ihp-mpw", layout: core, pdk: ihp, lvs: runLvs(circuit, core, { pdk: ihp }) });
   assert.equal(item(bare, "padring").status, "fail");
@@ -548,6 +581,7 @@ test("the tapeout precheck reads the shuttle's pad and seal ring rules: a chip p
   assert.equal(item(bare, "sealring").status, "fail");
   assert.match(item(bare, "sealring").detail, /seal ring on \(Layout, Pad Ring/);
   assert.equal(bare.pass, false);
+  assert.equal(item(bare, "density"), undefined, "a core alone is no die: its density is the chip's to meet");
   assert.match(bare.summary, /Pad ring, Seal ring around the die/);
   // Where it depends on the run (wafer.space's seal ring is "ask") the missing ring stays a warning.
   const onWs = runTapeoutPrecheck({ template: "waferspace", layout: core, pdk: ihp, lvs: runLvs(circuit, core, { pdk: ihp }) });
@@ -594,6 +628,24 @@ test("cli padring: plans, checks and saves the chip, export uses it, --remove pu
     const exp = await runCli(["export", dir, "--format", "gds", "--out", join(dir, "exp")]);
     assert.equal(exp.code, 0, exp.stderr);
     assert.ok(readGds(new Uint8Array(readFileSync(join(dir, "exp", "inverter.gds")))).cells.some((c) => c.name === chip!.name), "export writes the saved chip");
+    // The tapeout bundle is written either way; its JSON carries the precheck, here the die's density without fill.
+    const tape = await runCli(["export", dir, "--format", "tapeout", "--out", join(dir, "tape"), "--json"]);
+    assert.equal(tape.code, 0, tape.stderr);
+    const pre = JSON.parse(tape.stdout).precheck;
+    assert.equal(pre.length, 1);
+    assert.equal(pre[0].pass, false);
+    assert.deepEqual(pre[0].failed.map((f: { id: string }) => f.id), ["density"], JSON.stringify(pre[0].failed));
+    // No specs: CACE has nothing to write and says how to add them; verify says the same.
+    const cace = await runCli(["export", dir, "--format", "cace", "--out", join(dir, "cace")]);
+    assert.equal(cace.code, 2);
+    assert.match(cace.stderr, /No cell has specs to write as CACE parameters\. Add specs to a cell first \(the Specs panel in the app, set_specs for an agent\)/);
+    const caceCell = await runCli(["export", dir, "--format", "cace", "--cell", "inverter", "--out", join(dir, "cace-cell")]);
+    assert.equal(caceCell.code, 2);
+    assert.match(caceCell.stderr, /^inverter has no specs to write as CACE parameters\. Add specs to it first/);
+    assert.equal(existsSync(join(dir, "cace-cell")), false, "refused before the folder is made");
+    const verify = await runCli(["verify", dir]);
+    assert.equal(verify.code, 2);
+    assert.match(verify.stderr, /set_specs for an agent/);
     const removed = await runCli(["padring", dir, "--remove"]);
     assert.equal(removed.code, 0, removed.stderr);
     assert.equal(readProjectDir(dir).cells[0].layout?.chip, undefined);

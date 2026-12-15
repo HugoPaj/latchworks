@@ -117,6 +117,7 @@ function densityJson(r: DensityReport) {
     findings: r.findings.slice(0, 20).map((f) => ({ layer: f.layer, message: f.message, fix: f.fix })),
     ...(r.findings.length > 20 ? { more: r.findings.length - 20 } : {}),
     summary: r.summary,
+    ...(r.unread.length ? { unread: r.unread } : {}),
   };
 }
 

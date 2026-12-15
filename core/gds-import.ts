@@ -10,7 +10,7 @@ import { decomposeRectilinear } from "./layout-edit.ts";
 import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
 import { foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
 import { subtract } from "./layout-spatial.ts";
-import { flattenLayout, gdsToLayout, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
+import { flattenLayout, gdsToLayout, isLayer, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
 import type { Pdk } from "./pdk.ts";
 import type { Box, LayoutFoundry } from "./layout.ts";
@@ -368,7 +368,10 @@ export function foundryCellGeometry(pdk: Pdk, f: Pick<LayoutFoundry, "file" | "s
   const hit = f.drawn ? drawnGeometryCache.get(f.drawn) : byStructure!.get(f.structure);
   if (hit) return hit;
   const cells = foundryStructures(pdk.id, f);
-  const flat = toRectangles({ name: "foundry", userUnit: 0.001, dbUnit: 1e-9, cells }, {}, pdk);
+  // Dummy fill the cell already holds counts as its layer's metal for density and fill (the decks count filler layers too).
+  const fill: Record<string, LayerName> = {};
+  for (const [l, r] of Object.entries(pdk.layout?.density ?? {})) if (r.fill?.gds && isLayer(l)) fill[pair(r.fill.gds[0], r.fill.gds[1])] = l;
+  const flat = toRectangles({ name: "foundry", userUnit: 0.001, dbUnit: 1e-9, cells }, fill, pdk);
   const layout = rectilinearView(flattenLayout(gdsToLayout(writeGds(flat.lib), pdk, { cell: f.structure })));
   if (f.drawn) drawnGeometryCache.set(f.drawn, layout);
   else byStructure!.set(f.structure, layout);

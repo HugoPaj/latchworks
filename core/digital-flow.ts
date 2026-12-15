@@ -9,12 +9,13 @@ import { parseVerilog, type ParsedVerilog } from "./verilog.ts";
 import type { Pdk } from "./pdk.ts";
 import { validateGds, type GdsLibrary } from "./gds.ts";
 import { bboxOf, cutBox, deriveRules, exportGds, extractLayout, layoutToGds, newShapeId, runDrc, tapDistanceFor, TIE_REACH_USE, tieShapes, type DrcViolation, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LvsReport } from "./layout.ts";
-import { unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
+import { signoffChecks, unprovenDeviceReasons, type SignoffReport } from "./signoff.ts";
 import { checkChipRing, checkHarnessWiring } from "./chip-ring.ts";
 import { chipCore, padRingSizing } from "./pad-ring.ts";
 import { harnessSubmissionProblems } from "./harness-submission.ts";
 import { macroGroundDomainProblem, type MacroPrecheck } from "./digital-macro.ts";
 import { placedMacros } from "./layout-macro.ts";
+import { densityReport, densityRules } from "./density.ts";
 
 // ---------- standard cells ----------
 
@@ -988,7 +989,7 @@ function expandPins(list: string[]): string[] {
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 
 export interface PrecheckItem {
-  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "harness" | "abstract" | "signoff" | "macros";
+  id: "area" | "drc" | "lvs" | "pins" | "power" | "gds" | "devices" | "name" | "padring" | "sealring" | "harness" | "abstract" | "signoff" | "macros" | "density";
   label: string;
   status: CheckStatus;
   detail: string;
@@ -1023,6 +1024,46 @@ export interface PrecheckOptions {
    * stale or on a second ground domain fails the precheck.
    */
   macroChecks?: MacroPrecheck[];
+}
+
+/**
+ * Layer density over the die, for a layout that is the whole die (a pad ring around the core):
+ * the foundry's density rules are the chip's, so a die short of them is refused at tapeout. A
+ * foundry density deck given to the precheck decides; otherwise the built-in estimate, with each
+ * layer's worst window named. A harnessed core or a bare core is the shuttle's to fill.
+ */
+function densityItem(L: LayoutCell, pdk: Pdk, runs: PrecheckOptions["signoff"]): PrecheckItem | null {
+  if (!L.chip || !densityRules(pdk).length) return null;
+  const label = "Layer density within the foundry's limits";
+  const decks = new Set(signoffChecks(pdk).filter((c) => c.kind === "density").map((c) => c.check));
+  const deck = (runs ?? []).filter((r) => decks.has(r.check) && r.status === "ran");
+  if (deck.length) {
+    const bad = deck.filter((r) => !r.clean);
+    return bad.length
+      ? { id: "density", label, status: "fail", detail: `${bad.map((r) => r.summary).join(" ")} Add dummy fill (Verify → Chip finishing → Density, Fill; "density <project> --fill --save" on the command line, add_fill for an agent), then run the deck and the precheck again` }
+      : { id: "density", label, status: "pass", detail: `The foundry's density deck passed (${deck.map((r) => r.check).join(", ")})` };
+  }
+  const r = densityReport(L, pdk);
+  const unread = r.unread.length ? `the foundry GDS of ${r.unread.slice(0, 4).join(", ")}${r.unread.length > 4 ? ` and ${r.unread.length - 4} more` : ""} is not loaded, so their keep-outs stood in for them` : "";
+  if (!r.findings.length) return { id: "density", label, status: unread ? "warn" : "pass", detail: unread ? `Within limits by the estimate, but ${unread}: install the package's data (npm run setup) or run the foundry's density deck` : `${r.layers.length} layer${r.layers.length === 1 ? "" : "s"} checked over the die` };
+  const worst = new Map<string, (typeof r.findings)[number]>();
+  for (const f of r.findings) {
+    const key = `${f.layer}:${f.bound}`, w = worst.get(key);
+    if (!w || (f.bound === "min" ? f.density < w.density : f.density > w.density)) worst.set(key, f);
+  }
+  const pct = (v: number) => `${(v * 100).toFixed(1)} %`;
+  const layer = (f: (typeof r.findings)[number]) => r.layers.find((l) => l.layer === f.layer);
+  const parts = [...worst.values()].map((f) => `${layer(f)?.title ?? f.layer} ${pct(f.density)} (${f.bound === "min" ? "at least" : "at most"} ${pct(f.limit)})`);
+  const sparse = [...worst.values()].filter((f) => f.bound === "min");
+  const unfillable = sparse.filter((f) => !layer(f)?.canFill).map((f) => layer(f)?.title ?? f.layer);
+  const fix = [
+    sparse.length > unfillable.length ? `add dummy fill (Verify → Chip finishing → Density, Fill; "density <project> --fill --save" on the command line, add_fill for an agent)` : "",
+    unfillable.length ? `draw more ${unfillable.join(" and ")} (the package describes no fill for ${unfillable.length > 1 ? "them" : "it"})` : "",
+    [...worst.values()].some((f) => f.bound === "max") ? `remove fill or slot the wide metal where a layer is too dense` : "",
+  ].filter(Boolean).join(", and ");
+  // Without the foundry cells' geometry the estimate cannot hold the die to the rules: a warning that says why.
+  if (unread) return { id: "density", label, status: "warn", detail: `${parts.join(", ")} by the estimate, but ${unread}: install the package's data (npm run setup) or run the foundry's density deck, then ${fix}` };
+  return { id: "density", label, status: "fail", detail: `${parts.join(", ")}: ${fix}, then run the precheck again` };
 }
 
 /** The pad ring and seal ring items of the precheck: what the shuttle expects against what the layout has. */
@@ -1176,6 +1217,8 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
     items.push({ id: "power", label: "Power rails present", status: pMissing.length ? "fail" : "pass", detail: pMissing.length ? `No ${pMissing.join(" / ")} rail or pin${fix}` : `${want.join(" and ")} rails found` });
   }
   items.push(...finishingItems(template, L, opts.pdk));
+  const density = opts.pdk ? densityItem(L, opts.pdk, opts.signoff) : null;
+  if (density) items.push(density);
   items.push(signoffItem(opts.signoff));
   if (opts.macroChecks?.length) items.push(macroItem(opts.macroChecks));
   else {

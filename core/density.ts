@@ -45,30 +45,50 @@ export interface DensityReport {
   layers: DensityLayer[];
   findings: DensityFinding[];
   summary: string;
+  /**
+   * Foundry cells whose GDS was not loaded, so their keep-out boxes stood in for their geometry
+   * (an over-estimate on those layers, nothing on the others): the report is an estimate there.
+   */
+  unread: string[];
 }
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 
-/** Area covered by the union of `boxes` inside `clip`, nm² (sweep over x, merged y intervals). */
+/**
+ * Area covered by the union of `boxes` inside `clip`, nm²: a sweep over x with a segment tree of
+ * cover counts over the y edges, O(n log n) (a chip with a pad ring holds hundreds of thousands of
+ * boxes per layer).
+ */
 export function unionArea(boxes: Box[], clip: Box): number {
-  const bs = boxes
-    .map((b) => ({ x1: Math.max(b.x1, clip.x1), y1: Math.max(b.y1, clip.y1), x2: Math.min(b.x2, clip.x2), y2: Math.min(b.y2, clip.y2) }))
-    .filter((b) => b.x2 > b.x1 && b.y2 > b.y1);
+  const bs: Box[] = [];
+  for (const b of boxes) {
+    const x1 = Math.max(b.x1, clip.x1), y1 = Math.max(b.y1, clip.y1), x2 = Math.min(b.x2, clip.x2), y2 = Math.min(b.y2, clip.y2);
+    if (x2 > x1 && y2 > y1) bs.push({ x1, y1, x2, y2 });
+  }
   if (!bs.length) return 0;
-  const xs = [...new Set(bs.flatMap((b) => [b.x1, b.x2]))].sort((a, b) => a - b);
-  let area = 0;
-  for (let i = 0; i + 1 < xs.length; i++) {
-    const xa = xs[i], xb = xs[i + 1];
-    const spans = bs.filter((b) => b.x1 <= xa && b.x2 >= xb).map((b) => [b.y1, b.y2] as [number, number]).sort((a, b) => a[0] - b[0]);
-    let covered = 0, cur: [number, number] | null = null;
-    for (const s of spans) {
-      if (!cur || s[0] > cur[1]) {
-        if (cur) covered += cur[1] - cur[0];
-        cur = [s[0], s[1]];
-      } else cur[1] = Math.max(cur[1], s[1]);
+  const ys = [...new Set(bs.flatMap((b) => [b.y1, b.y2]))].sort((a, b) => a - b);
+  const yi = new Map(ys.map((y, i) => [y, i]));
+  const m = ys.length - 1;
+  // Events: x, low and high y index, +1 opening or -1 closing; closings first at one x make no difference to the area.
+  const ev: [number, number, number, number][] = [];
+  for (const b of bs) ev.push([b.x1, yi.get(b.y1)!, yi.get(b.y2)!, 1], [b.x2, yi.get(b.y1)!, yi.get(b.y2)!, -1]);
+  ev.sort((a, b) => a[0] - b[0]);
+  const count = new Int32Array(4 * m), len = new Float64Array(4 * m);
+  const update = (node: number, l: number, r: number, a: number, b: number, v: number): void => {
+    if (b <= l || r <= a) return;
+    if (a <= l && r <= b) count[node] += v;
+    else {
+      const mid = (l + r) >> 1;
+      update(2 * node, l, mid, a, b, v);
+      update(2 * node + 1, mid, r, a, b, v);
     }
-    if (cur) covered += cur[1] - cur[0];
-    area += covered * (xb - xa);
+    len[node] = count[node] > 0 ? ys[r] - ys[l] : r - l === 1 ? 0 : len[2 * node] + len[2 * node + 1];
+  };
+  let area = 0, x = ev[0][0];
+  for (const [ex, a, b, v] of ev) {
+    area += len[1] * (ex - x);
+    x = ex;
+    update(1, 0, m, a, b, v);
   }
   return area;
 }
@@ -208,6 +228,8 @@ export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box }
     : findings.length
       ? `Density: ${findings.length} window${findings.length === 1 ? "" : "s"} out of limits on ${[...new Set(findings.map((f) => LAYER[f.layer].label))].join(", ")}.`
       : `Density: every layer within its limits (${layers.length} layer${layers.length === 1 ? "" : "s"} checked).`;
-  return { area, layers, findings, summary };
+  const unread = [...new Set((flat.opaque ?? []).filter((o) => !foundryCellGeometry(pdk, o.foundry)).map((o) => o.foundry.structure || o.id))].sort();
+  const estimate = unread.length ? ` Estimated without the foundry GDS of ${unread.slice(0, 3).join(", ")}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""} (their keep-outs stood in): install the package's data (npm run setup) for their real geometry.` : "";
+  return { area, layers, findings, summary: summary + (layers.length ? estimate : ""), unread };
 }
 

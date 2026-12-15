@@ -72,6 +72,31 @@ for (const [id, dev, bottom, top] of MIMS) {
   });
 }
 
+test("density: unionArea against a raster on hostile boxes, and in O(n log n) on a chip's worth of them", () => {
+  // Seeded boxes on a 24 × 24 grid: nested, duplicated, touching, zero width or height, inverted, outside the clip.
+  let seed = 7;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  for (let trial = 0; trial < 300; trial++) {
+    const boxes = Array.from({ length: rnd(12) }, () => {
+      const x1 = rnd(30) - 3, y1 = rnd(30) - 3;
+      return { x1, y1, x2: x1 + rnd(14) - 2, y2: y1 + rnd(14) - 2 };
+    });
+    if (trial % 5 === 0 && boxes.length) boxes.push({ ...boxes[0] });
+    const clip = { x1: rnd(6), y1: rnd(6), x2: 18 + rnd(6), y2: 18 + rnd(6) };
+    let raster = 0;
+    for (let x = clip.x1; x < clip.x2; x++)
+      for (let y = clip.y1; y < clip.y2; y++) if (boxes.some((b) => b.x1 <= x && x + 1 <= b.x2 && b.y1 <= y && y + 1 <= b.y2)) raster++;
+    assert.equal(unionArea(boxes, clip), raster, JSON.stringify({ boxes, clip }));
+  }
+  assert.equal(unionArea([], { x1: 0, y1: 0, x2: 10, y2: 10 }), 0);
+  assert.equal(unionArea([{ x1: 0, y1: 0, x2: 10, y2: 10 }], { x1: 20, y1: 20, x2: 30, y2: 30 }), 0);
+  // A pad ring's worth of boxes on one layer (the old sweep filtered every box at every x: minutes here).
+  const many = Array.from({ length: 200_000 }, (_, i) => ({ x1: (i % 500) * 1000, y1: Math.floor(i / 500) * 1000, x2: (i % 500) * 1000 + 700, y2: Math.floor(i / 500) * 1000 + 600 }));
+  const t0 = performance.now();
+  assert.equal(unionArea(many, { x1: 0, y1: 0, x2: 500_000, y2: 400_000 }), 200_000 * 700 * 600);
+  assert.ok(performance.now() - t0 < 5000, `${(performance.now() - t0).toFixed(0)} ms`);
+});
+
 test("density: union area, the cell as the window when it is smaller, and a fix in every finding", () => {
   assert.equal(unionArea([{ x1: 0, y1: 0, x2: 10, y2: 10 }, { x1: 5, y1: 5, x2: 15, y2: 15 }], { x1: 0, y1: 0, x2: 100, y2: 100 }), 175);
   assert.equal(unionArea([{ x1: -5, y1: -5, x2: 5, y2: 5 }], { x1: 0, y1: 0, x2: 10, y2: 10 }), 25);
@@ -167,6 +192,23 @@ test("density and fill see a placed foundry cell's real geometry, not its keep-o
   assert.deepEqual(runDrc(r.layout).filter((v) => v.rule === "keepout"), []);
   const wire = { ...chip, shapes: [...chip.shapes, { id: "w", layer: "MET3" as const, x1: 5_000, y1: 50_000, x2: 15_000, y2: 51_000, net: "a" }] };
   assert.ok(runDrc(wire).some((v) => v.rule === "keepout"), "a wire through the cell is still flagged");
+});
+
+test("dummy fill a foundry cell already holds counts as its layer's metal for density, as the decks count filler layers", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const decl = pdk.layout!.cells!.io_fill20;
+  const [fl, fd] = pdk.layout!.density!.MET2!.fill!.gds;
+  provideFoundryGds(pdk.id, decl.file, writeGds({ name: "standin", userUnit: 0.001, dbUnit: 1e-9, cells: [{ name: decl.structure, boxes: [{ layer: 8, datatype: 0, x1: 0, y1: 0, x2: 10_000, y2: 180_000 }, { layer: fl, datatype: fd, x1: 12_000, y1: 0, x2: 18_000, y2: 90_000 }] }] }));
+  try {
+    const lib = foundryCellLayout(pdk, "io_fill20");
+    const area = { x1: -20_000, y1: -10_000, x2: 40_000, y2: 190_000 };
+    const chip: LayoutCell = { ...lib, name: "top", foundry: undefined, shapes: [{ id: "b", layer: "BOUNDARY", ...area, role: "cell" }], pins: [], ports: [], refs: [{ id: "F1", cell: lib.name, x: 0, y: 0, rot: 0 }], library: { [lib.name]: lib }, bbox: area };
+    const view = densityView(chip, pdk);
+    assert.equal(unionArea(view.shapes.filter((s) => s.layer === "MET2"), chip.bbox), 6_000 * 90_000, "the cell's Metal 2 filler is Metal 2");
+    assert.deepEqual(densityReport(chip, pdk).unread, []);
+  } finally {
+    fillerChip(pdk);
+  }
 });
 
 test("fill keeps the package's clearance from a placed foundry device cell (IHP's bipolar: 1 µm on Metal 1, 4.9 µm on TopMetal1)", () => {

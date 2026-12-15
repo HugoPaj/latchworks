@@ -370,7 +370,7 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   const lvsText = lvs ? lvsVerdictText(lvs) : null;
   const lvsState: { tone: Tone; text: ReactNode } = lvsBusy ? { tone: "run", text: "Checking…" } : lvsText ? { tone: lvsText.tone, text: <span data-lvs-verdict={lvs!.verdict}>{lvsText.badge}</span> } : { tone: "none", text: "Not run" };
   const densityLimits = !!density && density.layers.length > 0;
-  const densityState: { tone: Tone; text: string } = !density || !densityLimits ? { tone: "none", text: "No limits" } : density.findings.length ? { tone: "bad", text: plural(density.findings.length, "density finding") } : { tone: "good", text: "Density within limits" };
+  const densityState: { tone: Tone; text: string } = !density || !densityLimits ? { tone: "none", text: "No limits" } : density.findings.length ? { tone: "bad", text: plural(density.findings.length, "density finding") } : density.unread.length ? { tone: "warn", text: "Estimated without foundry GDS" } : { tone: "good", text: "Density within limits" };
   const decks = checks.map((c) => {
     const r = signoff[c.check]?.cellId === cellId ? signoff[c.check] : undefined;
     return { c, ...deckState(c, r, layout, busy.includes(c.check), waivers) };
