@@ -55,6 +55,13 @@ export function mapSupply(from: Pdk, to: Pdk, key: string | undefined): string {
 
 const tokens = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t && !/^\d+$/.test(t)));
 
+/** A capacitor whose value is tuned by a bias (a MOS varactor): drawn as one, or named one. */
+function isVaractor(pdk: Pdk, d: PdkDevice): boolean {
+  if (d.kind !== "capacitor") return false;
+  const lay = pdk.layout?.devices?.[d.id];
+  return !!(lay?.mosVaractor || lay?.varactorPair) || /varactor|varicap/i.test(`${d.id} ${d.label}`);
+}
+
 /** The device of `to` that best stands in for `dev` of `from`: same kind, same supply domain, similar flavour. */
 export function matchDevice(from: Pdk, to: Pdk, dev: PdkDevice): PdkDevice | null {
   const same = to.devices.filter((d) => d.kind === dev.kind);
@@ -75,6 +82,9 @@ export function matchDevice(from: Pdk, to: Pdk, dev: PdkDevice): PdkDevice | nul
       if (words.has(flavour) !== tokens(`${d.id} ${d.label}`).has(flavour)) s -= 0.5;
     }
     if (d.op) s += 0.25;
+    // A varactor is tuned by its bias and a fixed capacitor is not: neither stands in for the other,
+    // whatever its supply (SKY130's core varactor is IHP's 3.3 V one, not its MIM capacitor).
+    if (isVaractor(from, dev) !== isVaractor(to, d)) s -= 20;
     return s;
   };
   return same.reduce((a, b) => (score(b) > score(a) ? b : a));
@@ -294,10 +304,37 @@ function mapSupplySource(from: Pdk, to: Pdk, name: string | undefined): string |
   return `supply_${mapSupply(from, to, name.slice(7))}`;
 }
 
-function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptions>, report: MigrationEntry[], warnings: string[]): Cell {
-  const vFrom = from.supplies[from.defaultSupply].nominal;
-  const vTo = to.supplies[to.defaultSupply].nominal;
-  const scale = opts.scaleVoltages ? vTo / vFrom : 1;
+/**
+ * The supply a cell runs on: the one its supply symbols (and its blocks', at any depth) name when
+ * they all name one, else the default. Its fixed voltages follow that supply to its counterpart, so a
+ * bandgap on IHP's 3.3 V I/O supply keeps its levels on GF180MCU's 3.3 V core supply.
+ */
+export function cellSupply(cell: Cell, cells: readonly Cell[], pdk: Pdk): string {
+  const keys = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (c: Cell) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    for (const p of c.parts) {
+      if (p.kind === "vdd") keys.add(!p.supply || p.supply === "default" ? pdk.defaultSupply : p.supply);
+      else if (p.kind === "block") {
+        const child = cells.find((x) => x.id === p.cell);
+        if (child) visit(child);
+      }
+    }
+  };
+  visit(cell);
+  const [only] = keys;
+  return keys.size === 1 && pdk.supplies[only] ? only : pdk.defaultSupply;
+}
+
+/** The ratio fixed voltages of a cell on supply `key` are scaled by: its supply's counterpart over it. */
+function supplyRatio(from: Pdk, to: Pdk, key: string): number {
+  return to.supplies[mapSupply(from, to, key)].nominal / from.supplies[key].nominal;
+}
+
+function migrateCell(cell: Cell, cells: readonly Cell[], from: Pdk, to: Pdk, opts: Required<MigrateOptions>, report: MigrationEntry[], warnings: string[]): Cell {
+  const scale = opts.scaleVoltages ? supplyRatio(from, to, cellSupply(cell, cells, from)) : 1;
   const sources = new Set(cell.parts.filter((p) => p.kind === "vsource").map((p) => p.name));
   // Every source by name, case-blind: a signal that names one reads its current, not a node.
   const named = new Set(cell.parts.filter((p) => p.kind === "vsource" || p.kind === "isource" || p.kind === "port").map((p) => p.name.toLowerCase()));
@@ -616,7 +653,7 @@ export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, op
   if (project.pdk.id !== fromPdk.id) warnings.push(`The project says it uses "${project.pdk.id}", not "${fromPdk.id}".`);
   // A block or a view configuration that chose a view migration removed (an extraction of the old
   // layout) falls back to the cell's schematic.
-  const cells = withoutRemovedViews(project.cells, project.cells.map((c) => migrateCell(c, fromPdk, toPdk, o, report, warnings)));
+  const cells = withoutRemovedViews(project.cells, project.cells.map((c) => migrateCell(c, project.cells, fromPdk, toPdk, o, report, warnings)));
   for (const lib of project.libraries ?? []) {
     const old = oldModels(lib.raw, fromPdk, toPdk);
     if (old.length) report.push({ cell: "", part: lib.name, kind: "library", from: old.join(", "), to: "(kept)", changes: [`names ${fromPdk.manifest.name} models: import the subcircuit again for ${toPdk.manifest.name}`], severity: "warning" });
@@ -625,9 +662,16 @@ export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, op
     report.push({ cell: "", part: name, kind: "macro", from: fromPdk.id, to: "(kept)", changes: [`hardened with ${fromPdk.manifest.name}'s standard cells: harden it again on ${toPdk.manifest.name} before placing it`], severity: "warning" });
   const corner = mapCorner(fromPdk, toPdk, project.corner) ?? toPdk.simulator.ngspice.defaultCorner;
   report.push({ cell: "", part: "project", kind: "corner", from: project.corner, to: corner, changes: [], severity: "info" });
-  const vf = fromPdk.supplies[fromPdk.defaultSupply].nominal;
-  const vt = toPdk.supplies[toPdk.defaultSupply].nominal;
-  if (o.scaleVoltages && vf !== vt) warnings.push(`Fixed voltages were scaled by ${Number((vt / vf).toPrecision(4))} (${vf} V → ${vt} V core supply). Review bias voltages before simulating.`);
+  if (o.scaleVoltages) {
+    // One line per supply the cells run on whose voltage changes: what their fixed voltages were scaled by.
+    const keys = [...new Set(project.cells.map((c) => cellSupply(c, project.cells, fromPdk)))];
+    for (const k of keys) {
+      const vf = fromPdk.supplies[k].nominal;
+      const next = mapSupply(fromPdk, toPdk, k);
+      const vt = toPdk.supplies[next].nominal;
+      if (vf !== vt) warnings.push(`Fixed voltages were scaled by ${Number((vt / vf).toPrecision(4))} (${vf} V → ${vt} V ${next} supply). Review bias voltages before simulating.`);
+    }
+  }
   return { project: { ...project, pdk: { id: toPdk.id, version: toPdk.version }, corner, cells }, report, warnings };
 }
 

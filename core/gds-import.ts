@@ -10,7 +10,7 @@ import { decomposeRectilinear } from "./layout-edit.ts";
 import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
 import { foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
 import { subtract } from "./layout-spatial.ts";
-import { flattenLayout, gdsToLayout, isLayer, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
+import { deviceTextAt, flattenLayout, gdsToLayout, packageCellFor, isLayer, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
 import type { Pdk } from "./pdk.ts";
 import type { Box, LayoutFoundry } from "./layout.ts";
@@ -50,6 +50,8 @@ export interface GdsImport {
   regenerated: GdsLayerUse[];
   /** Polygons with slanted edges (kept as true 45° polygon shapes) and slanted paths (stored as rectangle staircases). */
   slanted: number;
+  /** Structures placed as the package's own cells (a foundry cell by its GDS name, a seal ring or bond pad it draws), with how many times each is placed. */
+  packageCells: { structure: string; cell: string; placed: number }[];
   /** Round-ended paths, stored with square ends. */
   roundPaths: number;
   /** Built-in DRC of the imported cell. */
@@ -119,7 +121,7 @@ const isSlanted = (pts: [number, number][]) => pts.some((p, i) => {
 });
 
 /** The library with polygons and paths as the rectangles the editor uses, and `map` applied. */
-function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk): { lib: GdsLibrary; slanted: number; roundPaths: number } {
+function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk, top?: string): { lib: GdsLibrary; slanted: number; roundPaths: number } {
   let slanted = 0;
   let roundPaths = 0;
   const target = (layer: number, datatype: number): [number, number] => {
@@ -127,7 +129,10 @@ function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk)
     const m = to ? maskLayer(pdk, to) : null;
     return m ? m.gds : [layer, datatype];
   };
+  // A cell placed whole as the package's own (gdsToLayout): its own polygons and paths are not counted (the top cell always is, as gdsLayerUse reads it).
+  const scale = lib.dbUnit / 1e-9;
   const cells: GdsCell[] = lib.cells.map((c) => {
+    const count = c.name === top || !packageCellFor(pdk, c, scale);
     const boxes: GdsBox[] = (c.boxes ?? []).map((b) => {
       const [layer, datatype] = target(b.layer, b.datatype);
       return { ...b, layer, datatype };
@@ -137,7 +142,7 @@ function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk)
       const [layer, datatype] = target(p.layer, p.datatype);
       // A slanted (45°) polygon is kept with its true vertices; the layout stores its points.
       if (isSlanted(p.points)) {
-        slanted++;
+        if (count) slanted++;
         polygons.push({ ...p, layer, datatype });
         continue;
       }
@@ -145,9 +150,9 @@ function toRectangles(lib: GdsLibrary, map: Record<string, LayerName>, pdk: Pdk)
     }
     for (const p of c.paths ?? []) {
       const [layer, datatype] = target(p.layer, p.datatype);
-      if (p.pathtype === 1) roundPaths++;
+      if (p.pathtype === 1 && count) roundPaths++;
       const r = pathBoxes(p.points, p.width, p.pathtype);
-      if (r.slanted) slanted++;
+      if (r.slanted && count) slanted++;
       for (const b of r.boxes) boxes.push({ layer, datatype, ...b });
     }
     const texts = (c.texts ?? []).map((t) => {
@@ -174,8 +179,10 @@ export function gdsLayerUse(lib: GdsLibrary, pdk: Pdk, opts: GdsImportOptions = 
   const byName = new Map(lib.cells.map((c) => [c.name, c]));
   const top = opts.cell ?? gdsCells(lib)[0];
   const seen = new Set<string>();
+  // A cell the package declares or draws is placed as the package's own (gdsToLayout): its layers are the package's business.
+  const scale = lib.dbUnit / 1e-9;
   const visit = (name: string) => {
-    if (seen.has(name)) return;
+    if (seen.has(name) || (name !== top && packageCellFor(pdk, byName.get(name), scale))) return;
     seen.add(name);
     for (const r of byName.get(name)?.refs ?? []) visit(r.cell);
   };
@@ -194,7 +201,8 @@ export function gdsLayerUse(lib: GdsLibrary, pdk: Pdk, opts: GdsImportOptions = 
     const c = byName.get(name);
     if (!c) continue;
     for (const s of [...(c.boxes ?? []), ...(c.polygons ?? []), ...(c.paths ?? [])]) note(s.layer, s.datatype, name, false);
-    for (const t of c.texts ?? []) note(t.layer, t.texttype, name, true);
+    // A device's recognition text is kept as drawn, or made again at export (an inductor's): not a lost label.
+    for (const t of c.texts ?? []) if (!deviceTextAt(pdk, t.layer, t.texttype, t.text)) note(t.layer, t.texttype, name, true);
   }
   const unmapped: GdsLayerUse[] = [];
   const regenerated: GdsLayerUse[] = [];
@@ -225,9 +233,10 @@ const overlapsBox = (a: Box, b: Box) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y
 
 /**
  * Marks the diffusion that ties a well or the substrate (role "tap"), which a GDS does not say
- * where the package has no tap layer of its own: diffusion with a contact and no gate over it,
- * of the well's own type (in an N-well, N+: not under P+, and under N+ where the package draws
- * N+; outside, under P+). The tap-distance check counts only marked ties.
+ * where the package has no tap layer of its own: diffusion with a contact, of the well's own type
+ * (in an N-well, N+: not under P+, and under N+ where the package draws N+; outside, under P+) and,
+ * outside a well, no gate over it. N+ in an N-well ties the well under a gate too: a MOS
+ * varactor's diffusion, as extraction reads it. The tap-distance check counts only marked ties.
  */
 export function markTaps(layout: LayoutCell): LayoutCell {
   const of = (l: LayerName) => layout.shapes.filter((s) => s.layer === l);
@@ -236,11 +245,12 @@ export function markTaps(layout: LayoutCell): LayoutCell {
   const inside = (b: Box, p: { x: number; y: number }) => p.x >= b.x1 && p.x <= b.x2 && p.y >= b.y1 && p.y <= b.y2;
   let changed = false;
   const shapes = layout.shapes.map((d) => {
-    if (d.layer !== "DIFF" || d.role || polys.some((p) => overlapsBox(p, d)) || !cuts.some((c) => overlapsBox(c, d))) return d;
+    if (d.layer !== "DIFF" || d.role || !cuts.some((c) => overlapsBox(c, d))) return d;
     const inWell = wells.some((w) => inside(w, centre(d)));
     const underP = pimp.some((x) => inside(x, centre(d)));
     const underN = nimp.some((x) => inside(x, centre(d)));
-    const tie = inWell ? !underP && (underN || !nimp.length) : underP;
+    const gated = polys.some((p) => overlapsBox(p, d));
+    const tie = inWell ? !underP && (underN || !nimp.length) : underP && !gated;
     if (!tie) return d;
     changed = true;
     return { ...d, role: "tap" as const };
@@ -323,21 +333,33 @@ export function importGds(bytes: Uint8Array, pdk: Pdk, opts: GdsImportOptions = 
     if (!LAYER[v] || !maskLayer(pdk, v)) throw new Error(`${v} is not a ${pdk.manifest.name} layout layer. Use one of: ${LAYERS.filter((l) => maskLayer(pdk, l.name)).map((l) => l.name).join(", ")}.`);
   }
   const { unmapped, regenerated } = gdsLayerUse(lib, pdk, { ...opts, cell: top });
-  const flat = toRectangles(lib, opts.map ?? {}, pdk);
+  const flat = toRectangles(lib, opts.map ?? {}, pdk, top);
   const read = markResistorBodies(pinsFromLabels(gdsToLayout(writeGds(flat.lib), pdk, { cell: top, keepUnmapped: true }), pdk), pdk);
   const layout = pdk.layout?.tap ? read : markTaps(read);
   const drc = runDrc(layout);
   const n = layout.shapes.length;
+  const placedCells = new Map<string, { cell: string; placed: number }>();
+  const countPlaced = (l: LayoutCell, seen: string[]) => {
+    for (const r of l.refs ?? []) {
+      const child = l.library?.[r.cell];
+      if (child?.foundry) placedCells.set(r.cell, { cell: child.foundry.cell, placed: (placedCells.get(r.cell)?.placed ?? 0) + 1 });
+      else if (child && !seen.includes(r.cell)) countPlaced(child, [...seen, r.cell]);
+    }
+  };
+  countPlaced(layout, [layout.name]);
+  const packageCells = [...placedCells].map(([structure, v]) => ({ structure, ...v })).sort((a, b) => a.structure.localeCompare(b.structure));
+  const placedTotal = packageCells.reduce((a, f) => a + f.placed, 0);
   const kept = unmapped.reduce((a, u) => a + u.shapes, 0);
   const left = unmapped.reduce((a, u) => a + u.texts, 0);
   const summary = [
     `Imported ${top}: ${n} shape${n === 1 ? "" : "s"}${layout.refs?.length ? `, ${layout.refs.length} placed cell${layout.refs.length === 1 ? "" : "s"}` : ""}`,
+    placedTotal ? `${placedTotal} cell${placedTotal === 1 ? "" : "s"} placed as the package's own (${packageCells.map((f) => (f.placed > 1 ? `${f.structure} ×${f.placed}` : f.structure)).join(", ")})` : "",
     kept ? `${kept} shape${kept === 1 ? "" : "s"} on unmapped layers kept as drawn (not editable)` : "",
     left ? `${left} label${left === 1 ? "" : "s"} on unmapped layers left out` : "",
     flat.slanted ? `${flat.slanted} slanted polygon${flat.slanted === 1 ? "" : "s"} or path${flat.slanted === 1 ? "" : "s"} (polygons kept at their true angles, paths as rectangle staircases)` : "",
     drc.length ? `DRC: ${drc.length} violation${drc.length === 1 ? "" : "s"} (open the DRC list to fix them)` : "DRC clean",
   ].filter(Boolean).join("; ");
-  return { layout, cells, top, unmapped, regenerated, slanted: flat.slanted, roundPaths: flat.roundPaths, drc, summary: `${summary}.` };
+  return { layout, cells, top, unmapped, regenerated, slanted: flat.slanted, packageCells, roundPaths: flat.roundPaths, drc, summary: `${summary}.` };
 }
 
 /**
@@ -371,7 +393,7 @@ export function foundryCellGeometry(pdk: Pdk, f: Pick<LayoutFoundry, "file" | "s
   // Dummy fill the cell already holds counts as its layer's metal for density and fill (the decks count filler layers too).
   const fill: Record<string, LayerName> = {};
   for (const [l, r] of Object.entries(pdk.layout?.density ?? {})) if (r.fill?.gds && isLayer(l)) fill[pair(r.fill.gds[0], r.fill.gds[1])] = l;
-  const flat = toRectangles({ name: "foundry", userUnit: 0.001, dbUnit: 1e-9, cells }, fill, pdk);
+  const flat = toRectangles({ name: "foundry", userUnit: 0.001, dbUnit: 1e-9, cells }, fill, pdk, f.structure);
   const layout = rectilinearView(flattenLayout(gdsToLayout(writeGds(flat.lib), pdk, { cell: f.structure })));
   if (f.drawn) drawnGeometryCache.set(f.drawn, layout);
   else byStructure!.set(f.structure, layout);

@@ -427,6 +427,27 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     return { ...(ld ? { device: ld.device } : {}), flavors: [...set].sort() };
   };
 
+  // A device read from a GDS has no device behind it: the package device of `kind` whose own marker
+  // layers (those the export writes and no mask or derived layer stands for: a poly resistor's body
+  // and implant markers, a varactor's buried layer and thick oxide) all lie over the box's middle,
+  // the one with the most of them.
+  const markedDevice = (b: Box, kind: "resistor" | "capacitor"): string | undefined => {
+    if (!markerIdx || !pdk?.layout) return undefined;
+    const here = new Set(markerIdx.query(b).filter((m) => contains(m, cx(b), cy(b))).map((m) => m.name));
+    if (!here.size) return undefined;
+    const drawn = new Set<string>();
+    for (const m of Object.values(pdk.layout.layers ?? {})) if (m) drawn.add(`${m.gds[0]}/${m.gds[1]}`);
+    for (const d of pdk.layout.derived ?? []) drawn.add(`${d.gds[0]}/${d.gds[1]}`);
+    let best: { id: string; n: number } | undefined;
+    for (const d of pdk.devices) {
+      if (d.kind !== kind) continue;
+      const own = (pdk.layout.devices?.[d.id]?.layers ?? []).filter((l) => !drawn.has(`${l.gds[0]}/${l.gds[1]}`)).map((l) => l.name);
+      if (!own.length || !own.every((n) => here.has(n))) continue;
+      if (!best || own.length > best.n) best = { id: d.id, n: own.length };
+    }
+    return best?.id;
+  };
+
   // Devices.
   const devices: ExtractedDevice[] = [];
   type Fing = { kind: "nmos" | "pmos"; g: string; s: string; d: string; b: string; W: number; L: number; box: Box; tag?: string; device?: string; flavors: string[] };
@@ -442,6 +463,8 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     const well = wellOf(gt);
     if (!gt.p && well) {
       const ld = gt.poly.device ? devById.get(gt.poly.device) : undefined;
+      // A gate that names no device (read from a GDS) is the package varactor its markers name.
+      const marked = !ld && !gt.poly.device ? markedDevice(gt, "capacitor") : undefined;
       const vd: ExtractedDevice = {
         id: gt.poly.device ?? `CV${varactors.length + 1}`,
         kind: "capacitor",
@@ -453,7 +476,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
         bbox: { x1: gt.x1, y1: gt.y1, x2: gt.x2, y2: gt.y2 },
         plates: { plus: [{ x1: gt.x1, y1: gt.y1, x2: gt.x2, y2: gt.y2 }] },
         ...(gt.poly.device ? { tag: gt.poly.device } : {}),
-        ...(ld ? { device: ld.device } : {}),
+        ...(ld ? { device: ld.device } : marked ? { device: marked } : {}),
       };
       varactors.push(vd);
       varactorWell.set(vd, well.idx);
@@ -522,10 +545,17 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
     return !!pd && pd.kind === "capacitor" && pd.pins.some((p) => p.role === "bulk");
   };
   const byTag = new Map<string, ExtractedDevice[]>();
-  // One device per instance and well (each multiplier copy has its own well).
-  for (const v of varactors) if (v.tag && twoGate(v.device)) pushMap(byTag, `${v.tag}\u0000${varactorWell.get(v)}`, v);
+  // One device per instance and well (each multiplier copy has its own well); gates that name no
+  // instance (read from a GDS), one per package device and well.
+  for (const v of varactors) if (twoGate(v.device)) pushMap(byTag, `${v.tag ?? ""}\u0000${varactorWell.get(v)}\u0000${v.device}`, v);
+  let cvi = 0;
+  const cvTaken = new Set(varactors.flatMap((v) => (v.tag ? [v.tag] : [])));
   for (const [key, vs] of byTag) {
-    const tag = key.split("\u0000")[0];
+    let tag = key.split("\u0000")[0];
+    if (!tag) {
+      do tag = `CV${++cvi}`;
+      while (cvTaken.has(tag));
+    }
     vs.sort((a, b) => a.bbox.x1 - b.bbox.x1 || a.bbox.y1 - b.bbox.y1);
     const plus = vs[0].terms.plus!, minusGate = vs.find((v) => v.terms.plus !== plus);
     // A varactor pair's fingers run past its core (`varactorPair.coreInset`): w is what lies inside it.
@@ -553,22 +583,7 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
   // A resistor read from a GDS has no device behind it: the package device whose own marker
   // layers (those the export writes and no mask or derived layer stands for: a poly resistor's
   // body and implant markers) all lie over the body's middle, the one with the most of them.
-  const markedResistor = (b: Box): string | undefined => {
-    if (!markerIdx || !pdk?.layout) return undefined;
-    const here = new Set(markerIdx.query(b).filter((m) => contains(m, cx(b), cy(b))).map((m) => m.name));
-    if (!here.size) return undefined;
-    const drawn = new Set<string>();
-    for (const m of Object.values(pdk.layout.layers ?? {})) if (m) drawn.add(`${m.gds[0]}/${m.gds[1]}`);
-    for (const d of pdk.layout.derived ?? []) drawn.add(`${d.gds[0]}/${d.gds[1]}`);
-    let best: { id: string; n: number } | undefined;
-    for (const d of pdk.devices) {
-      if (d.kind !== "resistor") continue;
-      const own = (pdk.layout.devices?.[d.id]?.layers ?? []).filter((l) => !drawn.has(`${l.gds[0]}/${l.gds[1]}`)).map((l) => l.name);
-      if (!own.length || !own.every((n) => here.has(n))) continue;
-      if (!best || own.length > best.n) best = { id: d.id, n: own.length };
-    }
-    return best?.id;
-  };
+  const markedResistor = (b: Box): string | undefined => markedDevice(b, "resistor");
 
   // Resistors
   let ri = 0;
@@ -762,17 +777,19 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       const hit = byLayer.get(p.layer)?.query(p.box).find((q) => contains(q, cx(p.box), cy(p.box)));
       terms[role] = hit ? netOf(hit) : "?";
     }
-    devices.push({ id: op.tag, kind: f.kind, w: 0, l: 0, fingers: 1, m: 1, terms, bbox: op.bbox, tag: op.tag, device: f.device });
+    // A placement that names no schematic device (read from a GDS) is joined with its parallel copies below, as the decks do.
+    devices.push({ id: op.tag, kind: f.kind, w: 0, l: 0, fingers: 1, m: 1, terms, bbox: op.bbox, ...(op.untagged ? {} : { tag: op.tag }), device: f.device });
   }
 
-  // Parallel passives / diodes / bipolars of one instance become a multiplier.
+  // Parallel passives / diodes / bipolars of one instance (or of none: untagged copies of one
+  // package device on the same nets) become a multiplier.
   const merged: ExtractedDevice[] = [];
   for (const d of devices) {
     if (d.kind === "nmos" || d.kind === "pmos") {
       merged.push(d);
       continue;
     }
-    const twin = merged.find((o) => o.kind === d.kind && o.tag === d.tag && Math.abs(o.w - d.w) < 1e-6 && Math.abs(o.l - d.l) < 1e-6 && sameTerms(o, d));
+    const twin = merged.find((o) => o.kind === d.kind && o.tag === d.tag && o.device === d.device && Math.abs(o.w - d.w) < 1e-6 && Math.abs(o.l - d.l) < 1e-6 && sameTerms(o, d));
     if (twin) {
       twin.m += 1;
       twin.parts = [...(twin.parts ?? [twin.bbox]), d.bbox];

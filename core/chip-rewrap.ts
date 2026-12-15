@@ -1,10 +1,10 @@
-// A cell's layout regenerated while it was a finished chip (a pad ring around its core) or a core
-// placed in a shuttle's harness: the new core is put back the same way, so regenerating the core
-// does not silently drop the ring or the harness the cell's layout was.
+// A cell's layout regenerated while it was a finished chip (a pad ring around its core), a core
+// placed in a shuttle's harness or a core in an RF probe frame: the new core is put back the same
+// way, so regenerating the core does not silently drop the wrapper the cell's layout was.
 
 import { placeInHarness } from "./harness.ts";
 import type { LayoutCell } from "./layout-types.ts";
-import { chipPadRequests, generatePadRing, suggestPads, type PadRequest } from "./pad-ring.ts";
+import { chipPadRequests, generatePadRing, generateRfProbeFrame, rfProbeFrameOptions, suggestPads, type PadRequest } from "./pad-ring.ts";
 import type { Pdk } from "./pdk.ts";
 
 export interface RewrapResult {
@@ -61,8 +61,9 @@ const um = (nm: number) => `${+(nm / 1000).toFixed(1)}`;
 /**
  * `core` (a freshly generated layout of the cell) put back in what `previous` (the cell's layout
  * before) placed its core in: the same pads on the same sides, supplies and seal ring around it, on
- * the smallest die that holds it; or the same harness with the same wiring and power. Undefined
- * when `previous` was neither. A core that no longer fits is returned alone, with why.
+ * the smallest die that holds it; the same harness with the same wiring and power; or the same RF
+ * probe frame (`rfProbeFrameOptions`). Undefined when `previous` was none of them. A core that no
+ * longer fits is returned alone, with why.
  */
 export function rewrapCore(previous: LayoutCell | undefined, core: LayoutCell, pdk: Pdk): RewrapResult | undefined {
   if (previous?.chip) {
@@ -102,6 +103,13 @@ export function rewrapCore(previous: LayoutCell | undefined, core: LayoutCell, p
       return { layout: core, wrapped: false, note: `The cell's layout was placed in the ${h.label}, but the new core cannot be wired there as before (${(e as Error).message}), so this is the core alone. Place it in the harness again (harness) with wiring that suits it.` };
     }
   }
-  if (previous?.rfProbe) return { layout: core, wrapped: false, note: "The cell's layout had RF probe pads round its core; this is the new core alone. Put the probe frame back (rf_layout probe_frame) if you need it." };
+  if (previous?.rfProbe) {
+    try {
+      const r = generateRfProbeFrame(core, pdk, rfProbeFrameOptions(previous.rfProbe, core, previous.name));
+      return { layout: r.layout, wrapped: true, note: [`The cell's layout had RF probe pads round its core: the new core is in the same ${previous.rfProbe.pattern} probe frame.`, ...r.notes].join(" ") };
+    } catch (e) {
+      return { layout: core, wrapped: false, note: `The cell's layout had RF probe pads round its core, but the frame does not fit the new core (${(e as Error).message}), so this is the core alone. Put the probe frame back (rf_layout probe_frame) with pads that suit it.` };
+    }
+  }
   return undefined;
 }

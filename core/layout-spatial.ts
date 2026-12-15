@@ -607,6 +607,7 @@ export function flattenLayout(layout: LayoutCell, opts: FlattenOptions = {}, tra
       opaque.push({
         id: ref.id,
         tag: ref.device ?? ref.id,
+        ...(ref.device === undefined ? { untagged: true as const } : {}),
         foundry: def.foundry,
         ...composePlacement(ref, { x: 0, y: 0, rot: 0 }),
         bbox: tb(def.bbox),

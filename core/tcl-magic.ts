@@ -822,6 +822,9 @@ export function addMagicCommands(t: Tcl, s: MagicSession) {
   });
 
   const save = (target?: string) => {
+    // Saving under another name renames the cell, as in Magic: only once the file can be written,
+    // so a save refused leaves the cell as it was.
+    s.mag();
     if (target) {
       const name = target.replace(/\.mag$/, "").replace(/^.*\//, "");
       if (name !== s.cell.name) s.rename(s.cell.name, name);

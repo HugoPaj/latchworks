@@ -28,6 +28,11 @@ const XS_ROLE: Record<PdkDevice["kind"], Record<string, [number, number]>> = {
   pnp: { collector: [20, 30], base: [-20, 0], emitter: [20, -30] },
 };
 const TWO_PIN: Record<string, [number, number]> = { p: [0, -30], n: [0, 30] };
+/** Pins of xschem's own symbols (devices/*.sym), unrotated. */
+const TWO_PIN_XS: Record<string, [number, number]> = { p: [0, -30], m: [0, 30] };
+const XS_AMMETER: Record<string, [number, number]> = { plus: [0, -30], minus: [0, 30] };
+const XS_CONTROLLED: Record<string, [number, number]> = { p: [0, -30], m: [0, 30], cp: [-40, -20], cm: [-40, 20] };
+const XS_SWITCH: Record<string, [number, number]> = { P: [0, -30], M: [0, 30], CP: [-40, 0], CM: [-40, 20] };
 /** xschem's own symbols for the ideal parts. */
 const XS_IDEAL = { vsource: "vsource", isource: "isource", res: "res", cap: "capa", ind: "ind" } as const;
 
@@ -57,21 +62,63 @@ function sourceValue(w: Wave, ac: Part["ac"], env: Env): string {
   }
 }
 
-/** Names of the parts that the export leaves out because the PDK's xschem library has no symbol for them. */
+/** What xschem's own library has no symbol for, by part kind (an RF port, a transmission line, …). */
+const XS_NONE: Partial<Record<Part["kind"], string>> = {
+  port: "RF port",
+  tline: "transmission line",
+  balun: "balun",
+  sparam: "S-parameter block",
+  verilog: "Verilog block",
+  extsubckt: "imported subcircuit",
+};
+
+/**
+ * Names of the parts that the export leaves out: a device the PDK's xschem library has no symbol
+ * for, and a part kind xschem has none for (an RF port, a transmission line, an S-parameter or
+ * Verilog block, an imported subcircuit). Every other part is written with xschem's own symbols.
+ */
 export function xschemSkipped(top: Cell, env: Env): string[] {
   const out: string[] = [];
   for (const cell of [...usedCells(top, env), top]) {
     for (const part of cell.parts) {
       if (part.kind === "device" && !env.pdk.xschem?.devices[part.device ?? ""]) out.push(`${part.name} (${env.pdk.devices.find((d) => d.id === part.device)?.label ?? part.device})`);
+      else if (XS_NONE[part.kind]) out.push(`${part.name} (${XS_NONE[part.kind]})`);
     }
   }
   return out;
 }
 
+/**
+ * What the xschem export of `top` leaves out, in one sentence with what to do, or "" when it
+ * carries everything: the parts xschem has no symbol for, then the analyses it cannot run.
+ */
+export function xschemLeftOut(top: Cell, env: Env): string {
+  const parts = xschemSkipped(top, env);
+  const analyses = xschemAnalyses(top, env).notExported;
+  const said: string[] = [];
+  if (parts.length) said.push(`left out ${parts.join(", ")}, which xschem has no symbol for: add ${parts.length === 1 ? "it" : "them"} in xschem`);
+  if (analyses.length) said.push(`without ${analyses.join(" and ")}`);
+  return said.join("; ");
+}
+
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
-/** Name of a source in xschem's netlist: a drawn source keeps its name, an automatic supply is Vsupply_<key>. */
-const xsSource = (name: string) => (name === "temp" ? "temp" : name.startsWith("supply_") ? `Vsupply_${name.slice("supply_".length)}` : name);
+/**
+ * A part's name in xschem's netlist, which writes the name as the element's: SPICE reads the
+ * element from its first letter, so a name that does not start with it gets it in front (`IP1`, a
+ * current probe, is the ammeter `VIP1`, the name our netlist gives its 0 V source too).
+ */
+export const xsName = (letter: string, name: string) => (name.toLowerCase().startsWith(letter.toLowerCase()) ? name : `${letter}${name}`);
+
+/** Name of a source in xschem's netlist: a drawn source keeps its name (with V or I in front when it lacks it), an automatic supply is Vsupply_<key>. */
+function xsSourceIn(cell: Cell): (name: string) => string {
+  return (name) => {
+    if (name === "temp") return "temp";
+    if (name.startsWith("supply_")) return `Vsupply_${name.slice("supply_".length)}`;
+    const part = cell.parts.find((p) => isSource(p.kind) && p.name === name);
+    return part ? xsName(part.kind === "isource" ? "I" : "V", name) : name;
+  };
+}
 
 /**
  * The simulation commands of a cell as they go into the exported schematic: every enabled
@@ -82,6 +129,7 @@ const xsSource = (name: string) => (name === "temp" ? "temp" : name.startsWith("
 export function xschemAnalyses(cell: Cell, env: Env): { lines: string[]; notExported: string[] } {
   const sim = cell.sim;
   const { analyses, options } = toAnalyses(sim);
+  const xsSource = xsSourceIn(cell);
   const lines: string[] = [];
   const notExported: string[] = [];
   const net = (n: string) => (n === "0" ? "0" : n);
@@ -128,6 +176,18 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
   const acInput = top ? toAnalyses(cell.sim).acInput : null;
   let n = 0;
   const label = (x: number, y: number, net: string) => out.push(`C {devices/lab_pin.sym} ${x} ${y} 0 0 {name=l${++n} lab=${net === "0" ? "GND" : net}}`);
+  /** One of xschem's own symbols at (x, y), each of its pins labelled with its net. */
+  const place = (sym: string, x: number, y: number, attrs: string, pins: Record<string, [number, number]>, nets: Record<string, string>) => {
+    out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {${attrs}}`);
+    for (const [pin, [px, py]] of Object.entries(pins)) label(x + px, y + py, nets[pin]);
+  };
+  // Switch models (ngspice's `sw`), written in a code block of this schematic, inside its subcircuit.
+  const models: string[] = [];
+  // Parts the export adds (an op-amp's macro, a sense source) go in a row of their own below the
+  // drawing, so none of their pins meets another part's: the labels carry the nets.
+  const below = Math.max(0, ...cell.parts.map((p) => p.y)) * SCALE + 500;
+  let extra = 0;
+  const spot = (): [number, number] => [extra++ * 240, below];
 
   for (const part of cell.parts) {
     const x = part.x * SCALE;
@@ -146,12 +206,45 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
       // The source the AC or noise analysis is driven from gets the small-signal stimulus, as in the editor.
       const value = sourceValue(part.wave ?? { type: "dc", v: 0 }, part.ac ?? (part.name === acInput ? { mag: 1, phase: 0 } : undefined), env);
       const sym = XS_IDEAL[part.kind as "vsource" | "isource"];
-      out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=${part.name} value=${value}${part.kind === "vsource" ? " savecurrent=false" : ""}}`);
+      out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=${xsName(part.kind === "isource" ? "I" : "V", part.name)} value=${value}${part.kind === "vsource" ? " savecurrent=false" : ""}}`);
       for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
     } else if (isPassive(part.kind)) {
       const kind = part.kind as "res" | "cap" | "ind";
-      out.push(`C {devices/${XS_IDEAL[kind]}.sym} ${x} ${y} 0 0 {name=${part.name} value=${fmt(part.value ?? PASSIVE_DEFAULT[kind])} m=1}`);
+      out.push(`C {devices/${XS_IDEAL[kind]}.sym} ${x} ${y} 0 0 {name=${xsName(kind === "res" ? "R" : kind === "cap" ? "C" : "L", part.name)} value=${fmt(part.value ?? PASSIVE_DEFAULT[kind])} m=1}`);
       for (const [pin, [px, py]] of Object.entries(TWO_PIN)) label(x + px, y + py, netOf(part, pin));
+    } else if (part.kind === "iprobe") {
+      // A current probe is xschem's ammeter: a 0 V source whose current is saved.
+      place("ammeter", x, y, `name=V${part.name} savecurrent=true`, XS_AMMETER, { plus: netOf(part, "p"), minus: netOf(part, "n") });
+    } else if (part.kind === "vcvs" || part.kind === "vccs") {
+      place(part.kind, x, y, `name=${xsName(part.kind === "vcvs" ? "E" : "G", part.name)} value=${fmt(part.gain ?? 1)}`, XS_CONTROLLED, { p: netOf(part, "p"), m: netOf(part, "n"), cp: netOf(part, "cp"), cm: netOf(part, "cn") });
+    } else if (part.kind === "ccvs" || part.kind === "cccs") {
+      // The controlling current flows through a 0 V source between cp and cn, as our netlist writes it.
+      const sense = `V${part.name}_sense`;
+      place("ammeter", ...spot(), `name=${sense} savecurrent=false`, XS_AMMETER, { plus: netOf(part, "cp"), minus: netOf(part, "cn") });
+      place(part.kind, x, y, `name=${xsName(part.kind === "ccvs" ? "H" : "F", part.name)} vnam=${sense} value=${fmt(part.gain ?? 1)}`, TWO_PIN_XS, { p: netOf(part, "p"), m: netOf(part, "n") });
+    } else if (part.kind === "bsource") {
+      place("bsource", x, y, `name=${xsName("B", part.name)} VAR=${part.behavKind === "current" ? "I" : "V"} FUNC="${esc((part.expr ?? "0").trim())}" m=1`, TWO_PIN_XS, { p: netOf(part, "p"), m: netOf(part, "n") });
+    } else if (part.kind === "vswitch") {
+      const model = `sw_${part.name.toLowerCase()}`;
+      models.push(`.model ${model} sw vt=${fmt(part.vt ?? 0.9)} vh=${fmt(Math.abs(part.vh ?? 0.05))} ron=${fmt(part.ron ?? 10)} roff=${fmt(part.roff ?? 1e9)}`);
+      place("switch_ngspice", x, y, `name=${xsName("S", part.name)} model=${model}`, XS_SWITCH, { P: netOf(part, "p"), M: netOf(part, "n"), CP: netOf(part, "cp"), CM: netOf(part, "cn") });
+    } else if (part.kind === "mutual") {
+      out.push(`C {devices/k.sym} ${x} ${y} 0 0 {name=${xsName("K", part.name)} K=${fmt(part.k ?? 0.7)} L1=${part.l1?.trim() ? xsName("L", part.l1.trim()) : ""} L2=${part.l2?.trim() ? xsName("L", part.l2.trim()) : ""}}`);
+    } else if (part.kind === "opamp") {
+      // xschem has no op-amp: its single-pole macro, part by part, as our netlist writes it (a
+      // transconductance into gain ohms and the pole capacitor, buffered or clamped to the output).
+      const gain = part.gain ?? 1e5;
+      const mid = `oa_${part.name.toLowerCase()}_mid`;
+      const inp = netOf(part, "inp"), inn = netOf(part, "inn"), o = netOf(part, "out");
+      place("vccs", ...spot(), `name=G${part.name}_in value=1`, XS_CONTROLLED, { p: "0", m: mid, cp: inp, cm: inn });
+      place("res", ...spot(), `name=R${part.name}_p value=${fmt(gain)} m=1`, TWO_PIN_XS, { p: mid, m: "0" });
+      place("capa", ...spot(), `name=C${part.name}_p value=${fmt(1 / (2 * Math.PI * (part.gbw ?? 100e6)))} m=1`, TWO_PIN_XS, { p: mid, m: "0" });
+      if (part.vhigh !== undefined && part.vlow !== undefined) {
+        const vh = resolveValue(part.vhigh, pdk);
+        const vl = resolveValue(part.vlow, pdk);
+        const span = Math.max(Math.abs(vh - vl) / 2, 1e-3);
+        place("bsource", ...spot(), `name=B${part.name}_out VAR=V FUNC="${fmt((vh + vl) / 2)} + ${fmt(span)} * tanh(v(${mid}) / ${fmt(span)})" m=1`, TWO_PIN_XS, { p: o, m: "0" });
+      } else place("vcvs", ...spot(), `name=E${part.name}_out value=1`, XS_CONTROLLED, { p: o, m: "0", cp: mid, cm: "0" });
     } else if (part.kind === "pin" && part.name) {
       const sym = part.dir === "out" ? "opin" : part.dir === "inout" ? "iopin" : "ipin";
       out.push(`C {devices/${sym}.sym} ${x} ${y} 0 0 {name=p${++n} lab=${part.name}}`);
@@ -165,6 +258,7 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
     }
   }
 
+  if (models.length) out.push(`C {devices/code.sym} -300 ${below} 0 0 {name=MODELS value="${esc(models.join("\n"))}"}`);
   if (top) {
     // Supplies that Latchworks provides automatically become explicit sources.
     const supplies = new Set<string>();
@@ -583,9 +677,13 @@ export function beautifySchematic(cell: Cell, opts: BeautifyOptions = {}): Cell 
 }
 
 /** Each attribute a package's `attrs` text sets straight from a parameter (`MF={m}` → MF: m), lower-cased. */
-function attrParams(attrs: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const m of attrs.matchAll(/([A-Za-z_]\w*)=\{([A-Za-z_]\w*)\}/g)) out.set(m[1].toLowerCase(), m[2]);
+function attrParams(attrs: string): Map<string, { param: string; scale?: number }> {
+  const out = new Map<string, { param: string; scale?: number }>();
+  // A unit written after the value (`w={w}e-6`, `W={w}u`) is the scale the attribute holds it at.
+  for (const m of attrs.matchAll(/([A-Za-z_]\w*)=\{([A-Za-z_]\w*)\}([eE][+-]?\d+|[munpf])?(?=\s|$)/g)) {
+    const scale = m[3] ? parseSpiceNum(`1${m[3]}`) : null;
+    out.set(m[1].toLowerCase(), { param: m[2], ...(scale ? { scale } : {}) });
+  }
   return out;
 }
 
@@ -816,17 +914,35 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
 
   // Index PDK xschem symbols -> device id (both exact path and basename), with the fixed sizes of a variant.
   type SymMatch = { dev: PdkDevice; pins?: Record<string, [number, number]>; attrs: string; fixed?: Record<string, number> };
-  const devBySym = new Map<string, SymMatch>();
+  // Several devices may share one symbol (SKY130's two PNPs are pnp_05v5.sym): each keeps the
+  // literal attributes its template writes (`model=pnp_05v5_W3p40L3p40`), which tell them apart.
+  const devBySym = new Map<string, SymMatch[]>();
   for (const [devId, map] of Object.entries(pdk.xschem?.devices ?? {})) {
     const dev = pdk.devices.find((d) => d.id === devId);
     if (!dev) continue;
     const entries: [string, Record<string, number> | undefined][] = [[map.symbol, undefined], ...Object.entries(map.variants ?? {})];
     for (const [symbol, fixed] of entries) {
       const m: SymMatch = { dev, pins: map.pins, attrs: map.attrs, ...(fixed ? { fixed } : {}) };
-      devBySym.set(symbol.toLowerCase(), m);
-      devBySym.set(baseOf(symbol).toLowerCase(), m);
+      for (const key of new Set([symbol.toLowerCase(), baseOf(symbol).toLowerCase()])) devBySym.set(key, [...(devBySym.get(key) ?? []), m]);
     }
   }
+  /** The device a placed symbol is: of those drawn with it, the one whose template's literal attributes it
+   *  matches most, none of them contradicted (an attribute the instance leaves out, a `spiceprefix`, is no
+   *  contradiction); else the first. */
+  const matchSymbol = (key: string, attrs: Record<string, string>): SymMatch | undefined => {
+    const all = devBySym.get(key);
+    if (!all || all.length < 2) return all?.[0];
+    const lower = new Map(Object.entries(attrs).map(([k, v]) => [k.toLowerCase(), v.trim().toLowerCase()]));
+    const literals = (t: string) => [...t.matchAll(/(\w+)=([^\s{}]+)(?=\s|$)/g)].map(([, k, v]) => [k.toLowerCase(), v.toLowerCase()] as const);
+    let best: SymMatch | undefined;
+    let bestScore = -1;
+    for (const m of all) {
+      const lits = literals(m.attrs).filter(([k]) => lower.has(k));
+      if (lits.some(([k, v]) => lower.get(k) !== v)) continue;
+      if (lits.length > bestScore) [best, bestScore] = [m, lits.length];
+    }
+    return best ?? all[0];
+  };
 
   // First pass: create stub Cell objects so hierarchical blocks can reference child cell ids.
   const cellByBase = new Map<string, Cell>();
@@ -874,6 +990,12 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
 
     // The analyses a code block names, resolved against the sheet's sources once every part is read.
     const analysisLines: { ac?: FrequencyRange; dc?: DcRange & { second?: DcRange }; noise?: { output: string; reference?: string; input: string } & FrequencyRange } = {};
+    // Current-controlled sources with the source they sense, switches with their model, and the sheet's `.model … sw` lines.
+    const controlled: { part: Part; vnam: string }[] = [];
+    // Each ammeter read as a current probe, with its name on the sheet (what a vnam names).
+    const ammeters = new Map<Part, string>();
+    const switches: { part: Part; model: string }[] = [];
+    const swModels = new Map<string, Record<string, number>>();
     for (const comp of components) {
       const symLow = comp.sym.toLowerCase();
       const symBase = baseOf(comp.sym).toLowerCase();
@@ -962,6 +1084,15 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
             const f = freq(words.slice(3));
             if (out && f) analysisLines.noise = { output: out[1], ...(out[2] ? { reference: out[2] } : {}), input: words[2], ...f };
           }
+          const sw = /^\.model\s+(\S+)\s+sw\b(.*)$/i.exec(line);
+          if (sw) {
+            const values: Record<string, number> = {};
+            for (const [, k, v] of sw[2].matchAll(/(\w+)\s*=\s*(\S+)/g)) {
+              const num = parseSpiceNum(v);
+              if (num !== null) values[k.toLowerCase()] = num;
+            }
+            swModels.set(sw[1].toLowerCase(), values);
+          }
           const tm = /^\.temp\s+(\S+)/i.exec(line);
           if (tm) {
             const tv = parseSpiceNum(tm[1]);
@@ -994,11 +1125,48 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
         pinsAt(part, TWO_PIN);
         continue;
       }
-      // An ammeter is a 0 V source, so i(<name>) reads its current as in xschem.
+      // An ammeter is a current probe: a 0 V source, which our netlist names V<name>, so `Vmeas`
+      // is the probe `meas` and i(vmeas) reads its current as in xschem.
       if (symBase === "ammeter") {
-        const part: Part = { id: uid("p"), kind: "vsource", x: lx, y: ly, rot, flip, name: name || "Vmeas", wave: { type: "dc", v: 0 } };
+        const probe = /^v./i.test(name) ? name.slice(1) : name || "meas";
+        const part: Part = { id: uid("p"), kind: "iprobe", x: lx, y: ly, rot, flip, name: probe };
+        parts.push(part);
+        ammeters.set(part, name);
+        pinsAt(part, TWO_PIN);
+        continue;
+      }
+      // xschem's controlled sources, behavioural source, switch and coupling (devices/*.sym).
+      if (symBase === "vcvs" || symBase === "vccs") {
+        const part: Part = { id: uid("p"), kind: symBase, x: lx, y: ly, rot, flip, name: name || (symBase === "vcvs" ? "E1" : "G1"), gain: parseSpiceNum(comp.attrs.value) ?? 1 };
+        parts.push(part);
+        pinsAt(part, { p: [0, -30], n: [0, 30], cp: [-40, -20], cn: [-40, 20] });
+        continue;
+      }
+      if (symBase === "ccvs" || symBase === "cccs") {
+        // Its control is the current of the 0 V source `vnam` names; the pass below puts that source's nets on cp and cn.
+        const part: Part = { id: uid("p"), kind: symBase, x: lx, y: ly, rot, flip, name: name || (symBase === "ccvs" ? "H1" : "F1"), gain: parseSpiceNum(comp.attrs.value) ?? 1 };
         parts.push(part);
         pinsAt(part, TWO_PIN);
+        controlled.push({ part, vnam: (comp.attrs.vnam ?? "").trim() });
+        continue;
+      }
+      if (symBase === "bsource") {
+        const expr = (comp.attrs.FUNC ?? comp.attrs.func ?? "0").trim().replace(/^'(.*)'$/s, "$1");
+        const part: Part = { id: uid("p"), kind: "bsource", x: lx, y: ly, rot, flip, name: name || "B1", behavKind: /^i$/i.test((comp.attrs.VAR ?? comp.attrs.var ?? "V").trim()) ? "current" : "voltage", expr };
+        parts.push(part);
+        pinsAt(part, TWO_PIN);
+        continue;
+      }
+      if (symBase === "switch_ngspice") {
+        const part: Part = { id: uid("p"), kind: "vswitch", x: lx, y: ly, rot, flip, name: name || "S1" };
+        parts.push(part);
+        pinsAt(part, { p: [0, -30], n: [0, 30], cp: [-40, 0], cn: [-40, 20] });
+        switches.push({ part, model: (comp.attrs.model ?? "").trim() });
+        continue;
+      }
+      if (symBase === "k") {
+        const attr = (k: string) => Object.entries(comp.attrs).find(([a]) => a.toLowerCase() === k)?.[1]?.trim() ?? "";
+        parts.push({ id: uid("p"), kind: "mutual", x: lx, y: ly, rot, flip, name: name || "K1", l1: attr("l1"), l2: attr("l2"), k: parseSpiceNum(attr("k")) ?? 0.7 });
         continue;
       }
       if (symBase === "res" || symBase === "capa" || symBase === "cap" || symBase === "ind") {
@@ -1009,7 +1177,7 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
         pinsAt(part, TWO_PIN);
         continue;
       }
-      const pdkMatch = devBySym.get(symLow) ?? devBySym.get(symBase);
+      const pdkMatch = matchSymbol(symLow, comp.attrs) ?? matchSymbol(symBase, comp.attrs);
       if (pdkMatch) {
         const { dev, pins: xsOverride, attrs: template, fixed } = pdkMatch;
         const devParams: Record<string, number> = {};
@@ -1018,12 +1186,15 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
         // The attribute each parameter is written as (`MF={m}`), then its own name, then xschem's `mult`.
         const byAttr = attrParams(template);
         for (const [pk, def] of Object.entries(dev.params)) {
-          const fromTemplate = [...byAttr].filter(([, p]) => p === pk).map(([a]) => attrLower[a]).find((v) => v !== undefined);
-          const rawVal = fromTemplate ?? attrLower[pk.toLowerCase()] ?? (pk === "m" ? attrLower.mult : undefined);
+          const written = [...byAttr].filter(([, p]) => p.param === pk).map(([a, p]) => ({ raw: attrLower[a], scale: p.scale })).find((v) => v.raw !== undefined);
+          const rawVal = written?.raw ?? attrLower[pk.toLowerCase()] ?? (pk === "m" ? attrLower.mult : undefined);
           let num = parseSpiceNum(rawVal);
           if (num !== null) {
-            // Convert metres -> µm when the PDK parameter unit is "um" and the value came with a metric suffix.
-            if (def.unit === "um" && rawVal && /[unpf]$/i.test(rawVal.trim())) num *= 1e6;
+            // The template's own scale (`w={w}e-6`: metres) for a value written at a scale (`2e-6`,
+            // `0.7u`); else metres -> µm when the parameter is in µm and the value came with a metric
+            // suffix. A plain number (`W=1`) is taken as the parameter's own, as before.
+            if (written?.scale && rawVal && /[eE][-+]?\d+|[a-zµ]$/i.test(rawVal.trim())) num = Number((num / written.scale).toPrecision(12));
+            else if (def.unit === "um" && rawVal && /[unpf]$/i.test(rawVal.trim())) num *= 1e6;
             devParams[pk] = num;
           } else {
             devParams[pk] = def.default;
@@ -1097,6 +1268,39 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
       warnings.push(`${cell.name}: skipped unrecognized xschem symbol "${comp.sym}" (${name || "unnamed"})`);
     }
 
+    for (const { part, model } of switches) {
+      const m = swModels.get(model.toLowerCase());
+      if (!m) {
+        warnings.push(`${cell.name}: switch ${part.name} names the model ${model || "(none)"}, which no .model line on the sheet gives; it uses the default threshold and resistances.`);
+        continue;
+      }
+      if (m.vt !== undefined) part.vt = m.vt;
+      if (m.vh !== undefined) part.vh = m.vh;
+      if (m.ron !== undefined) part.ron = m.ron;
+      if (m.roff !== undefined) part.roff = m.roff;
+    }
+    // A current-controlled source senses the current of a 0 V source (an ammeter, read as a probe):
+    // ours carries that source between its cp and cn pins, so the probe's nets go onto them.
+    const sensed = new Map<Part, Part>();
+    for (const { part, vnam } of controlled) {
+      const sense = vnam ? [...ammeters].find(([, n]) => n.toLowerCase() === vnam.toLowerCase())?.[0] : undefined;
+      if (!sense) {
+        warnings.push(`${cell.name}: ${part.name} senses the current of ${vnam || "(none)"}, which is not a 0 V source (ammeter) on the sheet; wire its cp and cn pins across the current to sense.`);
+        continue;
+      }
+      if (sensed.has(sense)) {
+        // Ours carries its sensing source inside; two sources in series would each carry the current, but the sheet's one ammeter cannot be both.
+        warnings.push(`${cell.name}: ${part.name} senses ${vnam}, which ${sensed.get(sense)!.name} already senses; its cp and cn are left open. Put a 0 V source of its own in series with the current and name it in vnam.`);
+        continue;
+      }
+      sensed.set(sense, part);
+      parts.splice(parts.indexOf(sense), 1);
+      for (const p of sheet.pins) {
+        if (p.part !== sense) continue;
+        p.part = part;
+        p.pin = p.pin === "p" ? "cp" : "cn";
+      }
+    }
     cell.parts = parts;
     cell.wires = wires;
     if (Object.keys(params).length) cell.params = params;

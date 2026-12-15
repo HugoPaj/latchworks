@@ -88,7 +88,7 @@ import { caceTemplateName, contextOf, finishRun, formatValue, keepsSweepPlots, m
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
-import { exportXschem, importXschem } from "../core/model/xschem.ts";
+import { exportXschem, importXschem, xschemLeftOut } from "../core/model/xschem.ts";
 
 // ---------- project folders ----------
 
@@ -936,6 +936,8 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
   mkdirSync(outRoot, { recursive: true });
   const written: string[] = [];
   const prechecks: { cell: string; pass: boolean; summary: string; failed: { id: string; label: string; detail: string }[] }[] = [];
+  // What a format could not carry (a part xschem has no symbol for, an analysis it cannot run).
+  const notes: string[] = [];
   const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
   for (const cell of cells) {
     if (format === "spice") {
@@ -949,6 +951,8 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
         writeFileSync(f, text);
         written.push(f);
       }
+      const left = xschemLeftOut(cell, env);
+      if (left) notes.push(`${cell.name}: ${left}`);
     } else if (format === "gds" || format === "oasis") {
       const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
       const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
@@ -1036,8 +1040,8 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
       }
     }
   }
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)], ...(prechecks.length ? { precheck: prechecks } : {}) }, null, 2));
-  else io.out.push(...[...new Set(written)].map((f) => `wrote ${f}`), `${new Set(written).size} files`);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)], ...(prechecks.length ? { precheck: prechecks } : {}), ...(notes.length ? { notes } : {}) }, null, 2));
+  else io.out.push(...[...new Set(written)].map((f) => `wrote ${f}`), ...notes.map((n) => `note: ${n}`), `${new Set(written).size} files`);
   return 0;
 }
 
@@ -1117,7 +1121,7 @@ function cmdImportGds(a: Args, io: Io): number {
   }
   const failed = !!left || r.drc.length > 0 || lvs?.clean === false;
   if (a.flags.json) {
-    io.out.push(JSON.stringify({ ok: !failed, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })), ...(target ? { into: target.name, saved: !!a.flags.save } : {}), ...(lvs ? { lvs } : {}) }, null, 2));
+    io.out.push(JSON.stringify({ ok: !failed, cell: r.top, cells: r.cells, shapes: r.layout.shapes.length, placements: r.layout.refs?.length ?? 0, ...(r.packageCells.length ? { packageCells: r.packageCells } : {}), pins: r.layout.pins.map((p) => p.name), unmapped: r.unmapped, regenerated: r.regenerated, slanted: r.slanted, drc: r.drc.map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox: v.bbox })), ...(target ? { into: target.name, saved: !!a.flags.save } : {}), ...(lvs ? { lvs } : {}) }, null, 2));
   } else {
     io.out.push(r.summary);
     if (target) io.out.push(a.flags.save ? `  saved as the layout of ${target.name}` : `  not saved: add --save to keep it as the layout of ${target.name}`);

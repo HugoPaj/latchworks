@@ -215,6 +215,8 @@ export interface ExtraGdsShape extends Box {
   name: string;
   gds: [number, number];
   net?: string;
+  /** A text, not a box (the box is its point): a device's recognition text read from a GDS (`deviceTextAt`). */
+  text?: string;
 }
 
 /** One pad of a pad ring, as placed (`core/pad-ring.ts`). */
@@ -278,6 +280,8 @@ export interface OpaqueInstance {
   id: string;
   /** The schematic device it realises (`LayoutRef.device`, path-prefixed like `id`). */
   tag: string;
+  /** The placement names no schematic device (`tag` is its own id): one read from a GDS. */
+  untagged?: true;
   foundry: LayoutFoundry;
   /** The composed placement (as a LayoutRef: mirror, then rotate, then move). */
   x: number;
@@ -486,6 +490,11 @@ export interface RfProbeFrameInfo {
   padSize: number;
   ground: string;
   pads: RfProbePad[];
+  /** Signal trace and ground ring widths, nm (left out by frames made before they were kept: the defaults). */
+  trace?: number;
+  ring?: number;
+  /** The least core-to-pad distance asked for, nm (`gapUm`), when one was. */
+  gap?: number;
 }
 
 /** Rotation of a placed sub-cell, degrees counter-clockwise (as GDS writes it). */

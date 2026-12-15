@@ -247,13 +247,18 @@ Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setu
 `sim` measures the cell's specs on the run and gives each its limits and `pass` (text: pass, or FAIL
 with the limits); its exit code is the simulation's, and `verify` is the spec gate. `import-gds --into`
 runs the built-in LVS against the cell's schematic (`lvs` in the JSON with `into` and `saved`) and
-exits 1 on a DRC finding, a lost label or LVS not clean. `migrate` scales a spec's limits on a node's
-voltage by the supply ratio, as the sources (a crossing's level, not its time; an `expr` spec given
+exits 1 on a DRC finding, a lost label or LVS not clean. `migrate` scales a cell's fixed voltages by
+the ratio of the supply it runs on to that supply's counterpart (`cellSupply`: the one its supply
+symbols and its blocks' name, else the default; IHP's bandgap on its 3.3 V I/O supply keeps its levels
+on GF180MCU's 3.3 V core supply), and a spec's limits on a node's voltage with them, as the sources (a crossing's level, not its time; an `expr` spec given
 unit `V`, a threshold or hysteresis read off other specs, too; not a current, `@dev[i]` or a source or
 supply by name), and a DC spec's x axis (a crossing's value, a value's point, its window) when the
 sweep is of a voltage source, each listed in the report as info; any other expression's limits (an
 `=` signal, an `expr` without unit V) are kept with a warning to review them, as are a swing's (`slew`,
 `hb_fund`, `hb_iip3_v`: `SWING_KINDS`). Every testbench of a cell is migrated, not only the active one.
+A device goes to the target's closest of its kind (`matchDevice`), a varactor only to a varactor and a
+fixed capacitor only to a fixed one, whatever their supplies (`isVaractor`: a `mosVaractor` or
+`varactorPair` layout, or named one).
 An extracted view taken from the layout migration clears is removed (and every choice of it in the
 project, read against the cell it names: each cell's and testbench's view configuration by `cell:` or
 `inst:`, a block's `view`; `withoutRemovedViews`), a SPICE view or imported library naming the
@@ -288,7 +293,8 @@ DIEAREA as the fixed box and a BOUNDARY shape, pins as painted, labelled ports w
 direction and use), `cellname rename`, `load`, `select`/`delete`, `property FIXED_BBOX`,
 `drc check|count|why` (built-in DRC), `gds write|read`, `lef write [-hide]` (BLOCK, pins in port
 order with their class and use) and `save`/`writeall` (a Magic .mag file: metal, li, poly and
-well paint, port labels, FIXED_BBOX; anything else is refused with what to do). Bare numbers are
+well paint, port labels, FIXED_BBOX; anything else is refused with what to do, and `save <name>`,
+which renames the cell as in Magic, renames it only once the file can be written). Bare numbers are
 lambda (twice the package grid, 10 nm on all three packages, as in their Magic techs);
 `snap internal|lambda|user` and `units microns` change that; suffixes (`2um`, `0.25u`, `5nm`,
 `10i`, `3l`) are read as written. Tiny Tapeout's analog template
@@ -565,7 +571,9 @@ generators themselves refuse a layout in another wrapper; `test/layout-wrappers.
 cell's previous ring (same pads, smallest die; when a new floorplan brings a pin out on another edge
 or swaps two pins along one, the same pads each on the side `suggestPads` gives its pin now, in the
 planner's order, a supply pad kept on its side when it can be and a pad of the user's own kind
-following its net, with a note naming the pads moved: `residePads`) or harness (same wiring), else returns it alone with why, so MCP `generate_and_verify_layout` on a chip keeps its ring (`layout.placedIn`; a core it could
+following its net, with a note naming the pads moved: `residePads`), harness (same wiring) or RF probe
+frame (the same pattern, pads, pitch, signals, DC pads, trace, ring and gap, from its record:
+`rfProbeFrameOptions`), else returns it alone with why, so MCP `generate_and_verify_layout` on a chip keeps its ring (`layout.placedIn`; a core it could
 not put back stays the session's with its ring remembered, `Runtime.unwrapped`, so the next generation
 tries it again). The tapeout
 precheck's die-area item names the core when even the ring round it with no pads
@@ -1424,7 +1432,16 @@ GDS import is `core/gds-import.ts` (layer report, polygons and paths as rectangl
 and label pins recovered, DRC); `app/src/ui/GdsImport.tsx` is the dialog,
 `app/test/gds-import.e2e.ts` its browser test. A layer the package does not map is kept as drawn
 (`LayoutCell.extraGds`, `keepUnmapped` in `gdsToLayout`) and written back unchanged; only its texts
-are lost (the CLI's exit code counts those). A poly resistor is found from its markers
+are lost (the CLI's exit code counts those), except a device's recognition text the package names
+(`deviceTextAt`: kept with the shape as an `extraGds` text, or made again from a spiral inductor). The
+package's own cells come back as its cells (`packageCellFor`: a foundry cell by its structure name, a
+bond pad or seal ring the package draws by name and exact geometry; `GdsImport.packageCells`, counted
+in the summary), so a pad ring reads back as its ring and a bipolar as its device (untagged copies of
+one foundry device in parallel are one device with `m`, `OpaqueInstance.untagged`; a two-gate varactor
+by its markers, grouped per well). An N+ tap in an N-well is a tie even under poly (a varactor's well
+contact). The export writes what it makes beyond the drawn shapes (derived masks, kept layers,
+markers, an inductor's ports and texts) once and never over a drawn box or label, so a layout read
+back writes the same file again. A poly resistor is found from its markers
 (`markResistorBodies` cuts the poly at the package's `around: "body"` marker and adds the RES marker;
 extraction names the device whose own marker layers all cover the body, `markedResistor`), labels keep
 their case (the built-in LVS and the composer match names case-blind: `VDD` is the schematic's `vdd`,
@@ -1439,12 +1456,33 @@ imported subcircuits, a `vss` that xschem keeps apart from ground renamed or, as
 pin of its own, and an instance's `spice_sym_def` (inline, or a file it includes, read from beside
 the schematics) as a view of the cell that instance runs (`symDefView`; a Magic netlist is an
 extracted view). A bench's `.control` block brings its `op`, `ac`, `dc` (one or two sweeps) and
-`noise` lines in as the cell's analyses (the AC input the source carrying an AC value). A pin our
+`noise` lines in as the cell's analyses (the AC input the source carrying an AC value). xschem's own
+symbols carry the ideal parts both ways (`exportXschem` / `importXschem`): a current probe is
+`ammeter.sym` (`V<name>`, read back as the probe `<name>`), controlled sources `vcvs`/`vccs` and
+`ccvs`/`cccs` (with the 0 V sense source as an ammeter, joined back onto cp and cn; a second source naming the same ammeter is warned and left open, since ours carries its sense source inside), a behavioural
+source `bsource`, a switch `switch_ngspice` with its `.model … sw` in a code block of the schematic,
+a coupling `k.sym`, and an op-amp its single-pole macro (G, R, C, then E or a tanh B when clamped, in
+a row below the drawing). Every name starts with its element's letter (`xsName`). What xschem has no
+symbol for (an RF port, a transmission line, a balun, an S-parameter or Verilog block, an imported
+subcircuit, a device the package maps to none) is left out and said (`xschemSkipped`, `xschemLeftOut`:
+the CLI's `note:` lines and `notes`, MCP `export_design`'s `notExported`, the app's toast). Devices
+drawn with one symbol (SKY130's two PNPs) are told apart by their template's literal attributes
+(`model=…`), and a parameter the template writes at a scale (`w={w}e-6`) is read back at it. A pin our
 symbol draws elsewhere than xschem's gets a stub from xschem's point only when something is there (a
 drawn wire, a label, a supply or pin mark, another part's pin); a lone wire ending there that runs
 over our pin is cut back to it, so no wire ends in mid-air. Tests: `test/import-dogfood.test.ts`, and
 `test/dogfood-sky130-xschem-ota-engine.test.ts` (in `npm run test:engine`: an xschem OTA and bench
 through MCP, its AC specs, the layout judged by the bench, two floorplans compared, nets ranked).
+
+Round trips: `test/round-trip-matrix.test.ts` holds what goes out and comes back to being what went
+out: a project with every field filled (`test/project-fixture.ts`, shared with the field matrix) and
+every template through every store (project files, the CLI's folder, the shared document, a peer's
+copy); every template's layout, an inverter in each wrapper and IHP's inductors through GDSII and
+OASIS (the same file written again, no text lost, the same DRC and LVS, the package's cells read as
+its own); a device moved and back, turned four times, mirrored twice; each wrapper taken off and put
+back (`rewrapCore`); every template migrated to each other PDK and back (the same nets unless a step
+warned, its analyses and specs unless it came back on another supply, which is said); every template
+through xschem and back; and Tcl scripts that edit nothing.
 
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace

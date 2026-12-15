@@ -16,7 +16,7 @@ import { techDir } from "../core/pdk-node.ts";
 import { benchSources, layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
-import { exportXschem } from "../core/model/xschem.ts";
+import { exportXschem, xschemLeftOut } from "../core/model/xschem.ts";
 import { defaultShuttleForPdk, hardenExtras, macroSummary, safeExportPath, writeMacroOut } from "./cli.ts";
 import { isAbsolute, resolve } from "node:path";
 import { hardenRtl, importMacroFolder } from "../core/digital-harden-node.ts";
@@ -247,6 +247,7 @@ export const exportTools: ToolDef[] = [
         ...(written.length ? { written } : {}),
         ...(Object.keys(textFiles).length && !shouldWrite ? { files: textFiles } : { fileNames: [...Object.keys(textFiles), ...Object.keys(binaryFiles)] }),
         ...(Object.keys(binarySummary).length ? { binary: binarySummary } : {}),
+        ...(format === "xschem" && xschemLeftOut(cell, t.env) ? { notExported: xschemLeftOut(cell, t.env) } : {}),
       },
     };
   }),

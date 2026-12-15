@@ -2,10 +2,11 @@
 // Pure: PDK-agnostic.
 
 import type { Pdk, PdkLayout, PdkMaskLayer } from "./pdk.ts";
-import { boxPoints, readGds, writeGds, type GdsCell, type GdsLibrary } from "./gds.ts";
+import { boxPoints, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsText } from "./gds.ts";
 import { isOasis, readOasis, writeOasis } from "./oasis.ts";
-import { foundryStructures } from "./foundry-cells.ts";
+import { foundryCellLayout, foundryStructures } from "./foundry-cells.ts";
 import { inductorMaskShapes, withoutCoilMetal } from "./layout-inductor.ts";
+import { bondpadCell, sealRingCell, sealRingGds } from "./pad-ring-drawn.ts";
 import {
   LAYERS,
   LAYER,
@@ -384,10 +385,16 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     if (s.points && s.points.length >= 3) polygons.push({ layer: m.layer, datatype: m.datatype, points: s.points.map(([x, y]): [number, number] => [x, y]) });
     else boxes.push({ layer: m.layer, datatype: m.datatype, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 });
   }
-  if (pl) for (const d of derivedMaskShapes(layout, pl)) boxes.push({ layer: d.layer, datatype: d.datatype, ...d.box });
-  for (const e of layout.extraGds ?? []) boxes.push({ layer: e.gds[0], datatype: e.gds[1], x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 });
+  // What the export makes beyond the drawn shapes and pins (derived masks, kept layers, markers, an
+  // inductor's ports) is written once, and not over a drawn box: a GDS read back keeps some of them as
+  // drawn (a marker that is also a derived layer, SKY130's npc; an inductor's port boxes), and the
+  // export makes them again. The drawn shapes are written as they are.
+  const madeBoxes = new Set<object>();
+  const made = { push: (b: GdsBox) => (madeBoxes.add(b), boxes.push(b)) };
+  if (pl) for (const d of derivedMaskShapes(layout, pl)) made.push({ layer: d.layer, datatype: d.datatype, ...d.box });
+  for (const e of layout.extraGds ?? []) if (e.text === undefined) made.push({ layer: e.gds[0], datatype: e.gds[1], x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 });
   // Device markers read from a GDS (hvtp over a gate, rpm over a resistor) go back where they were.
-  for (const m of layout.markers ?? []) if (m.gds) boxes.push({ layer: m.gds[0], datatype: m.gds[1], x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 });
+  for (const m of layout.markers ?? []) if (m.gds) made.push({ layer: m.gds[0], datatype: m.gds[1], x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 });
   for (const p of layout.pins) {
     const m = map(p.layer);
     if (m?.pin) boxes.push({ layer: m.pin[0], datatype: m.pin[1], x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2 });
@@ -397,13 +404,18 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     const m = map(t.layer);
     if (m?.label) texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round(t.x), y: Math.round(t.y), text: t.text });
   }
+  // Texts the export makes, written once and not over a drawn label, as the boxes above.
+  const madeTextSet = new Set<object>();
+  const madeTexts = { push: (t: GdsText) => (madeTextSet.add(t), texts.push(t)) };
+  // A device's recognition text read from a GDS (`deviceTextAt`), written back where it was.
+  for (const e of layout.extraGds ?? []) if (e.text !== undefined) madeTexts.push({ layer: e.gds[0], texttype: e.gds[1], x: e.x1, y: e.y1, text: e.text });
   // A pin with no label of its net on it (one added by hand or by the block composer) gets one
   // at its middle: without a text the foundry tools see the pin's box but not its name.
   for (const p of layout.pins) {
     const named = layout.labels.some((t) => t.text === p.net && t.layer === p.layer && t.x >= p.x1 && t.x <= p.x2 && t.y >= p.y1 && t.y <= p.y2);
     const m = map(p.layer);
     if (named || !m?.label) continue;
-    texts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round((p.x1 + p.x2) / 2), y: Math.round((p.y1 + p.y2) / 2), text: p.net });
+    madeTexts.push({ layer: m.label[0], texttype: m.label[1], x: Math.round((p.x1 + p.x2) / 2), y: Math.round((p.y1 + p.y2) / 2), text: p.net });
   }
   // A device the foundry's decks recognise by a text (`layout.devices.<id>.text`): on the middle
   // of its largest diffusion's left edge, where it marks the diffusion but names none of its nets.
@@ -411,21 +423,32 @@ function cellToGds(layout: LayoutCell, opts: GdsExportOptions): GdsCell {
     const tx = pl?.devices?.[d.device]?.text;
     if (!tx || pl?.devices?.[d.device]?.spiral) continue;
     const diff = layout.shapes.filter((s) => s.layer === "DIFF" && s.device === d.id).sort((a, b) => (b.x2 - b.x1) * (b.y2 - b.y1) - (a.x2 - a.x1) * (a.y2 - a.y1))[0];
-    if (diff) texts.push({ layer: tx.gds[0], texttype: tx.gds[1], x: diff.x1, y: Math.round((diff.y1 + diff.y2) / 2), text: tx.text });
+    if (diff) madeTexts.push({ layer: tx.gds[0], texttype: tx.gds[1], x: diff.x1, y: Math.round((diff.y1 + diff.y2) / 2), text: tx.text });
   }
   // An inductor (`layout.devices.<id>.spiral`): its port boxes and names on the marker's pin and
   // text layers, and its recognition text in the middle of the marker.
   const ind = opts.cutCoils ? { pins: [], portTexts: [], texts: [] } : inductorMaskShapes(layout, opts.pdk);
   const im = ind.pins.length || ind.portTexts.length ? map("IND") : null;
-  for (const b of ind.pins) if (im?.pin) boxes.push({ layer: im.pin[0], datatype: im.pin[1], x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 });
-  for (const t of ind.portTexts) if (im?.label) texts.push({ layer: im.label[0], texttype: im.label[1], x: t.x, y: t.y, text: t.text });
-  for (const t of ind.texts) texts.push({ layer: t.gds[0], texttype: t.gds[1], x: t.x, y: t.y, text: t.text });
+  for (const b of ind.pins) if (im?.pin) made.push({ layer: im.pin[0], datatype: im.pin[1], x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 });
+  for (const t of ind.portTexts) if (im?.label) madeTexts.push({ layer: im.label[0], texttype: im.label[1], x: t.x, y: t.y, text: t.text });
+  for (const t of ind.texts) madeTexts.push({ layer: t.gds[0], texttype: t.gds[1], x: t.x, y: t.y, text: t.text });
   const refs: GdsCell["refs"] = (layout.refs ?? []).map((r) => {
     const def = layout.library?.[r.cell];
     if (!def) throw new Error(`${r.id} places cell ${r.cell}, which is not in the layout's library. Delete ${r.id} and place the cell again.`);
     return { cell: def.foundry ? def.foundry.structure : gdsCellName(def), x: r.x, y: r.y, ...(r.rot ? { angle: r.rot } : {}), ...(r.mirror ? { reflect: true } : {}) };
   });
-  return { name: gdsCellName(layout), boxes, texts, ...(polygons.length ? { polygons } : {}), ...(refs.length ? { refs } : {}) };
+  /** The items in their order, each one the export made left out when a drawn one or an earlier one is the same. */
+  const once = <T extends object>(items: T[], madeSet: Set<object>, key: (x: T) => string) => {
+    const seen = new Set(items.filter((x) => !madeSet.has(x)).map(key));
+    return items.filter((x) => !madeSet.has(x) || (!seen.has(key(x)) && !!seen.add(key(x))));
+  };
+  return {
+    name: gdsCellName(layout),
+    boxes: once(boxes, madeBoxes, (b) => `${b.layer}/${b.datatype}:${b.x1},${b.y1},${b.x2},${b.y2}`),
+    texts: once(texts, madeTextSet, (t) => `${t.layer}/${t.texttype}:${t.x},${t.y}:${t.text}`),
+    ...(polygons.length ? { polygons } : {}),
+    ...(refs.length ? { refs } : {}),
+  };
 }
 
 /** One-click `.gds` bytes for a layout. */
@@ -480,6 +503,9 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
   const tieRole = (layer: number, datatype: number): { role?: "tap" } => (find(layer, datatype, "shape")?.tie ? { role: "tap" } : {});
   const rules = deriveRules(pdk);
   const done = new Map<string, LayoutCell>();
+  // A structure the package declares as a foundry cell (a bipolar, an ESD diode, a pad) is placed as
+  // that cell, as the generator places it: its stand-in (outline, pins, keep-out), its own GDS
+  // written back at export. Read as plain geometry, its device would be lost to extraction and LVS.
   const convert = (cell: GdsCell, trail: string[]): LayoutCell => {
     const known = done.get(cell.name);
     if (known) return known;
@@ -552,6 +578,8 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
     for (const t of cell.texts ?? []) {
       const l = lookup(t.layer, t.texttype, "text");
       if (l) labels.push({ text: t.text, layer: l, x: s(t.x), y: s(t.y) });
+      // A device's recognition text (IHP's SVaricap) names no net: kept as drawn, so the foundry decks still see the device.
+      else if (deviceTextAt(effPdk, t.layer, t.texttype, t.text) === "kept") extraGds.push({ name: t.text, gds: [t.layer, t.texttype], x1: s(t.x), y1: s(t.y), x2: s(t.x), y2: s(t.y), text: t.text });
     }
     for (const p of pins) {
       const lab = labels.find((t) => t.layer === p.layer && contains(p, t.x, t.y));
@@ -567,7 +595,8 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
       if (!def) throw new Error(`GDS cell ${cell.name} places ${r.cell}, which is not in the file. Export the file again with every cell.`);
       const angle = (((r.angle ?? 0) % 360) + 360) % 360;
       if (angle % 90 !== 0 || (r.mag !== undefined && r.mag !== 1)) throw new Error(`GDS cell ${cell.name} places ${r.cell} at ${r.angle ?? 0}° or magnified ${r.mag ?? 1}x. Only quarter turns at 1x can be read; flatten that placement in the tool that wrote the file.`);
-      const child = convert(def, [...trail, cell.name]);
+      const child = done.get(def.name) ?? packageCellFor(effPdk, def, scale) ?? convert(def, [...trail, cell.name]);
+      done.set(def.name, child);
       library[child.name] = child;
       refs.push({ id: `I${refs.length + 1}`, cell: child.name, x: s(r.x), y: s(r.y), rot: angle as RefRotation, ...(r.reflect ? { mirror: true } : {}) });
     }
@@ -595,6 +624,73 @@ export function gdsToLayout(bytes: Uint8Array, pdk: Pdk, opts: GdsExportOptions 
     return out;
   };
   return convert(cell, []);
+}
+
+/**
+ * Whether `text` on `layer`/`texttype` is a package device's recognition text (`layout.devices.<id>.text`):
+ * "regenerated" for a drawn inductor's, which the export writes again from its marker
+ * (`inductorMaskShapes`), else "kept" (kept as drawn on import, written back unchanged); null when it is none.
+ */
+export function deviceTextAt(pdk: Pdk | undefined, layer: number, texttype: number, text: string): "kept" | "regenerated" | null {
+  const d = Object.values(pdk?.layout?.devices ?? {}).find((x) => x.text && x.text.gds[0] === layer && x.text.gds[1] === texttype && x.text.text === text);
+  return !d ? null : d.spiral ? "regenerated" : "kept";
+}
+
+/** The package's foundry cells by their GDS structure name. */
+export function foundryCellsByStructure(pdk: Pdk | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [id, c] of Object.entries(pdk?.layout?.cells ?? {})) if (c.structure && !out.has(c.structure)) out.set(c.structure, id);
+  return out;
+}
+
+/**
+ * A cell the package draws itself (`pad-ring-drawn.ts`: the bond pad, the seal ring) read back as
+ * that drawn cell, as the pad ring placed it, when the structure is exactly the one it draws (box
+ * for box): read as plain geometry, the seal ring's cut lines are each a cut-size finding.
+ */
+function drawnPlaced(pdk: Pdk | undefined, def: GdsCell, scale: number): LayoutCell | null {
+  if (!pdk?.layout || def.refs?.length || def.polygons?.length || def.paths?.length) return null;
+  const sig = (boxes: { layer: number; datatype: number; x1: number; y1: number; x2: number; y2: number }[], k: number) =>
+    boxes.map((b) => `${b.layer}/${b.datatype}:${Math.round(Math.min(b.x1, b.x2) * k)},${Math.round(Math.min(b.y1, b.y2) * k)},${Math.round(Math.max(b.x1, b.x2) * k)},${Math.round(Math.max(b.y1, b.y2) * k)}`).sort().join(";");
+  const mine = sig(def.boxes ?? [], scale);
+  try {
+    if (pdk.layout.padRing?.bondpad) {
+      const bp = bondpadCell(pdk);
+      if (bp.name === def.name && bp.foundry?.drawn && sig(bp.foundry.drawn.boxes ?? [], 1) === mine) return bp;
+    }
+    const sr = pdk.layout.sealRing;
+    if (sr && /^sealring_\d+x\d+$/.test(def.name) && def.boxes?.length) {
+      // The die from the drawn extent: the ring keeps the same margin to the die edge on every side.
+      const probe = sealRingGds(sr, 1e6, 1e6, "probe").boxes ?? [];
+      const margin = 1e6 - Math.max(...probe.map((b) => b.x2));
+      const w = Math.round(Math.max(...def.boxes.map((b) => b.x2)) * scale) + margin, h = Math.round(Math.max(...def.boxes.map((b) => b.y2)) * scale) + margin;
+      const ring = sealRingCell(pdk, w, h);
+      if (ring.name === def.name && ring.foundry?.drawn && sig(ring.foundry.drawn.boxes ?? [], 1) === mine) return ring;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** The stand-in of the package's foundry cell `id`, or null when there is none or its declaration does not read. */
+function foundryPlaced(pdk: Pdk | undefined, id: string | undefined): LayoutCell | null {
+  if (!pdk || !id) return null;
+  try {
+    return foundryCellLayout(pdk, id);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The package's own cell a GDS structure is, placed as the generators place it, or null: a foundry
+ * cell the package declares (by its structure name), or a cell it draws itself when the structure
+ * is exactly that drawing. `scale` turns the file's units into nm.
+ */
+export function packageCellFor(pdk: Pdk | undefined, def: GdsCell | undefined, scale: number): LayoutCell | null {
+  if (!def) return null;
+  return foundryPlaced(pdk, foundryCellsByStructure(pdk).get(def.name)) ?? drawnPlaced(pdk, def, scale);
 }
 
 export { boxPoints };

@@ -632,6 +632,8 @@ export const layoutTools: ToolDef[] = [
         lostTexts,
         regenerated: r.regenerated.map((u) => ({ layer: layer(u), shapes: u.shapes, fix: u.fix })),
         slanted: r.slanted,
+        // The package's own cells the file places (pads, corners, a seal ring, foundry devices), read as its cells.
+        ...(r.packageCells.length ? { packageCells: r.packageCells } : {}),
         roundPaths: r.roundPaths,
         drc: { violations: r.drc.length, first: r.drc.slice(0, 20).map((v) => ({ rule: v.rule, layer: v.layer, message: v.message, fix: v.fix, bbox_um: [v.bbox.x1, v.bbox.y1, v.bbox.x2, v.bbox.y2].map((x) => x / 1000) })) },
         ...(lvs ? { lvs } : {}),

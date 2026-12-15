@@ -9,7 +9,7 @@
 // (`refs`) and draws the frame around it; `removeRfProbeFrame` gives the core back.
 
 import type { Pdk } from "./pdk.ts";
-import { LAYER, deriveRules, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef, type RfProbePad } from "./layout-types.ts";
+import { LAYER, deriveRules, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef, type RfProbeFrameInfo, type RfProbePad } from "./layout-types.ts";
 import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan, refBoxOf } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { octOutline, type OctPoint } from "./layout-octo.ts";
@@ -274,9 +274,33 @@ export function generateRfProbeFrame(core: LayoutCell, pdk: Pdk, opts: RfProbeFr
     notes,
     refs: [ref],
     library: { [core.name]: core },
-    rfProbe: { core: ref.id, pattern, pitch, padSize: pad, ground: gnd, pads },
+    rfProbe: { core: ref.id, pattern, pitch, padSize: pad, ground: gnd, pads, trace: ws, ring: rw, ...(opts.gapUm !== undefined ? { gap: snapTo(opts.gapUm * 1000, g) } : {}) },
   };
   return { layout, notes };
+}
+
+/**
+ * The options that make `info`'s frame again (around another core, `rewrapCore`): its pattern, pitch,
+ * pad size, trace and ring, the signal pads' nets per side bottom to top, the DC pads' left to
+ * right, and the ground when it was the core's.
+ */
+export function rfProbeFrameOptions(info: RfProbeFrameInfo, core: LayoutCell, name?: string): RfProbeFrameOptions {
+  const at = (side: RfProbePad["side"], kind: RfProbePad["kind"], key: "x1" | "y1") =>
+    info.pads.filter((p) => p.side === side && p.kind === kind && core.ports.includes(p.net)).sort((a, b) => a.box[key] - b.box[key]).map((p) => p.net);
+  const sides = (["W", "E"] as const).filter((s) => info.pads.some((p) => p.side === s && p.kind !== "DC"));
+  return {
+    pattern: info.pattern,
+    sides: [...sides],
+    pitchUm: info.pitch / 1000,
+    padSizeUm: info.padSize / 1000,
+    signals: { W: at("W", "S", "y1"), E: at("E", "S", "y1") },
+    dc: { N: at("N", "DC", "x1"), S: at("S", "DC", "x1") },
+    ...(core.ports.includes(info.ground) ? { ground: info.ground } : {}),
+    ...(info.trace !== undefined ? { traceUm: info.trace / 1000 } : {}),
+    ...(info.ring !== undefined ? { ringUm: info.ring / 1000 } : {}),
+    ...(info.gap !== undefined ? { gapUm: info.gap / 1000 } : {}),
+    ...(name ? { name } : {}),
+  };
 }
 
 /** The core an RF probe frame was made around. */
