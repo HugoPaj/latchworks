@@ -236,9 +236,23 @@ export function parseKlayoutLvsReport(text: string, check: SignoffCheck = "lvs-k
     named.push(m[2]);
     return false;
   });
+  // KLayout names a net by its labels, so two layout nets may carry one name (a net in pieces, each
+  // piece labelled): each is its own difference, told apart by its place among them.
+  const netName = (e: string) => /^Net (\S+) is not matching/.exec(e)?.[1];
+  const sameName = new Map<string, number>();
+  for (const e of errors) if (netName(e)) sameName.set(netName(e)!, (sameName.get(netName(e)!) ?? 0) + 1);
+  const seen = new Map<string, number>();
   for (const e of errors) {
-    const net = /^Net (\S+) is not matching/.exec(e);
-    add(net ? `Net ${net[1]} of the layout matches no net of the schematic.` : e, net ? `Check what is connected to ${net[1]} in the layout against the schematic (a missing or extra device, an open or a short), fix it and run LVS again.` : "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
+    const net = netName(e);
+    if (!net) {
+      add(e, "Open the tool output to see which devices and nets differ, fix the layout there and run LVS again.");
+      continue;
+    }
+    const of = sameName.get(net)!;
+    const k = (seen.get(net) ?? 0) + 1;
+    seen.set(net, k);
+    if (of === 1) add(`Net ${net} of the layout matches no net of the schematic.`, `Check what is connected to ${net} in the layout against the schematic (a missing or extra device, an open or a short), fix it and run LVS again.`);
+    else add(`Net ${net} of the layout (${k} of ${of} layout nets of that name) matches no net of the schematic.`, `${of} separate nets of the layout carry the name ${net}: it is most likely in pieces (an open). Join the pieces, or check what is connected to each against the schematic, then run LVS again.`);
   }
   const unpaired = (tag: string) => {
     let layoutOnly = 0, schematicOnly = 0;

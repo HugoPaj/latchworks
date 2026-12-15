@@ -252,6 +252,12 @@ test("KLayout LVS database: a match, and a resized device named in plain words",
   assert.ok(n.findings.some((f) => /Net out of the layout matches no net/.test(f.message)));
   assert.ok(n.findings.some((f) => /1 layout device and 1 schematic device have no partner/.test(f.message)));
   assert.deepEqual(parseKlayoutLvsReport("#%lvsdb-klayout\nJ(\n)\n").done, false, "a database without a comparison is not a result");
+  // Two layout nets of one name (a net in pieces): two differences, told apart, the fix naming the open.
+  const twice = parseKlayoutLvsReport(nets.replace("   M(E B('Net out", "   M(E B('Net in,pin2 is not matching any net from reference netlist'))\n   M(E B('Net in,pin2 is not matching any net from reference netlist'))\n   M(E B('Net out"));
+  const pieces = twice.findings.filter((f) => /^Net in,pin2/.test(f.message));
+  assert.deepEqual(pieces.map((f) => f.message), ["Net in,pin2 of the layout (1 of 2 layout nets of that name) matches no net of the schematic.", "Net in,pin2 of the layout (2 of 2 layout nets of that name) matches no net of the schematic."]);
+  assert.match(pieces[0].fix, /2 separate nets of the layout carry the name in,pin2: it is most likely in pieces \(an open\)/);
+  assert.ok(twice.findings.some((f) => f.message === "Net out of the layout matches no net of the schematic."), "a name alone as before");
 });
 
 test("KLayout LVS database in deep mode (captured from IHP's deck on a hardened block): placed-cell pairs are not circuit results; a miswired cell is named", () => {
