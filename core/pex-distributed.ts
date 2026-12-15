@@ -14,7 +14,7 @@
 //     small segments keeps its whole resistance however finely it was meshed.
 // Pure: runs in the UI and in Node.
 
-import type { Box, LayerName } from "./layout-types.ts";
+import { ROUTING, type Box, type LayerName } from "./layout-types.ts";
 import type { ParasiticTech } from "./pex.ts";
 import { buildRcMesh, type MeshCut } from "./rc-mesh.ts";
 
@@ -34,7 +34,7 @@ export interface RcNetSpec {
    * `gates` (its fingers), "diffusion" on its own diffusion of the net; the fingers are in
    * parallel, so the terminal joins every finger and the current shares out over their contacts.
    */
-  terminals: { name: string; box: Box; at?: "gate" | "diffusion"; gates?: Box[]; parts?: Box[] }[];
+  terminals: { name: string; box: Box; at?: "gate" | "diffusion" | "metal"; gates?: Box[]; parts?: Box[]; reach?: number }[];
   /** Capacitance to ground of each piece (aF). */
   pieceCap: Map<string, number>;
   tech?: ParasiticTech;
@@ -59,6 +59,10 @@ export interface RcNetResult {
   nodes: number;
 }
 
+/** How far round a device a metal terminal looks for its net's metal when none is inside it (nm). */
+const METAL_ANCHOR_REACH = 2000;
+/** How far beyond a resistor's body its heads' metal lies on every package (0.3 µm at most), with room. */
+export const RESISTOR_HEAD_REACH = 1000;
 const touch = (a: Box, b: Box) => a.x1 <= b.x2 && a.x2 >= b.x1 && a.y1 <= b.y2 && a.y2 >= b.y1;
 
 /** The reduced RC network of one net. */
@@ -131,9 +135,48 @@ export function distributedNet(spec: RcNetSpec): RcNetResult {
         }
       }
     } else if (t.at === "diffusion") join = nodesOf(mesh.segs.filter((s) => s.layer === "DIFF" && touch(s.box, box)));
+    else if (t.at === "metal") {
+      // A resistor, capacitor, diode or bipolar meets the net on metal, at its contacts: the lowest
+      // metal of the net inside each copy, nearest its middle, as the lumped extraction anchors it
+      // (deviceAnchors). Its head's poly and its diffusion are the model's own resistance (a
+      // resistor's end resistance includes its head), so they are not wiring in series with it.
+      // A resistor's outline is its body, whose heads lie beside it (within 0.3 µm on every
+      // package): `reach` takes them in, so a head's metal 1 wins over a metal 2 route that
+      // passes over the body.
+      const inBox = (k: number, b: Box) => mesh.x[k] >= b.x1 && mesh.x[k] <= b.x2 && mesh.y[k] >= b.y1 && mesh.y[k] <= b.y2;
+      for (const part of t.parts?.length ? t.parts : [t.box]) {
+        let pick = -1, pickLevel = Infinity, pickD = Infinity;
+        const mx = (part.x1 + part.x2) / 2, my = (part.y1 + part.y2) / 2;
+        const area = grow(part, t.reach ?? 0);
+        for (const sg of mesh.segs) {
+          if (sg.layer === "POLY" || sg.layer === "DIFF" || !touch(sg.box, area)) continue;
+          const lv = ROUTING.indexOf(sg.layer);
+          for (let k = sg.first; k < sg.first + sg.n; k++) {
+            if (!inBox(k, area)) continue;
+            const d = Math.hypot(mesh.x[k] - mx, mesh.y[k] - my);
+            if (lv < pickLevel || (lv === pickLevel && d < pickD)) [pick, pickLevel, pickD] = [k, lv, d];
+          }
+        }
+        // Nothing there: the nearest metal node a little further out (a head drawn wider apart),
+        // never one across the layout; past that the device is left to the poly and diffusion
+        // anchor below.
+        if (pick < 0) {
+          const near = grow(part, Math.max(t.reach ?? 0, METAL_ANCHOR_REACH));
+          for (const sg of mesh.segs) {
+            if (sg.layer === "POLY" || sg.layer === "DIFF" || !touch(sg.box, near)) continue;
+            for (let k = sg.first; k < sg.first + sg.n; k++) {
+              if (!inBox(k, near)) continue;
+              const d = Math.hypot(mesh.x[k] - mx, mesh.y[k] - my);
+              if (d < pickD) [pick, pickD] = [k, d];
+            }
+          }
+        }
+        if (pick >= 0) join.push(pick);
+      }
+    }
     // Else the node nearest the middle of each copy drawn apart (`parts`), or of the device.
     if (!join.length) {
-      for (const part of t.parts?.length && !t.at ? t.parts : [t.box]) {
+      for (const part of t.parts?.length && (!t.at || t.at === "metal") ? t.parts : [t.box]) {
         const pb = part === t.box ? box : grow(part, 1);
         const segsAt = mesh.segs.filter((s) => (t.at === "gate" ? s.layer === "POLY" : t.at === "diffusion" ? s.layer === "DIFF" : s.layer === "DIFF" || s.layer === "POLY") && touch(s.box, pb));
         const any = segsAt.length ? segsAt : mesh.segs.filter((s) => touch(s.box, pb));

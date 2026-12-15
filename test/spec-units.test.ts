@@ -16,6 +16,10 @@ test("rules: one unit kept through sums, means and signs; products and ratios na
     ["=0.5*(i(VL)+i(VM))", "A"],
     ["=2*v(a)", "V"],
     ["=1000*v(a)", ""],
+    // A sign carries the factor with it: both terms are -1000 V, so the sum over 1000 is in V.
+    ["=(-(1000*v(a)) + (-1000*v(b)))/1000", "V"],
+    ["=(-1000*v(a) + 1000*v(b))/1000", "V"],
+    ["=(-(1000*v(a)) + 1000*v(b))/1000", "V"],
     ["=v(a)/1e3", ""],
     ["=v(a)+i(VL)", ""],
     ["=v(a)*i(VL)", "W"],

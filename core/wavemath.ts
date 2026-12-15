@@ -126,7 +126,8 @@ export function combineUnits(op: string, a: { unit: string; k?: number; s?: numb
     if (a.k !== undefined) return { unit: b.unit, s: sb };
     if (b.k !== undefined) return { unit: a.unit, s: sa };
     if (a.unit && b.unit && a.unit !== b.unit) return { unit: "", s: 1 };
-    return { unit: a.unit || b.unit, s: sa === sb ? sa : plainFactor(sa) && plainFactor(sb) ? 1 : NaN };
+    // A sum keeps its factor when both terms carry it, whatever their signs (`-1000*v(a) + 1000*v(b)`).
+    return { unit: a.unit || b.unit, s: Math.abs(sa) === Math.abs(sb) ? Math.abs(sa) : plainFactor(sa) && plainFactor(sb) ? 1 : NaN };
   }
   if (op === "*") {
     if (a.k !== undefined) return { unit: b.unit, s: sb * a.k };
@@ -351,7 +352,7 @@ export function evalWaveExpr(
         re[k] = -v.re[k];
         if (im) im[k] = -v.im![k];
       }
-      return { re, ...(im ? { im } : {}), unit: v.unit, ...(v.s !== undefined ? { s: v.s } : {}), ...(v.k !== undefined ? { k: -v.k } : {}) };
+      return { re, ...(im ? { im } : {}), unit: v.unit, ...(v.s !== undefined ? { s: -v.s } : {}), ...(v.k !== undefined ? { k: -v.k } : {}) };
     }
     if (peek()?.kind === "op" && peek()!.text === "+") {
       i++;

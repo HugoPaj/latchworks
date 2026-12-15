@@ -4,7 +4,8 @@
 // - its 77 µm resistors were drawn straight in a row, an 801 × 5 µm strip, and the pad ring round
 //   it a 1432 × 644 µm die the shuttle refuses; the precheck said to spread the pads, which cannot
 //   help: the generator now says to fold them, and the precheck names the core when no pad plan fits;
-// - regenerating a chip's layout dropped its pad ring without a word: the new core goes back in it;
+// - regenerating a chip's layout dropped its pad ring without a word: the new core goes back in it
+//   (with a pad moved to the side its pin now faces, when the new core brings the pin out elsewhere);
 // - the layout constraints of a chip were checked on the ring, so every device was "not in the layout";
 // - a core that uses no supply (a resistor ladder) could not have a pad ring at all;
 // - an interdigitated group of one-unit passives gave no reason why it was drawn one by one;
@@ -15,14 +16,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { patchProject } from "../core/agent-ops.ts";
-import { layoutCore, layoutCoreOrSelf, rewrapCore } from "../core/chip-rewrap.ts";
+import { layoutCore, layoutCoreOrSelf, residePads, rewrapCore } from "../core/chip-rewrap.ts";
 import { harnessesOf, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
 import { checkLayoutConstraints, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
 import { oneUnitFix, type LayoutConstraint } from "../core/layout-constraints.ts";
+import { layoutCircuit } from "../core/model/circuit.ts";
 import type { Project } from "../core/model/types.ts";
 import type { Circuit } from "../core/netlist.ts";
-import { chipCore, generatePadRing, suggestPads } from "../core/pad-ring.ts";
+import { chipCore, chipPadRequests, generatePadRing, suggestPads } from "../core/pad-ring.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { createMcpServer, handleJsonRpc, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
 import { TOOL_SCHEMAS, unknownArgKeys } from "../tools/mcp-schemas.ts";
@@ -128,6 +130,57 @@ test("a chip whose core is too long for the shuttle: the precheck names the core
   // Not a chip, nothing to put back.
   assert.equal(rewrapCore(square, strip, ihp), undefined);
   assert.equal(layoutCore(square), square);
+});
+
+test("re-siding the pads: a supply pad stays on its side, a pad of the user's own kind follows its net, the planner's order is kept", () => {
+  const pads = [
+    { side: "S", kind: "vdd" },
+    { side: "N", kind: "vdd" },
+    { side: "N", kind: "io_in", net: "en" },
+    { side: "S", kind: "analog", net: "a" },
+    { side: "S", kind: "analog", net: "b" },
+  ] as const;
+  // The plan lists the two supply pads the other way round, puts en (as an analog pad) south and
+  // swaps a and b along the south side.
+  const planned = [
+    { side: "N", kind: "vdd" },
+    { side: "S", kind: "analog", net: "b" },
+    { side: "S", kind: "analog", net: "a" },
+    { side: "S", kind: "analog", net: "en" },
+    { side: "S", kind: "vdd" },
+  ] as const;
+  const r = residePads([...pads], [...planned]);
+  assert.deepEqual(r.pads.map((p) => `${p.side}:${p.kind}:${p.net ?? ""}`), ["N:vdd:", "S:analog:b", "S:analog:a", "S:io_in:en", "S:vdd:"]);
+  assert.deepEqual(r.changed, ["the en pad (N to S)"]);
+  // A supply pad that stays is not taken by an earlier one moving: one move, not two.
+  const two = residePads([{ side: "N", kind: "vdd" }, { side: "S", kind: "vdd" }], [{ side: "E", kind: "vdd" }, { side: "N", kind: "vdd" }]);
+  assert.deepEqual(two.changed, ["a vdd pad (S to E)"]);
+  assert.deepEqual(two.pads.map((p) => p.side), ["E", "N"]);
+});
+
+test("a core regenerated on another floorplan, its output now on the other edge: the same pads, that one moved", () => {
+  const ops = [
+    ...["inp", "inn", "vb"].map((n) => ({ op: "add_part", kind: "pin", name: n, props: { dir: "in" }, connections: { p: n } })),
+    { op: "add_part", kind: "pin", name: "out", props: { dir: "out" }, connections: { p: "out" } },
+    { op: "add_device", name: "M1", device: "sg13_lv_nmos", params: { w: 2, l: 0.5 }, connections: { d: "x", g: "inp", s: "tail", b: "0" } },
+    { op: "add_device", name: "M2", device: "sg13_lv_nmos", params: { w: 2, l: 0.5 }, connections: { d: "out", g: "inn", s: "tail", b: "0" } },
+    { op: "add_device", name: "M3", device: "sg13_lv_pmos", params: { w: 4, l: 0.5 }, connections: { d: "x", g: "x", s: "vdd", b: "vdd" } },
+    { op: "add_device", name: "M4", device: "sg13_lv_pmos", params: { w: 4, l: 0.5 }, connections: { d: "out", g: "x", s: "vdd", b: "vdd" } },
+    { op: "add_device", name: "M5", device: "sg13_lv_nmos", params: { w: 4, l: 0.5 }, connections: { d: "tail", g: "vb", s: "0", b: "0" } },
+  ];
+  const made = patchProject({ format: "latchworks.project/0", name: "ota", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] }, "ota", ops as never, ihp);
+  assert.equal(made.ok, true, made.errors.join("; "));
+  const circuit = layoutCircuit(made.project.cells[0], { pdk: ihp, project: made.project }).circuit;
+  const row = generateLayoutFromCell(circuit, { pdk: ihp }, { ports: circuit.ports, floorplan: "row" });
+  const ring = generatePadRing(row, ihp, { pads: suggestPads(row, ihp) });
+  const rows2 = generateLayoutFromCell(circuit, { pdk: ihp }, { ports: circuit.ports, floorplan: "2d-rows" });
+  assert.throws(() => generatePadRing(rows2, ihp, { pads: chipPadRequests(ring.layout, ihp) }), /out pin can only be reached from the south/);
+  const r = rewrapCore(ring.layout, rows2, ihp)!;
+  assert.equal(r.wrapped, true, r.note);
+  assert.match(r.note, /a ring of the same 8 pads .*the out pad \(N to S\).*each moved to the side its pin now faces/);
+  assert.deepEqual(r.layout.chip!.pads.map((p) => p.kind).sort(), ring.layout.chip!.pads.map((p) => p.kind).sort());
+  assert.equal(runDrc(r.layout).length, 0);
+  assert.ok(runLvs(circuit, r.layout, { pdk: ihp }).clean);
 });
 
 test("an interdigitated group of one-unit passives says why it is drawn one by one, in the note and the check's fix", () => {

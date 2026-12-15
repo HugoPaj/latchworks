@@ -509,8 +509,10 @@ the core back. `layoutCore` (`core/layout-core.ts`, no imports; `layoutCoreOrSel
 core placement is lost) is the core of a chip, harnessed layout or RF frame, on which layout
 constraints (MCP, the app's Inspector, the digest, layout diffs) and MCP `rank_parasitic_nets` are
 checked; `rewrapCore` (`core/chip-rewrap.ts`) puts a regenerated core back in the
-cell's previous ring (same pads, smallest die) or harness (same wiring), else returns it alone with
-why, so MCP `generate_and_verify_layout` on a chip keeps its ring (`layout.placedIn`; a core it could
+cell's previous ring (same pads, smallest die; when a new floorplan brings a pin out on another edge
+or swaps two pins along one, the same pads each on the side `suggestPads` gives its pin now, in the
+planner's order, a supply pad kept on its side when it can be and a pad of the user's own kind
+following its net, with a note naming the pads moved: `residePads`) or harness (same wiring), else returns it alone with why, so MCP `generate_and_verify_layout` on a chip keeps its ring (`layout.placedIn`; a core it could
 not put back stays the session's with its ring remembered, `Runtime.unwrapped`, so the next generation
 tries it again). The tapeout
 precheck's die-area item names the core when even the ring round it with no pads
@@ -532,8 +534,9 @@ least (a 16-port core on IHP: 2050 × 690 µm with every pad on the north side, 
 Pads the caller gives are placed as given. `routeHookups` draws every landing first, then gives each connection the nearest tracks
 on which none of its wires comes within spacing of another net's (or a cut within cut spacing of
 its own net's), so connections that do not overlap share a track and a pad level with another
-side's tracks is passed by; a connection with no free track before the ring is refused with what
-to do. A north or south pad whose track runs on into its core pin drops to that track on the pad
+side's tracks is passed by; the nearest track is a greedy choice, so a connection left with no free
+track is routed first and the rest again (each connection put first at most once, so the retries
+end), and one that still finds none is refused with what to do. A north or south pad whose track runs on into its core pin drops to that track on the pad
 pin's own metal when it lies below the track's, else on the metal just below the track's (never on
 the track's own metal, which would block the channel's other tracks: IHP's pad pins are on Metal4), so the run to the gate is joined to the
 pad's diodes as soon as it is made (the antenna rule). `core/chip-ring.ts` checks the ring's wiring for the built-in LVS (`runLvs` on a
@@ -782,8 +785,12 @@ author's own extraction, is left out of a generated layout and keeps its view; b
 it simulates the built-in extraction with each net as an RC network (`core/pex-distributed.ts`: a transistor's
 terminal joins every finger of its own diffusion of the net, or the poly over each gate finger, so a
 many-fingered device's current shares out over all its contacts and a diode-connected one keeps drain and gate
-apart; a varactor's terminal joins the poly of each of its plate's fingers, any other device the nearest node
-at each copy it was merged from, `parts`; a package inductor's model subcircuit is written before the
+apart; a varactor's terminal joins the poly of each of its plate's fingers, any other device (a resistor,
+capacitor, diode, bipolar: `at: "metal"`) the net's lowest metal node inside each copy it was merged from,
+`parts`, nearest its middle (a resistor's within `RESISTOR_HEAD_REACH` of its body, where its heads lie,
+so a head's metal 1 wins over a route passing over the body), else the nearest metal node within 2 µm,
+else the poly or diffusion there, since its head's poly and its diffusion are the model's own resistance; each device meets only the nets of the
+roles its model has a pin for (a MIM capacitor's plates, not the substrate under it, which would float); a package inductor's model subcircuit is written before the
 extraction's own, `subcktSpice`; reduced to within 0.3 % of the unreduced network's figures); `--pex lumped` (`builtin`, its older name)
 one R and C per net, as `extractParasiticSubckt` does by default for the fast budget, net ranking and
 scaling built on it; the app's PEX drawer (Distributed RC by default), MCP `generate_and_verify_layout`
@@ -1259,6 +1266,17 @@ open it in a peer window at the drop point (`openProjectWindow` in `bridge.ts`: 
 window that opened it (`POPOUT_PARENTS` in `main.rs`) and closes with it alone; only `main`'s
 bounds are saved. Tests: `app/test/project-tabs.test.ts`, `cargo test` (`project_window_url`,
 `popouts_of`).
+
+Composition matrix: `test/composition-matrix-engine.test.ts` (in `npm run test:engine`) runs every
+laid-out device of every package in a circuit built for its pins' roles through the generator, lumped
+and distributed extraction and ngspice's op, AC, noise and transient, holding each figure after layout
+near the schematic's (a passive's bench sized to its own value, `passiveValue` / `inductorOffer`, so a
+wrong R, C or L moves its figures); and a five-transistor OTA with a symmetry constraint on every floorplan in every
+wrapper its package offers (pad ring, harness), regenerated on the next floorplan in place (`rewrapCore`),
+its digest read, built-in DRC and LVS clean at each step (and the symmetry constraint after the
+rewrap) and the foundry decks once per wrapper, which must report something (skipped without the tools unless `LATCHWORKS_SIGNOFF_REQUIRED=1`; `LATCHWORKS_SKIP_SIGNOFF`,
+`LATCHWORKS_PDKS`, `LATCHWORKS_DEVICES` narrow it, `LATCHWORKS_MATRIX_VERBOSE` prints the figures).
+
 
 ## Review tools, run history, testbenches, E2EE live sessions
 

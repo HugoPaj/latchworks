@@ -22,8 +22,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
-import { patchSchematic } from "../core/agent-ops.ts";
-import { toCircuit } from "../core/model/circuit.ts";
+import { patchProject, patchSchematic, type PatchOp } from "../core/agent-ops.ts";
+import { layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import type { Project } from "../core/model/types.ts";
 import { circuitOf, mos } from "./layout-fixtures.ts";
@@ -363,6 +363,32 @@ test("a many-port core's suggested pads spread round the die for the smallest di
   // A pad the user places stays where it is put.
   const mine: PadRequest[] = suggestPads(block, ihp).map((p) => (p.net === "g0" ? { ...p, side: "N" } : p));
   assert.equal(chipPadRequests(generatePadRing(block, ihp, { pads: mine }).layout, ihp).find((p) => p.net === "g0")!.side, "N");
+});
+
+test("a south pad whose run crosses the pins of connections turning in from the east still routes: the one left without a track goes first", () => {
+  // A 5T OTA in two rows with its inner nets brought out too: six pins along the south edge of a
+  // 16 µm core, three on south pads and two turning in from the east. Taking the nearest track in
+  // the planner's order walled in the east pad's run to x; routed first, it finds one.
+  const ops: PatchOp[] = [
+    ...["inp", "inn", "vb"].map((n): PatchOp => ({ op: "add_part", kind: "pin", name: n, props: { dir: "in" }, connections: { p: n } })),
+    { op: "add_part", kind: "pin", name: "out", props: { dir: "out" }, connections: { p: "out" } },
+    { op: "add_device", name: "M1", device: "sg13_lv_nmos", params: { w: 2, l: 0.5 }, connections: { d: "x", g: "inp", s: "tail", b: "0" } },
+    { op: "add_device", name: "M2", device: "sg13_lv_nmos", params: { w: 2, l: 0.5 }, connections: { d: "out", g: "inn", s: "tail", b: "0" } },
+    { op: "add_device", name: "M3", device: "sg13_lv_pmos", params: { w: 4, l: 0.5 }, connections: { d: "x", g: "x", s: "vdd", b: "vdd" } },
+    { op: "add_device", name: "M4", device: "sg13_lv_pmos", params: { w: 4, l: 0.5 }, connections: { d: "out", g: "x", s: "vdd", b: "vdd" } },
+    { op: "add_device", name: "M5", device: "sg13_lv_nmos", params: { w: 4, l: 0.5 }, connections: { d: "tail", g: "vb", s: "0", b: "0" } },
+  ];
+  const made = patchProject({ format: "latchworks.project/0", name: "ota", pdk: { id: ihp.id, version: ihp.version }, corner: ihp.simulator.ngspice.defaultCorner, cells: [] }, "ota", ops, ihp);
+  assert.equal(made.ok, true, made.errors.join("; "));
+  const ota = layoutCircuit(made.project.cells[0], { pdk: ihp, project: made.project }).circuit;
+  const rows = generateLayoutFromCell(ota, { pdk: ihp }, { floorplan: "2d-rows" });
+  const pads = suggestPads(rows, ihp);
+  assert.ok(pads.some((p) => p.side === "E" && p.net === "x") && pads.some((p) => p.side === "S" && p.net === "tail"), `the plan this is about: ${pads.map((p) => `${p.side}:${p.net ?? p.kind}`).join(" ")}`);
+  const { layout } = generatePadRing(rows, ihp, { pads });
+  assert.deepEqual(runDrc(layout).map((v) => v.message), [], "built-in DRC");
+  const lvs = runLvs(ota, layout, { pdk: ihp });
+  assert.equal(lvs.clean, true, lvs.summary);
+  assert.deepEqual(checkChipRing(layout), []);
 });
 
 test("past forty pads the suggestion still spreads them evenly round the die, and the ring routes", () => {

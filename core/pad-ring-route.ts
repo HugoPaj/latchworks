@@ -137,7 +137,7 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
     if (h.band !== h.side || at < 0 || at > top) return V;
     return at < top ? h.layer : top > 0 ? METAL_STACK[top - 1] : V;
   };
-  const drawn: Wire[] = [];
+  let drawn: Wire[] = [];
   // The landings: on the pad pin's layer from the pin out past the ring, and the via up to the routing layer of the side.
   for (const h of order) {
     if (h.direct) continue;
@@ -227,11 +227,16 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
     }
     return false;
   };
-  let index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
+  const landings = drawn.slice();
+  let index: SpatialIndex<Box & { i: number }>;
   // A connection that clashes everywhere on a die far larger than it needs would try every pair of
   // tracks: past this many trials it is refused as having none.
   const MAX_TRIALS = 20000;
-  for (const h of order) {
+  /** Each connection in turn on its nearest free tracks; the one that finds none, if any. */
+  const routeInOrder = (seq: Hookup[]): Hookup | null => {
+  drawn = landings.slice();
+  index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
+  for (const h of seq) {
     const turns = h.band !== h.side;
     let found: { wires: Wire[]; track: number } | null = null;
     let trials = 0;
@@ -247,13 +252,29 @@ export function routeHookups(hooks: Hookup[], env: RouteEnv): Wire[] {
         }
       }
     }
-    if (!found) {
-      const where = turns ? `the ${PAD_SIDE_NAMES[h.side]} and ${PAD_SIDE_NAMES[h.band]} sides` : `the ${PAD_SIDE_NAMES[h.side]} side`;
-      throw new Error(`The connection of ${h.what} to the core's ${h.net} pin finds no free track between the core and the ring on ${where}. Make the die larger, or move pads to the emptier sides, then generate again.`);
-    }
+    if (!found) return h;
     h.track = found.track;
     drawn.push(...found.wires);
     index = new SpatialIndex(drawn.map((x, i) => ({ ...x.box, i })));
+  }
+  return null;
+  };
+  // The nearest free track is a greedy choice: a connection that took one early can wall in a later
+  // one (a south pad's run across the pins of connections turning in from the east). The one left
+  // without a track goes first next time, once per connection, before the side is given up on.
+  let seq = order;
+  let failed = routeInOrder(seq);
+  const promoted = new Set<Hookup>();
+  while (failed && !promoted.has(failed)) {
+    const again: Hookup = failed;
+    promoted.add(again);
+    seq = [again, ...seq.filter((x) => x !== again)];
+    failed = routeInOrder(seq);
+  }
+  if (failed) {
+    const h = failed, turns = h.band !== h.side;
+    const where = turns ? `the ${PAD_SIDE_NAMES[h.side]} and ${PAD_SIDE_NAMES[h.band]} sides` : `the ${PAD_SIDE_NAMES[h.side]} side`;
+    throw new Error(`The connection of ${h.what} to the core's ${h.net} pin finds no free track between the core and the ring on ${where}. Make the die larger, or move pads to the emptier sides, then generate again.`);
   }
   out = drawn;
   // Two via stacks of a connection close together (a pad level with its core pin) would draw

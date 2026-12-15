@@ -13,7 +13,7 @@ import { LAYER, ROUTING, flatDeviceInstances, flattenBlocks, rawBlockDevices, ra
 import { SpatialIndex } from "./layout-spatial.ts";
 import { macroPortName, rawSubcktPorts } from "./layout-macro.ts";
 import { couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapacitance, overWells, sidewallCoupling, unshieldedRun } from "./pex-overlap.ts";
-import { distributedNet, type RcNetResult } from "./pex-distributed.ts";
+import { distributedNet, RESISTOR_HEAD_REACH, type RcNetResult } from "./pex-distributed.ts";
 import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
 
@@ -463,14 +463,32 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
 
   const pieces = ex.pieces;
   const netList = [...new Set(pieces.map((p) => p.net))];
-  // Device terminals per net
+  // Devices: geometry from the layout, device type from the matching schematic device.
+  const byLayoutId = new Map(lvs.matchedDevices.map((m) => [m.layout, m.schematic]));
+  // A standard cell's transistors too (its SPICE read device by device), so each keeps its model (an hvt PMOS).
+  const schInst = new Map([...flatDeviceInstances(circuit), ...rawBlockDevices(circuit, pdk)].map((i) => [i.id, i]));
+  const schOf = (d: ExtractedDevice) => {
+    const schId = byLayoutId.get(d.id);
+    return { schId, inst: schId ? schInst.get(schId) : undefined };
+  };
+  // A device no schematic one matches (a dummy finger) keeps the model it was drawn with.
+  const pdkDeviceOf = (d: ExtractedDevice) => {
+    const { inst } = schOf(d);
+    return inst ? findDevice(pdk, inst.device) : (pdk.devices.find((x) => x.id === d.device && x.kind === d.kind) ?? pdk.devices.find((x) => x.id === pdk.defaultDevices[d.kind]) ?? pdk.devices.find((x) => x.kind === d.kind));
+  };
+  // Device terminals per net: the roles its model has a pin for (a MIM capacitor's plates, not the
+  // substrate under it, which the extraction names but the model has no pin on: a node of that
+  // net would float in the netlist and leave the operating point singular).
   const termsOn = new Map<string, { dev: ExtractedDevice; role: PinRole }[]>();
-  for (const d of ex.devices)
+  for (const d of ex.devices) {
+    const model = pdkDeviceOf(d);
+    const has = model ? new Set(model.pins.map((p) => p.role)) : null;
     for (const role of ROLE_KEYS) {
       const net = d.terms[role];
-      if (!net || net === "?") continue;
+      if (!net || net === "?" || (has && !has.has(role))) continue;
       termsOn.set(net, [...(termsOn.get(net) ?? []), { dev: d, role }]);
     }
+  }
 
   // Resistance per net: single-piece nets use exact L/W sheet resistance; multi-piece or cut
   // nets compute effective end-to-end resistance from the RC mesh conductance matrix so parallel
@@ -711,7 +729,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
           const mos = t.dev.kind === "nmos" || t.dev.kind === "pmos";
           // Any other device: on its plates' poly at each finger (a varactor), else at each copy drawn apart.
           const plates = mos ? undefined : t.dev.plates?.[t.role];
-          return { name: termNode(net, t.dev.id, t.role), box: t.dev.bbox, ...(mos ? (t.role === "gate" ? { at: "gate" as const, ...(t.dev.gates?.length ? { gates: t.dev.gates } : {}) } : { at: "diffusion" as const }) : plates?.length ? { at: "gate" as const, gates: plates } : t.dev.parts && t.dev.parts.length > 1 ? { parts: t.dev.parts } : {}) };
+          return { name: termNode(net, t.dev.id, t.role), box: t.dev.bbox, ...(mos ? (t.role === "gate" ? { at: "gate" as const, ...(t.dev.gates?.length ? { gates: t.dev.gates } : {}) } : { at: "diffusion" as const }) : plates?.length ? { at: "gate" as const, gates: plates } : { at: "metal" as const, ...(t.dev.kind === "resistor" ? { reach: RESISTOR_HEAD_REACH } : {}), ...(t.dev.parts && t.dev.parts.length > 1 ? { parts: t.dev.parts } : {}) }) };
         }),
         pieceCap: net === ground ? new Map() : pieceCap,
         tech,
@@ -807,10 +825,7 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
     }
   }
 
-  // Devices: geometry from the layout, device type from the matching schematic device.
-  const byLayoutId = new Map(lvs.matchedDevices.map((m) => [m.layout, m.schematic]));
-  // A standard cell's transistors too (its SPICE read device by device), so each keeps its model (an hvt PMOS).
-  const schInst = new Map([...flatDeviceInstances(circuit), ...rawBlockDevices(circuit, pdk)].map((i) => [i.id, i]));
+  // Devices: geometry from the layout, device type from the matching schematic device (pdkDeviceOf).
   const ldeOf = new Map(extractLde(layout, ex).map((l) => [l.device, l]));
   const ldeOut: NonNullable<PexResult["lde"]> = [];
   const ldeParams: Record<string, Record<string, number>> = {};
@@ -818,10 +833,8 @@ export function extractParasiticSubckt(circuit: Circuit, layout: LayoutCell, env
   /** Each extracted pin's layout net (`<instance>.<pin>`), lower case: a loop break moves the pins on its joined net. */
   const pinNets = new Map<string, string>();
   for (const d of ex.devices) {
-    const schId = byLayoutId.get(d.id);
-    const inst = schId ? schInst.get(schId) : undefined;
-    // A device no schematic one matches (a dummy finger) keeps the model it was drawn with.
-    const dev = inst ? findDevice(pdk, inst.device) : (pdk.devices.find((x) => x.id === d.device && x.kind === d.kind) ?? pdk.devices.find((x) => x.id === pdk.defaultDevices[d.kind]) ?? pdk.devices.find((x) => x.kind === d.kind));
+    const { schId, inst } = schOf(d);
+    const dev = pdkDeviceOf(d);
     if (!dev) continue;
     const params: Record<string, number> = { ...Object.fromEntries(Object.entries(dev.params).map(([k, p]) => [k, p.default])), ...(inst?.params ?? {}) };
     const fk = ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
