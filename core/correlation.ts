@@ -7,6 +7,7 @@ import type { Box, DrcViolation, LayerName, LayoutCell, LayoutRect } from "./lay
 import type { Circuit } from "./netlist.ts";
 import type { PexResult } from "./pex.ts";
 import { joinProbeNets } from "./chip-parts.ts";
+import { layoutCoreOrSelf } from "./layout-core.ts";
 
 // ---------- broken layouts ----------
 
@@ -132,7 +133,9 @@ export function resizeSchematicDevice(circuit: Circuit, device: string, factor =
  * Voltage sources and ports stay; the LVS netlister drops them.
  */
 export function laidOutCircuit(circuit: Circuit, layout: LayoutCell): Circuit {
-  const laid = new Set(layout.devices.map((d) => d.id));
+  // The core of a chip or harness; its devices and the blocks it places as cells.
+  const core = layoutCoreOrSelf(layout);
+  const laid = new Set([...core.devices.map((d) => d.id), ...(core.refs ?? []).map((r) => r.id)]);
   // A loop probe is a wire in the layout: its two nets are one there, so they are one here too.
   const joined = joinProbeNets(circuit);
   return { ...joined, instances: joined.instances.filter((i) => laid.has(i.id) || "source" in i || "port" in i) };

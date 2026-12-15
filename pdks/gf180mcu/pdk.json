@@ -3326,7 +3326,8 @@
         {"a": "POLY", "b": "DIFF", "value": 100, "note": "Field Poly2 to unrelated COMP (PL.5a_LV)"},
         {"a": "CONT", "aOn": "POLY", "b": "DIFF", "value": 170, "note": "Poly2 contact to COMP (CO.8)"},
         {"a": "NWELL", "b": "DIFF", "bType": "n", "bOutside": "NWELL", "value": 430, "note": "Nwell to NCOMP outside it (DF.16_LV)"},
-        {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 120, "note": "Nwell to PCOMP outside it (DF.17_LV)"}
+        {"a": "NWELL", "b": "DIFF", "bType": "p", "bOutside": "NWELL", "value": 120, "note": "Nwell to PCOMP outside it (DF.17_LV)"},
+        {"a": "MET4", "aOn": "MIM", "b": "MET4", "value": 1200, "note": "MIM bottom plate to unrelated Metal4 (MIMTM.1)"}
       ],
       "wideSpacing": [
         {"layer": "MET1", "width": 10000, "value": 300, "note": "Space to wide Metal1 (M1.2b)"},

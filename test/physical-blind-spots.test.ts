@@ -18,7 +18,7 @@ import {
 } from "../core/layout.ts";
 import { channelGeometry } from "../core/layout-generate.ts";
 import { mosSpec, mosStrip } from "../core/layout-mos.ts";
-import { deriveRules, type DrcRules } from "../core/layout-types.ts";
+import { deriveRules, LAYER, type DrcRules } from "../core/layout-types.ts";
 import { addFill } from "../core/fill.ts";
 import { densityReport } from "../core/density.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
@@ -236,6 +236,17 @@ for (const pdk of PDKS) {
       const well = R("NWELL", 10000, 0, 14000, 4000);
       const nd = R("DIFF", 14000 + nw.value - 20, 0, 14000 + nw.value - 20 + 1000, 1000);
       assert.ok(runDrc(cellOf(pdk, [well, nd])).some((x) => x.rule === "layer-spacing" && x.message.startsWith(nw.note)));
+    }
+    // A rule on a shape over another (a MIM capacitor's bottom plate: SKY130's capm.11, GF180MCU's
+    // MIMTM.1): unrelated metal nearer than the rule is flagged, at the rule it is not.
+    for (const on of rules.layerSpacing!.filter((r) => r.aOn && LAYER[r.b].kind === "metal")) {
+      const a = R(on.a, 20000, 20000, 30000, 30000, { net: "p" });
+      const under = R(on.aOn!, 20000, 20000, 30000, 30000, { net: "p" });
+      const b = R(on.b, 30000 + on.value - 20, 20000, 30000 + on.value - 20 + 1000, 30000, { net: "q" });
+      const ov = runDrc(cellOf(pdk, [a, under, b]));
+      assert.ok(ov.some((x) => x.rule === "layer-spacing" && x.message.startsWith(on.note)), `${on.note}: ${ov.map((x) => x.message).join(" | ")}`);
+      const far = { ...b, x1: 30000 + on.value, x2: 30000 + on.value + 1000 };
+      assert.ok(!runDrc(cellOf(pdk, [a, under, far])).some((x) => x.rule === "layer-spacing" && x.message.startsWith(on.note)), `${on.note}: at the rule, clean`);
     }
     // Each rule: a wire wider than its threshold both ways needs its spacing (where the two run side
     // by side longer than the rule's run length, when it has one); one under it (and the piece

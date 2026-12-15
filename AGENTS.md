@@ -1276,6 +1276,12 @@ wrapper its package offers (pad ring, harness), regenerated on the next floorpla
 its digest read, built-in DRC and LVS clean at each step (and the symmetry constraint after the
 rewrap) and the foundry decks once per wrapper, which must report something (skipped without the tools unless `LATCHWORKS_SIGNOFF_REQUIRED=1`; `LATCHWORKS_SKIP_SIGNOFF`,
 `LATCHWORKS_PDKS`, `LATCHWORKS_DEVICES` narrow it, `LATCHWORKS_MATRIX_VERBOSE` prints the figures).
+`tools/correlation.ts` holds the built-in DRC, LVS and PEX to Magic, KLayout and Netgen on the
+starters, injected faults and the compositions the starters do not reach (`compositions`: two placed
+inverter blocks with faults, an OTA on the symmetric floorplan, a MIM capacitor on a wide net, the OTA
+in a pad ring and in a harness; `--circuits` picks some); `laidOutCircuit` (`core/correlation.ts`)
+keeps a chip's or harness's core devices and its placed blocks. A difference that stays is listed in
+`KNOWN_DIFFERENCES` with why (Magic counting a SKY130 MIM's top plate strap over its bottom plate).
 
 
 ## Review tools, run history, testbenches, E2EE live sessions
