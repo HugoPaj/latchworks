@@ -2,7 +2,7 @@
 // harness, the RF probe frame and RF devices.
 // Composed into `layoutActions` in model/layout-store.ts; import them from there, never from this file.
 
-import { addSupplyPins, supplyNets } from "../../../../core/layout.ts";
+import { addSupplyPins, dieSizeProblem, supplyNets } from "../../../../core/layout.ts";
 import { placementBeside, placeSubcell } from "../../../../core/layout-hierarchy.ts";
 import { dieAround } from "../../../../core/density.ts";
 import { addFill as addFillCore, removeFill as removeFillCore } from "../../../../core/fill.ts";
@@ -41,6 +41,8 @@ export const chipActions = {
   },
 
   setDieUm(dieUm: number) {
+    // A die past a reticle is refused with why, and the last one kept.
+    if (Number.isFinite(dieUm) && dieUm > 0 && dieSizeProblem(Math.round(dieUm * 1000))) return void actions.toast(dieSizeProblem(Math.round(dieUm * 1000))!);
     set({ dieUm: Number.isFinite(dieUm) && dieUm > 0 ? dieUm : 0 });
   },
 

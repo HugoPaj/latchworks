@@ -26,7 +26,7 @@ import {
 import { flattenLayout, refBounds } from "./layout-spatial.ts";
 import { Builder, tieRow } from "./layout-pcell.ts";
 import { runDrc } from "./layout-drc.ts";
-import { clearanceOf } from "./layout-types.ts";
+import { clearanceOf, cutCountProblem, pointExtentProblem } from "./layout-types.ts";
 import { boxOfPoints, isManhattan, manhattanize, decomposeRectilinear, overlaps, polygonSignedArea, subtract, touches, UnionFind, withMappedPoints, type PolyPoints, type Pt } from "./layout-spatial.ts";
 import { octOutline } from "./layout-octo.ts";
 import { rehookPlacement } from "./layout-macro.ts";
@@ -86,6 +86,8 @@ export function cutArray(layout: LayoutCell, layer: LayerName, b: Box): Box[] {
   const pitch = size + space;
   const nx = Math.max(1, Math.floor((b.x2 - b.x1 - size) / pitch) + 1);
   const ny = Math.max(1, Math.floor((b.y2 - b.y1 - size) / pitch) + 1);
+  const many = cutCountProblem(nx, ny);
+  if (many) throw new Error(many);
   const x0 = snapTo((b.x1 + b.x2) / 2 - ((nx - 1) * pitch + size) / 2, g);
   const y0 = snapTo((b.y1 + b.y2) / 2 - ((ny - 1) * pitch + size) / 2, g);
   const out: Box[] = [];
@@ -730,6 +732,8 @@ function checkLabel(layout: LayoutCell, l: LayoutLabel): LayoutLabel {
   if (!text) throw new Error("Type the label's text (the net name it gives the shape under it).");
   if (/\s/.test(text)) throw new Error(`A net label has no spaces ("${text}"). Use _ instead.`);
   if (!conductsOrMarks(l.layer)) throw new Error(`A label names the net of the shape under it, so it goes on a conducting layer, not ${LAYER[l.layer].label}.`);
+  const far = pointExtentProblem("The label", l);
+  if (far) throw new Error(far);
   return { text, layer: l.layer, x: snapTo(l.x, g), y: snapTo(l.y, g) };
 }
 
@@ -892,6 +896,9 @@ function wellFor(layout: LayoutCell, flat: LayoutCell, shapes: LayoutRect[], net
  * wired: its metal-2 pad is where the ratsnest (and `routeOpenNets`) joins it to its net.
  */
 export function addTap(layout: LayoutCell, opts: TapOptions): TapResult {
+  // A row is laid contact by contact from at to to: an end past any die would never finish.
+  const far = pointExtentProblem("The tap", opts.at) ?? (opts.to ? pointExtentProblem("The tap row's end", opts.to) : null);
+  if (far) throw new Error(far);
   const flat = flattenLayout(layout);
   const g = gridNm(layout);
   const at = { x: snapTo(opts.at.x, g), y: snapTo(opts.at.y, g) };

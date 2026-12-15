@@ -568,7 +568,13 @@ export const simTools: ToolDef[] = [
     const out: Record<string, unknown> = { cell: cell.name };
     const ms = cell.specs?.measurements ?? [];
     if ((a.sensitivity ?? ms.length > 0) && ms.length) {
-      let list: { target: string; deltaPct?: number }[] = ((a.params ?? []) as unknown[]).map((p) => (typeof p === "string" ? { target: p } : { target: String((p as Record<string, unknown>).target), ...((p as Record<string, unknown>).deltaPct !== undefined ? { deltaPct: num((p as Record<string, unknown>).deltaPct, "deltaPct") } : {}) }));
+      // A knob is its target as text, or {target, deltaPct} for a step of its own.
+      let list: { target: string; deltaPct?: number }[] = ((a.params ?? []) as unknown[]).map((p, i) => {
+        if (!p || typeof p !== "object") return { target: String(p) };
+        const o = p as Record<string, unknown>;
+        if (typeof o.target !== "string" || !o.target.trim()) throw new ToolError(`params[${i}] needs target: the knob, such as M1.w or var:ib.`);
+        return { target: o.target, ...(o.deltaPct !== undefined ? { deltaPct: num(o.deltaPct, "deltaPct") } : {}) };
+      });
       let notRanked: string[] = [];
       if (!list.length) {
         const auto = defaultSensitivityTargets(cell, t.env);

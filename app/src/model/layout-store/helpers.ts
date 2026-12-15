@@ -2,7 +2,7 @@
 // (`putLayout`, `applyEdit`), errors, nets and the selection at a point, placed cells and the
 // generator's options. Import from model/layout-store.ts, never from this file.
 
-import { markNet, type MarkedNet, generateLayoutFromCell, LAYERS, type Box, type Extraction, type GenerateOptions, type LayerName, type LayoutCell, type LayoutRef } from "../../../../core/layout.ts";
+import { markNet, type MarkedNet, generateLayoutFromCell, layoutExtentProblem, LAYERS, type Box, type Extraction, type GenerateOptions, type LayerName, type LayoutCell, type LayoutRef } from "../../../../core/layout.ts";
 import { selectionItems, type EditResult, type LayoutItem } from "../../../../core/layout-edit.ts";
 import { updateSubcell } from "../../../../core/layout-hierarchy.ts";
 import { pushLayoutHistory } from "../layout-history.ts";
@@ -125,6 +125,9 @@ export function applyEdit(
     const out = fn(layout);
     const next = "layout" in out && "added" in out ? out.layout : (out as LayoutCell);
     if (next === layout) return false;
+    // Typed coordinates past any die (a move of 1e300) are refused here, before the DRC and the worker step over them.
+    const far = layoutExtentProblem(next);
+    if (far) throw new Error(far);
     putLayout(next);
     const added = "added" in out ? (out as EditResult).added : null;
     set({ lvs: null, ...(opts.quiet ? {} : { error: null }), ...(opts.select !== "keep" && added?.length ? { selected: added, selectedInstance: null } : {}) });

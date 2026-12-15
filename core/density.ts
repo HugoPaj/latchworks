@@ -5,7 +5,7 @@
 
 import type { Pdk, PdkDensityRule } from "./pdk.ts";
 import { SpatialIndex, bboxOf, flattenLayout, rectilinearView, refBoxOf } from "./layout-spatial.ts";
-import { LAYER, isLayer, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
+import { LAYER, dieSizeProblem, isLayer, oversizeProblem, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 import { foundryCellGeometry } from "./gds-import.ts";
 
 export interface DensityLayer {
@@ -104,7 +104,11 @@ export function chipArea(layout: LayoutCell): Box {
  * larger: the chip area to fill and check when the cell stands for the whole chip.
  */
 export function dieAround(layout: LayoutCell, side: number): Box {
+  const problem = dieSizeProblem(side);
+  if (problem) throw new Error(problem);
   const a = chipArea(layout);
+  const drawn = oversizeProblem(layout.name, a);
+  if (drawn) throw new Error(drawn);
   const s = Math.max(side, a.x2 - a.x1, a.y2 - a.y1);
   const cx = Math.round((a.x1 + a.x2) / 2000) * 1000, cy = Math.round((a.y1 + a.y2) / 2000) * 1000;
   const h = Math.ceil(s / 2000) * 1000;
@@ -190,6 +194,9 @@ export function densityScopeNote(layout: LayoutCell, name: string, dieGiven: boo
 export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box } = {}): DensityReport {
   const flat = densityView(layout, pdk);
   const area = opts.area ?? chipArea(flat);
+  // Windows are stepped across the area: one past any die would never end.
+  const oversized = oversizeProblem(layout.name, area);
+  if (oversized) throw new Error(oversized);
   const chip = Math.max(1, (area.x2 - area.x1) * (area.y2 - area.y1));
   const layers: DensityLayer[] = [];
   const findings: DensityFinding[] = [];

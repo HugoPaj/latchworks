@@ -12,7 +12,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, type ToolOutput, ToolError, pdkOf, cellArg } from "./mcp-core.ts";
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
-import { badEnumArgs, badShapeArgs, misplacedArgHint, TOOL_SCHEMAS, unknownArgKeys, wrapLoneItems } from "./mcp-schemas.ts";
+import { badEnumArgs, badShapeArgs, misplacedArgHint, missingArgs, TOOL_SCHEMAS, unknownArgKeys, wrapLoneItems } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
 
@@ -206,6 +206,8 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
           const hint = misplacedArgHint(tool.name, Object.keys(args).filter((k) => !Object.hasOwn(props, k)));
           throw new ToolError(`${tool.name} does not take ${unknown.length === 1 && !unknown[0].split(" (")[0].includes(", ") ? "the argument" : "the arguments"} ${unknown.join(", ")}.${hint ? ` ${hint}` : ""} Nothing was changed: call it again with the arguments its input schema lists (tools/list).`);
         }
+        const missing = missingArgs(schema, args);
+        if (missing.length) throw new ToolError(`${tool.name} needs ${missing.join(", ")}. Nothing was changed: call it again with ${missing.length === 1 ? "it" : "them"}.`);
         const shape = badShapeArgs(schema, args);
         if (shape.length) throw new ToolError(`${tool.name}: ${shape.join("; ")}. Nothing was changed: call it again with each argument in the shape its input schema gives (tools/list).`);
         const bad = badEnumArgs(schema, args);

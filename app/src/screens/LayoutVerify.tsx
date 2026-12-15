@@ -351,7 +351,15 @@ export function VerifyPanel({ layout, drawer }: { layout: LayoutCell; drawer: La
   const cellId = useApp((s) => s.cellId);
   const checks = useMemo(() => (pdk ? signoffChecks(pdk) : []), [pdk]);
   const coverage = useMemo(() => (pdk ? signoffCoverageNote(pdk, layout) : null), [pdk, layout]);
-  const density = useMemo(() => (pdk ? densityReport(layout, pdk, dieUm ? { area: dieAround(layout, Math.round(dieUm * 1000)) } : {}) : null), [layout, pdk, dieUm]);
+  // A layout larger than any die (an oversized boundary) has no density to estimate: the row says why instead.
+  const density = useMemo(() => {
+    if (!pdk) return null;
+    try {
+      return densityReport(layout, pdk, dieUm ? { area: dieAround(layout, Math.round(dieUm * 1000)) } : {});
+    } catch {
+      return null;
+    }
+  }, [layout, pdk, dieUm]);
   const drcGroups = useMemo(() => groupBy(drc, (v) => `${v.rule} · ${pdk ? layerTitle(pdk, v.layer) : LAYER[v.layer].label} · built-in`), [drc, pdk]);
 
   // The ribbon's "DRC", "LVS" and "Density" open the rows of that kind immediately on the same commit.

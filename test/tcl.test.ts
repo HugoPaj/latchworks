@@ -286,6 +286,12 @@ test("run() reports instead of throwing; exit stops quietly; endless loops are s
   }
   assert.deepEqual(t.run("set z 1; exit; set z 2"), { ok: true, result: "" });
   assert.equal(t.eval("set z"), "1");
+  // lrepeat is bounded like a loop: nothing to repeat is empty at once, a list past a million items refused.
+  assert.equal(t.eval("lrepeat 100000000000"), "");
+  assert.equal(t.eval("llength [lrepeat 3 a b]"), "6");
+  const huge = t.run("lrepeat 100000000000 x");
+  assert.equal(huge.ok, false);
+  if (!huge.ok) assert.match(huge.error, /at most 1000000\): repeat fewer times/);
   const loop = t.run("while 1 {}");
   assert.equal(loop.ok, false);
   if (!loop.ok) assert.match(loop.error, /more than 1,000 commands/);

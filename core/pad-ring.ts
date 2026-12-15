@@ -18,7 +18,7 @@
 import type { Pdk, PdkPadKind, PdkPadRing } from "./pdk.ts";
 import { foundryCellLayout } from "./foundry-cells.ts";
 import { bboxOf, composePlacement, flattenLayout, refBoxOf } from "./layout-spatial.ts";
-import { LAYER, deriveRules, isLayer, newShapeId, spacingBetween, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
+import { LAYER, MAX_DIE_UM, deriveRules, dieSizeProblem, isLayer, oversizeProblem, newShapeId, spacingBetween, type Box, type ChipPad, type ChipRing, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, cellSize, cellWidth, chipFinishing, depthOf, drawnPlace, padRingOf, um, type PadSide } from "./pad-ring-package.ts";
 import { bondpadCell, sealRingCell, sealRingDepth } from "./pad-ring-drawn.ts";
 import { checkRouteWires, isVertical, pinApproaches, routeHookups, type Hookup } from "./pad-ring-route.ts";
@@ -124,7 +124,14 @@ export function domainPadKind(pdk: Pdk): string | undefined {
  * every few pads, then the cuts refined two at a time (`exhaustive` tries every cut however many
  * there are: for tests). Deterministic: the same core gives the same plan.
  */
+/** A core no die can hold (a boundary drawn or saved past any reticle) is refused before the ring is planned round it. */
+function refuseOversizedCore(core: LayoutCell): void {
+  const problem = oversizeProblem(core.name, core.bbox);
+  if (problem) throw new Error(problem);
+}
+
 export function suggestPads(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; supplies?: string[]; grounds?: string[]; exhaustive?: boolean } = {}): PadRequest[] {
+  refuseOversizedCore(core);
   const pr = padRingOf(pdk);
   const { supply, ground, supplies, grounds } = coreSupplies(core, opts);
   // A further supply or ground domain comes in on a supply or ground pad naming it (generatePadRing gives it its own pad).
@@ -430,6 +437,7 @@ export function padRingSizing(core: LayoutCell, pdk: Pdk, pads: PadRequest[], op
  * (the rules, the tracks' pitch, the core's pin approaches), so a planner can size plan after plan.
  */
 function padRingSizer(core: LayoutCell, pdk: Pdk, opts: { supply?: string; ground?: string; approaches?: Map<string, PadSide[]> } = {}) {
+  refuseOversizedCore(core);
   const pr = padRingOf(pdk);
   const rules = deriveRules(pdk);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
@@ -570,6 +578,8 @@ export function padRingDieProblem(pdk: Pdk, sizing: PadRingSizing, die: { width:
   const pr = padRingOf(pdk);
   const { frame, site, minDie } = sizing;
   const w = Math.round(die.width), h = Math.round(die.height);
+  const size = dieSizeProblem(w, h);
+  if (size) return size;
   const roundUp = (v: number) => Math.ceil(v / site) * site;
   if (w < minDie.width || h < minDie.height) return `A ${um(w)} × ${um(h)} die is too small for this core and these pads: it needs at least ${um(minDie.width)} × ${um(minDie.height)}. Make the die larger or move pads to the emptier sides, then generate again.`;
   if ((w - frame) % site || (h - frame) % site) return `The ${pr.library} ring is built of ${um(site)} sites: make the die width and height ${um(frame)} plus a multiple of ${um(site)} (for example ${um(roundUp(w - frame) + frame)} × ${um(roundUp(h - frame) + frame)}).`;
@@ -697,6 +707,9 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
     dieW = w;
     dieH = h;
   }
+  // The smallest die for a core near a reticle's size can be past it.
+  const tooLarge = dieSizeProblem(dieW, dieH);
+  if (tooLarge) throw new Error(`The ring round ${core.name} needs a ${Math.round(dieW / 1000)} × ${Math.round(dieH / 1000)} µm die, larger than any (at most ${MAX_DIE_UM} µm a side): make the core smaller, or use fewer pads per side.`);
   const die: Box = { x1: 0, y1: 0, x2: dieW, y2: dieH };
   // The core in the middle of what its channels leave, on the grid.
   const placed0 = padRingCoreBox(sizing, { width: dieW, height: dieH }, cb);

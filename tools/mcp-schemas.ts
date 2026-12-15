@@ -65,6 +65,9 @@ const PTS = S.arr(S.obj({ x: S.num("µm"), y: S.num("µm") }, ["x", "y"]), "Poin
 /** Boxes the tools read as [x1, y1, x2, y2] or {x1, y1, x2, y2} (`boxArg`), so an object passes the shape check. */
 const BOX_OBJECTS = new WeakSet<object>();
 const boxOrObject = <T extends object>(s: T): T => (BOX_OBJECTS.add(s), s);
+/** Text the tool also reads in another shape (`macro: false`, a sensitivity knob as {target, deltaPct}): neither made text nor refused. */
+const TOOL_READS = new WeakSet<object>();
+const toolReads = <T extends object>(s: T): T => (TOOL_READS.add(s), s);
 const BOX_UM = boxOrObject(S.tuple(S.num("µm"), 4, "Box in µm: [x1, y1, x2, y2]."));
 const CONSTRAINT = S.obj(
   {
@@ -88,7 +91,8 @@ const CONSTRAINT = S.obj(
     folds: S.num("device: rows (MOS) or legs (resistor)."),
     doubleGateContact: S.bool("device: RF MOS gate contacts at both ends of the fingers (about a quarter of the gate resistance)."),
   },
-  ["kind"],
+  // No field is required by itself: an update names the constraint by id and gives only what changes (the tool checks kind on add and replace).
+  [],
   "A layout constraint.",
 );
 const LAYOUT_OP = S.obj(
@@ -270,7 +274,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
               id: S.str("set_view: the view's id (default: from its name or kind; an existing id is replaced). remove_view: the view to remove."),
               code: S.str("set_view: the view's text, a SPICE .subckt … .ends or a Verilog module."),
               subckt: S.str("set_view: the .subckt in code that is the cell (default: the one named like the cell, else the last)."),
-              macro: S.str("set_view: name of a hardened macro in macros/ whose XSPICE model becomes the view (\"true\" or empty: the patched cell's name)."),
+              macro: toolReads(S.str("set_view: name of a hardened macro in macros/ whose XSPICE model becomes the view (true, \"true\" or empty: the patched cell's name; false: none).")),
             },
             ["op"],
           ),
@@ -431,7 +435,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
     inputSchema: S.obj({
       cell: CELL,
       experiment: EXPERIMENT,
-      params: S.arr(S.str("Target such as M1.w, M1+M2.w (both together), RL.value, V1.dc or var:ib."), "Targets such as M1.w, M1+M2.w, RL.value, var:ib."),
+      params: S.arr(toolReads(S.str("Target such as M1.w, M1+M2.w (both together), RL.value, V1.dc or var:ib, or {target, deltaPct} for its own step.")), "Targets such as M1.w, M1+M2.w, RL.value, var:ib."),
       metrics: S.arr(S.str("Spec name."), "Spec names to rank (default: all specs)."),
       deltaPct: S.num("Perturbation in % (default 5)."),
       sensitivity: S.bool("Run the sensitivity sweep (default true when the cell has specs)."),
@@ -636,8 +640,8 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
           S.obj({ side: S.str("Die side.", { enum: ["S", "E", "N", "W"] }), kind: S.str("Pad kind of the package (op=plan lists them)."), net: S.str("Core net on the pad (signal pads)."), nets: S.map("string", "Other core pins of the pad -> core net (an output pad's enable).") }, ["side", "kind"]),
           "Pads, in order along each side (left to right on S and N, bottom to top on E and W). Default: the suggested plan (pads spread round the die for the smallest die that routes, each side in its pins' order).",
         ),
-        dieWidthUm: S.num("Die width in µm (default: the smallest die that holds the core and the pads)."),
-        dieHeightUm: S.num("Die height in µm (default: as small as fits)."),
+        dieWidthUm: S.num("Die width in µm, at most 30000 (default: the smallest die that holds the core and the pads; with dieHeightUm alone, a square die)."),
+        dieHeightUm: S.num("Die height in µm, at most 30000 (default: dieWidthUm, a square die; with neither, the smallest die)."),
         supply: S.str("The core's supply net (default: guessed from its ports)."),
         ground: S.str("The core's ground net (default: guessed from its ports)."),
         sealRing: S.bool("Draw the seal ring (default true when the package describes one)."),
@@ -990,6 +994,8 @@ const isScalarOf = (items: Record<string, unknown>, v: unknown) =>
  */
 export function wrapLoneItems(schema: Record<string, unknown> | undefined, value: unknown): unknown {
   if (!schema || value === null || value === undefined) return value;
+  // Text given as a number or a boolean is read as its text (`net: 0` is the net "0"), as a number may be given as text.
+  if (schema.type === "string" && !schema.enum && !TOOL_READS.has(schema) && (typeof value === "number" || typeof value === "boolean")) return String(value);
   if (schema.type === "array") {
     const items = schema.items as Record<string, unknown> | undefined;
     if (!items) return value;
@@ -1017,16 +1023,18 @@ export function wrapLoneItems(schema: Record<string, unknown> | undefined, value
  * where it takes a list (after `wrapLoneItems`), which the tool would otherwise drop without a
  * word or fail on, each with where it is: "check = a list (give one string)", "ic = an object
  * (give a list)". Numbers, text and booleans pass for each other (a tool reads "20n" as a number),
- * an object where one value is asked for is the tool's to read (`ac: {mag, phase}`, `dc: {supply}`,
- * `op: {on: false}`), and so is a point, or a box the tool reads as an object (`boxOrObject`). A
- * fixed-length list of another length is refused ("band = 3 items (give 2)").
+ * an object where a number or a boolean is asked for is the tool's to read (`ac: {mag, phase}`,
+ * `dc: {supply}`, `op: {on: false}`), and so is a point, or a box the tool reads as an object
+ * (`boxOrObject`); an object where text is asked for (a name) is refused ("cell = an object (give
+ * text)"). A fixed-length list of another length is refused ("band = 3 items (give 2)").
  */
 export function badShapeArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
   if (!schema || value === null || value === undefined) return [];
   const type = schema.type;
   const at = path || "value";
   if (type === "string" || type === "number" || type === "integer" || type === "boolean") {
-    return Array.isArray(value) ? [`${at} = a list (give one ${type === "integer" ? "number" : type})`] : [];
+    if (Array.isArray(value)) return [`${at} = a list (give one ${type === "integer" ? "number" : type})`];
+    return type === "string" && typeof value === "object" && !TOOL_READS.has(schema) ? [`${at} = an object (give text)`] : [];
   }
   // A list or object where the schema has the other (a point as [x, y]) is left to the tool, which reads both.
   if (type === "array") {
@@ -1041,12 +1049,42 @@ export function badShapeArgs(schema: Record<string, unknown> | undefined, value:
     return items ? value.flatMap((v, i) => badShapeArgs(items, v, `${path}[${i}]`)) : [];
   }
   if (type === "object") {
-    if (typeof value !== "object" || Array.isArray(value)) return [];
     const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    // A switch alone for an analysis (`tran: true`), and a point as [x, y], are read by the tool; any other value is not an object's.
+    if (typeof value === "boolean" && "on" in props) return [];
+    if (Array.isArray(value) && "x" in props) return [];
+    if (typeof value !== "object" || Array.isArray(value)) {
+      const what = Array.isArray(value) ? "a list" : typeof value === "string" ? "text" : `a ${typeof value}`;
+      const keys = Object.keys(props);
+      return [`${at} = ${what} (give an object${keys.length ? ` {${keys.slice(0, 4).join(", ")}${keys.length > 4 ? ", …" : ""}}` : ""})`];
+    }
     const extra = typeof schema.additionalProperties === "object" ? (schema.additionalProperties as Record<string, unknown>) : undefined;
     return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => badShapeArgs(props[k] ?? extra, v, path ? `${path}.${k}` : k));
   }
   return [];
+}
+
+/**
+ * Required arguments left out, at any depth, each with where it is and what it is (the start of its
+ * description): "to (Target PDK id)", "nodeset[0].net (Net name)". The tool would otherwise read
+ * them as missing values and fail inside, or name "undefined".
+ */
+export function missingArgs(schema: Record<string, unknown> | undefined, value: unknown, path = ""): string[] {
+  if (!schema || value === null || value === undefined) return [];
+  if (schema.type === "array" && Array.isArray(value)) {
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.flatMap((v, i) => missingArgs(items, v, `${path}[${i}]`)) : [];
+  }
+  if (schema.type !== "object" || typeof value !== "object" || Array.isArray(value)) return [];
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const v = value as Record<string, unknown>;
+  const at = (k: string) => (path ? `${path}.${k}` : k);
+  const what = (k: string) => {
+    const d = String(props[k]?.description ?? "").split(/(?<=\.)\s|[:(]/)[0].replace(/\.$/, "").trim();
+    return d && d.length <= 60 ? ` (${d})` : "";
+  };
+  const missing = ((schema.required ?? []) as string[]).filter((k) => v[k] === undefined || v[k] === null).map((k) => `${at(k)}${what(k)}`);
+  return [...missing, ...Object.entries(v).flatMap(([k, x]) => (props[k] ? missingArgs(props[k], x, at(k)) : []))];
 }
 
 /**

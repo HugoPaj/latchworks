@@ -5,7 +5,7 @@
 // spacings, cut sizes, enclosures): nothing here names a specific PDK.
 // Pure: no DOM, no Node; the app, the CLI and the tests share it.
 
-import { LAYER, METAL_STACK, newShapeId, clearanceOf, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
+import { LAYER, METAL_STACK, newShapeId, clearanceOf, pointExtentProblem, spacingBetween, type Box, type LayerName, type LayoutCell, type LayoutRect, type NetConstraint, type SymmetryConstraint } from "./layout-types.ts";
 import { bboxOf, flattenLayout, grow, overlaps, SpatialIndex, subtract } from "./layout-spatial.ts";
 import { extractLayout } from "./layout-extract.ts";
 import { antennaRules, runDrc, type DrcViolation } from "./layout-drc.ts";
@@ -334,6 +334,9 @@ const metalOrMet1 = (stack: LayerName[], l: LayerName): LayerName => (stack.incl
  * (`withAntennaJump`).
  */
 export function assistRoute(layout: LayoutCell, opts: AssistRouteOptions): AssistRouteResult {
+  // The lattice is laid between the ends: ends past any die would make one too large to hold.
+  const far = pointExtentProblem("The route's start", opts.from) ?? pointExtentProblem("The route's end", opts.to);
+  if (far) return { ok: false, segments: [], message: far, lengthNm: 0, vias: 0, layers: [], problems: [], pitch: 0, tapers: [] };
   const nearOf = () => withAntennaJump(layout, opts, routeTapered(layout, opts, false), false);
   const near = opts.goRound && opts.maxDetour !== 0 ? null : nearOf();
   if (near && (near.res.ok || near.found || near.far || near.enclosed)) return near.res;

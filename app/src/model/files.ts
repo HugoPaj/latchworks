@@ -8,7 +8,24 @@ import { readDrcWaivers } from "../../../core/drc-waivers.ts";
 import { withEvaluatedLiterals } from "../../../core/model/expr-literals.ts";
 import { isSafeRtlFileName, readRtlFiles, RTL_DIR, rtlFilesFromFolder } from "./digital-files.ts";
 
-const fileName = (cell: Cell) => `cells/${cell.name.replace(/[^A-Za-z0-9_-]+/g, "_")}.cell.json`;
+/**
+ * Each cell's file, from its name: letters, digits, `_` and `-`, at most 80 of them, and apart from
+ * every other cell's file however a file system compares names (`a b` and `a_b`, `Amp` and `amp` on
+ * macOS and Windows), the later cell numbered (`a_b_2`). A cell keeps its file while no earlier cell
+ * takes its name; readers follow `project.json`'s `file`, whatever it is.
+ */
+function cellFileNames(cells: Cell[]): Map<Cell, string> {
+  const out = new Map<Cell, string>();
+  const used = new Set<string>();
+  for (const cell of cells) {
+    const base = cell.name.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 80) || "cell";
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}_${n}`;
+    used.add(name.toLowerCase());
+    out.set(cell, `cells/${name}.cell.json`);
+  }
+  return out;
+}
 
 const LAYOUT_MULTILINE_ARRAYS = new Set(["shapes", "devices", "pins", "refs", "labels", "terminals", "markers", "notes", "opaque"]);
 
@@ -104,6 +121,7 @@ export function toFiles(drawn: Project): Record<string, string> {
   // the file never carries a stale size (core/model/expr-literals.ts).
   const project = withEvaluatedLiterals(drawn);
   const files: Record<string, string> = {};
+  const fileOf = cellFileNames(project.cells);
   const index = {
     format: project.format,
     name: project.name,
@@ -112,7 +130,7 @@ export function toFiles(drawn: Project): Record<string, string> {
     ...(project.annotate && project.annotate !== "off" ? { annotate: project.annotate } : {}),
     ...(project.params && Object.keys(project.params).length ? { params: project.params } : {}),
     ...(project.libraries?.length ? { libraries: project.libraries } : {}),
-    cells: project.cells.map((c) => ({ id: c.id, name: c.name, file: fileName(c) })),
+    cells: project.cells.map((c) => ({ id: c.id, name: c.name, file: fileOf.get(c)! })),
     // Review comments (model/comments.ts); left out when there are none, so older projects save unchanged.
     ...(project.comments?.length ? { comments: project.comments } : {}),
     // The digital workspace's RTL and settings; left out until it is used.
@@ -121,7 +139,7 @@ export function toFiles(drawn: Project): Record<string, string> {
     ...(readProjectMacros(project.macros) ? { macros: readProjectMacros(project.macros) } : {}),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
-  for (const cell of project.cells) files[fileName(cell)] = cellJson(cell);
+  for (const cell of project.cells) files[fileOf.get(cell)!] = cellJson(cell);
   // The RTL and constraints as real files, so any editor can open them; a whole-project save
   // removes the rtl/ files no longer in the project (prune_stale_rtl in main.rs).
   Object.assign(files, rtlFiles(project.digital));

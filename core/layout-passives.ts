@@ -3,7 +3,7 @@
 // Each returns a `Unit` for the placer in layout-generate.ts. Pure; names no PDK.
 
 import type { PdkDevice, PdkDeviceLayout, PinRole } from "./pdk.ts";
-import { newShapeId, pinOfRole, type DrcRules, type LayerName, type LayoutRect } from "./layout-types.ts";
+import { cutCountProblem, newShapeId, pinOfRole, type DrcRules, type LayerName, type LayoutRect } from "./layout-types.ts";
 import { bboxOf, ceil5, ceilGrid, grow, snap, snapGrid } from "./layout-spatial.ts";
 import { Builder, substrateTap, tieRow, type Unit } from "./layout-pcell.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
@@ -334,6 +334,10 @@ export function mimUnit(rules: DrcRules, id: string, dev: PdkDevice, nets: Recor
     const start = snapGrid((span - (n - 1) * pitch - cut) / 2, grid);
     return Array.from({ length: n }, (_, i) => start + i * pitch);
   };
+  // A plate of millions of cuts (a value kept with allowErrors) is refused before one is laid.
+  const cutsAlong = (span: number) => Math.max(1, Math.floor((span - 2 * ve - cut) / pitch) + 1);
+  const many = cutCountProblem(cutsAlong(W), cutsAlong(H));
+  if (many) throw new Error(many);
   const xs = fit(W), ys = fit(H);
   for (const x of xs) for (const y of ys) g.r(V, x, y, x + cut, y + cut, nets[plus], "via");
   const te = g.enc(V, T, 0);

@@ -238,6 +238,30 @@ test("add_part refuses a kind it has no props table for, and a PDK device is not
   assert.match(dev.errors.join(" "), /M1 is a PDK device/);
 });
 
+test("an op without the field it needs names that field, never failing inside", () => {
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ op: "add_part" }, /add_part needs kind/],
+    [{ op: "add_device" }, /add_device needs device: .*get_pdk_devices.*"resistor" or "capacitor" with a value/],
+    [{ op: "add_device", device: "  " }, /add_device needs device/],
+    [{ op: "remove_part" }, /remove_part needs name/],
+    [{ op: "set_params", params: { w: 1 } }, /set_params needs name/],
+    [{ op: "set_vars", vars: ["a"] }, /set_vars needs vars/],
+    [{ op: "connect", net: "a", pins: [] }, /connect needs pins/],
+    [{ op: "rename_net", from: "a" }, /rename_net needs to/],
+    [{ op: "set_view", code: ".subckt top a\n.ends" }, /set_view needs kind: spice, extracted or behavioral/],
+    [{ op: "remove_view" }, /remove_view needs id/],
+  ];
+  for (const [op, why] of cases) {
+    const r = patchProject(START, "top", [op as unknown as PatchOp], pdk);
+    assert.equal(r.ok, false, JSON.stringify(op));
+    assert.match(r.errors.join(" "), why, JSON.stringify(op));
+    assert.doesNotMatch(r.errors.join(" "), /Cannot read|undefined|TypeError/, JSON.stringify(op));
+  }
+  // A resistor asked for by value names its kind, and the package's default is sized to it.
+  const byValue = patchProject(START, "top", [{ op: "add_device", name: "R1", device: "resistor", value: "2k", connections: { plus: "a", minus: "0" } } as unknown as PatchOp], pdk);
+  assert.equal(byValue.ok, true, byValue.errors.join(" "));
+});
+
 test("optimize_circuit and analyze_sensitivity_and_noise refuse a knob its part has no number for", async () => {
   const { createMcpServer, handleJsonRpc } = await import("../tools/mcp-server.ts");
   const made = patchProject(START, "top", [

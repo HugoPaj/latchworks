@@ -212,6 +212,12 @@ for (const pdk of withRing) {
     assert.match(padPlan({ ...s, die: off }).issues.find((i) => i.id === "die")!.text, /is built of .* sites: make the die width and height/);
     assert.match(gen(s.pads, { die: off })!, /is built of/);
     assert.deepEqual(padPlan({ ...s, die: { width: min.width + site, height: min.height + 2 * site } }).issues, [], "a larger die on the grid is fine");
+    // A die past any reticle (a typed 1e300) is one issue, and the preview is drawn at the smallest die, never at that size.
+    for (const huge of [{ width: 1e306, height: min.height }, { width: Number.POSITIVE_INFINITY, height: min.height }]) {
+      const p = padPlan({ ...s, die: huge });
+      assert.match(p.issues.find((i) => i.id === "die")!.text, /at most 30000 µm/, String(huge.width));
+      assert.ok(Number.isFinite(p.preview!.die.width) && p.preview!.die.width < 1e8, "previewed at a die it can draw");
+    }
     // Every pad on the south side of a die wide enough for the core but not for them.
     const crowd: PadRequest[] = Array.from({ length: 12 }, () => s.pads[signal]).concat(s.pads.filter((_, i) => i !== signal)).map((p) => ({ ...p, side: "S" as PadSide }));
     const tight = { width: min.width, height: min.height + 40 * site };

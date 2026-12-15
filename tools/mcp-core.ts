@@ -171,7 +171,7 @@ export function pdkOf(id: string): LoadedPdk {
 export const sig = (v: number | null | undefined, d = 4) => (v === null || v === undefined || !Number.isFinite(v) ? v ?? null : Number(v.toPrecision(d)));
 export const num = (v: unknown, name: string): number => {
   const n = parseQuantity(v);
-  if (n === null) throw new ToolError(`"${name}" must be a number (SI suffixes such as 10n, 2.2k, 1meg are fine), got ${JSON.stringify(v)}.`);
+  if (n === null) throw new ToolError(v === undefined || v === null ? `"${name}" is missing: give it as a number (SI suffixes such as 10n, 2.2k, 1meg are fine).` : `"${name}" must be a number (SI suffixes such as 10n, 2.2k, 1meg are fine), got ${JSON.stringify(v)}.`);
   return n;
 };
 export const optNum = (v: unknown, name: string): number | undefined => (v === undefined || v === null ? undefined : num(v, name));

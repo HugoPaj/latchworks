@@ -371,6 +371,39 @@ const MAX_BINS_PER_SHAPE = 64;
 const LARGE_CELLS = 8;
 /** One number per bin (i, j): exact for |j| < 2^31 and |i| < 2^20. */
 const binKey = (i: number, j: number) => i * 4294967296 + j;
+/** The farthest bin index kept (binKey is exact well past it); a shape beyond it goes with the largest. */
+const BIN_LIMIT = 2 ** 20;
+const inBins = (...v: number[]) => v.every((x) => x >= -BIN_LIMIT && x <= BIN_LIMIT);
+
+/**
+ * Each list of `cells` in the bins i1..i2 × j1..j2, in the order a loop over i then j visits them. A
+ * span far larger than the map (a query box past any die, or one with an endless side) walks the map's
+ * own keys instead of every bin of the span, which would never end.
+ */
+function eachCell<V>(cells: Map<number, V>, i1: number, i2: number, j1: number, j2: number, visit: (v: V) => void): void {
+  // No bin is kept past BIN_LIMIT, so the range is cut to it: exact, and every index a safe integer
+  // (past 2^53, i + 1 === i and the loop would never end).
+  i1 = Math.max(i1, -BIN_LIMIT), i2 = Math.min(i2, BIN_LIMIT), j1 = Math.max(j1, -BIN_LIMIT), j2 = Math.min(j2, BIN_LIMIT);
+  // An inverted or NaN range holds nothing (and would not end when its other side is endless).
+  if (!(i1 <= i2 && j1 <= j2)) return;
+  const span = (i2 - i1 + 1) * (j2 - j1 + 1);
+  if (span <= 65536 || span <= 4 * cells.size) {
+    for (let i = i1; i <= i2; i++)
+      for (let j = j1; j <= j2; j++) {
+        const v = cells.get(binKey(i, j));
+        if (v !== undefined) visit(v);
+      }
+    return;
+  }
+  if (!(span > 0)) return;
+  const inside: [number, number, V][] = [];
+  for (const [k, v] of cells) {
+    const i = Math.round(k / 4294967296), j = k - i * 4294967296;
+    if (i >= i1 && i <= i2 && j >= j1 && j <= j2) inside.push([i, j, v]);
+  }
+  inside.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const [, , v] of inside) visit(v);
+}
 
 interface LargeEntry<T> { it: T; seq: number }
 interface LargeLevel<T> { sx: number; sy: number; cells: Map<number, LargeEntry<T>[]> }
@@ -399,7 +432,15 @@ export class SpatialIndex<T extends Box> {
     const ix1 = Math.floor(it.x1 / this.bin), ix2 = Math.floor(it.x2 / this.bin);
     const iy1 = Math.floor(it.y1 / this.bin), iy2 = Math.floor(it.y2 / this.bin);
     const nx = ix2 - ix1 + 1, ny = iy2 - iy1 + 1;
-    if (nx * ny > MAX_BINS_PER_SHAPE) {
+    // An inverted or NaN box lands in no bin, as before, and is never looped over when its other side is endless.
+    if (!(ix1 <= ix2 && iy1 <= iy2)) return;
+    // Past the bins kept (coordinates of 1e25): with the largest, never looped over.
+    if (!inBins(ix1, ix2, iy1, iy2)) {
+      this.insertLarge(it, Number.NaN, Number.NaN);
+      return;
+    }
+    // Not `>`: a span with an endless side is NaN and goes with the largest shapes, never through the loop below.
+    if (!(nx * ny <= MAX_BINS_PER_SHAPE)) {
       this.insertLarge(it, nx, ny);
       return;
     }
@@ -419,11 +460,16 @@ export class SpatialIndex<T extends Box> {
     }
     const p = nx > LARGE_CELLS ? Math.ceil(Math.log2(nx / LARGE_CELLS)) : 0;
     const q = ny > LARGE_CELLS ? Math.ceil(Math.log2(ny / LARGE_CELLS)) : 0;
-    const lk = p * 64 + q;
+    // p and q are at most about 1024 (a double's exponent): 2048 keeps every pair its own level.
+    const lk = p * 2048 + q;
     let level = this.levels.get(lk);
     if (!level) this.levels.set(lk, (level = { sx: this.bin * 2 ** p, sy: this.bin * 2 ** q, cells: new Map() }));
     const cx1 = Math.floor(it.x1 / level.sx), cx2 = Math.floor(it.x2 / level.sx);
     const cy1 = Math.floor(it.y1 / level.sy), cy2 = Math.floor(it.y2 / level.sy);
+    if (!inBins(cx1, cx2, cy1, cy2) || (cx2 - cx1 + 1) * (cy2 - cy1 + 1) > 4 * LARGE_CELLS * LARGE_CELLS) {
+      this.huge.push(entry);
+      return;
+    }
     for (let i = cx1; i <= cx2; i++)
       for (let j = cy1; j <= cy2; j++) {
         const k = binKey(i, j);
@@ -436,11 +482,9 @@ export class SpatialIndex<T extends Box> {
     const bx1 = Math.floor(b.x1 / this.bin), bx2 = Math.floor(b.x2 / this.bin);
     const by1 = Math.floor(b.y1 / this.bin), by2 = Math.floor(b.y2 / this.bin);
     const seen = new Set<T>();
-    for (let i = bx1; i <= bx2; i++)
-      for (let j = by1; j <= by2; j++) {
-        const list = this.bins.get(binKey(i, j));
-        if (list) for (const it of list) seen.add(it);
-      }
+    eachCell(this.bins, bx1, bx2, by1, by2, (list) => {
+      for (const it of list) seen.add(it);
+    });
     if (!this.largeCount) return [...seen];
     const hit = (it: T) => it.x1 <= b.x2 && b.x1 <= it.x2 && it.y1 <= b.y2 && b.y1 <= it.y2;
     const found: LargeEntry<T>[] = [];
@@ -449,11 +493,9 @@ export class SpatialIndex<T extends Box> {
     for (const level of this.levels.values()) {
       const cx1 = Math.floor(b.x1 / level.sx), cx2 = Math.floor(b.x2 / level.sx);
       const cy1 = Math.floor(b.y1 / level.sy), cy2 = Math.floor(b.y2 / level.sy);
-      for (let i = cx1; i <= cx2; i++)
-        for (let j = cy1; j <= cy2; j++) {
-          const list = level.cells.get(binKey(i, j));
-          if (list) for (const e of list) if (!got.has(e.seq) && hit(e.it)) { got.add(e.seq); found.push(e); }
-        }
+      eachCell(level.cells, cx1, cx2, cy1, cy2, (list) => {
+        for (const e of list) if (!got.has(e.seq) && hit(e.it)) { got.add(e.seq); found.push(e); }
+      });
     }
     if (found.length > 1) found.sort((x, y) => x.seq - y.seq);
     for (const e of found) seen.add(e.it);

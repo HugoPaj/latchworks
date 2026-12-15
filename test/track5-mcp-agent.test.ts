@@ -577,6 +577,14 @@ test("MCP pad_ring: plan, generate (session and saved), tapeout uses the chip, r
   const bad = await callTool(server, "pad_ring", { op: "generate", pads: [{ side: "S", kind: "analog", net: "in" }] });
   assert.equal(bad.isError, true);
   assert.match(bad.content[0].text!, /needs at least one/);
+  // One side given is a square die; a side of 0 or past a reticle is refused, never dropped for the smallest die.
+  const square = (await callTool(server, "pad_ring", { op: "generate", dieWidthUm: 1100 })).structuredContent;
+  assert.deepEqual(square.dieUm, [1100, 1100]);
+  for (const die of [{ dieWidthUm: 0 }, { dieWidthUm: 1000, dieHeightUm: 0 }, { dieHeightUm: 40_000 }]) {
+    const refusedDie = await callTool(server, "pad_ring", { op: "generate", ...die });
+    assert.equal(refusedDie.isError, true, JSON.stringify(die));
+    assert.match(refusedDie.content[0].text!, /not one a chip can have: give each side above 0 and at most 30000 µm/, JSON.stringify(die));
+  }
   const saved = (await callTool(server, "pad_ring", { op: "generate", save: true, dieWidthUm: 1000, dieHeightUm: 900 })).structuredContent;
   assert.deepEqual(saved.dieUm, [1000, 900]);
   assert.ok(server.store.read().cells[0].layout?.chip, "saved as the cell's layout");

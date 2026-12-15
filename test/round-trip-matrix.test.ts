@@ -116,6 +116,18 @@ test("a project reads back as it was written, from every store, with every field
   assert.deepEqual(toFiles(fromFiles(once)), once, "saving again writes the same files");
 });
 
+test("cells whose names make the same file, or one too long for a file system, each read back as themselves", () => {
+  const pdk = PDKS[0];
+  const base = templateProject("miller_opamp", pdk);
+  const names = ["a b", "a_b", "Amp", "amp", "x".repeat(300), `${"x".repeat(300)}!`];
+  const p: Project = { ...base, cells: names.map((name, i) => ({ ...structuredClone(base.cells[0]), id: `c${i}`, name })) };
+  const files = toFiles(p);
+  const cellFiles = Object.keys(files).filter((f) => f.startsWith("cells/"));
+  assert.equal(new Set(cellFiles.map((f) => f.toLowerCase())).size, names.length, cellFiles.join(", "));
+  assert.ok(cellFiles.every((f) => f.length < 120), "every file name fits a file system");
+  for (const [store, through] of Object.entries(STORES)) assert.deepEqual(through(p).cells.map((c) => [c.id, c.name]), p.cells.map((c) => [c.id, c.name]), store);
+});
+
 test("every starter template, with its layout, reads back from every store on every PDK", () => {
   for (const pdk of PDKS) {
     for (const t of STARTER_TEMPLATES) {

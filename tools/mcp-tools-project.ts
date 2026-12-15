@@ -107,6 +107,7 @@ export const projectTools: ToolDef[] = [
       }
       case "resolve":
       case "reopen": {
+        if (!a.id) throw new ToolError(`action=${a.action} needs the comment's id. List them with action=list.`);
         if (!(p.comments ?? []).some((c) => c.id === a.id)) throw new ToolError(`No comment "${a.id}". List them with action=list.`);
         t.save(setResolved(p, String(a.id), a.action === "resolve"));
         return { text: `Comment ${a.id} ${a.action === "resolve" ? "resolved" : "reopened"}.` };

@@ -12,7 +12,7 @@ import { chipArea, densityReport, densityRules, densityView, unionArea, windowsO
 import { SpatialIndex, bboxOf, flattenLayout, grow, overlaps, refBoxOf } from "./layout-spatial.ts";
 import { foundryCellGeometry } from "./gds-import.ts";
 import { derivedMaskShapes } from "./layout-gds.ts";
-import { LAYER, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
+import { LAYER, newShapeId, oversizeProblem, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 
 export interface FillOptions {
   /** Only these layers (default: every layer the package describes fill for). */
@@ -41,6 +41,8 @@ export function removeFill(layout: LayoutCell, layers?: LayerName[]): LayoutCell
 export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): FillResult {
   const rules = densityRules(pdk).filter(([l, r]) => r.fill && (!opts.layers || opts.layers.includes(l)));
   let cell = removeFill(layout, rules.map(([l]) => l));
+  const oversized = oversizeProblem(layout.name, opts.area ?? chipArea(cell));
+  if (oversized) throw new Error(oversized);
   if (opts.area) {
     const a = opts.area;
     const shapes = cell.shapes.filter((s) => s.layer !== "BOUNDARY");

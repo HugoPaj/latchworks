@@ -15,7 +15,7 @@
 // every box, polygon, path, text and placement on its own layer and datatype, but not its GDS
 // properties, which OASIS keeps elsewhere and nothing here reads.
 
-import type { GdsCell, GdsLibrary, GdsRef } from "./gds.ts";
+import { MAX_ARRAY_COPIES, type GdsCell, type GdsLibrary, type GdsRef } from "./gds.ts";
 
 export class OasisError extends Error {}
 
@@ -440,6 +440,8 @@ class In {
   bytesOf(n: number): Uint8Array {
     if (n === 0) return new Uint8Array(0);
     this.popDone();
+    // A length past what the file holds (a damaged varint) is said, not allocated.
+    if (!(n <= this.frames.reduce((sum, f) => sum + f.b.length - f.pos, 0))) throw new OasisError(`An OASIS record asks for ${n} bytes, more than the file holds. The file is damaged.`);
     const top = this.frames[this.frames.length - 1];
     if (top.pos + n <= top.b.length) {
       const out = top.b.subarray(top.pos, top.pos + n);
@@ -514,6 +516,8 @@ function readPointList(r: In, polygon: boolean): Pt[] {
 function readRepetition(r: In, last: Pt[] | null): Pt[] {
   const type = r.uint();
   const grid = (nx: number, ny: number, ax: Pt, ay: Pt) => {
+    // Each copy becomes a shape or placement: a 40-byte record must not ask for ten billion.
+    if (!(nx * ny <= MAX_ARRAY_COPIES)) throw new OasisError(`An OASIS repetition has ${nx} × ${ny} copies, more than the ${MAX_ARRAY_COPIES.toLocaleString("en-US")} this reader expands in one. Check the file, or flatten that array in KLayout and read it again.`);
     const out: Pt[] = [];
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out.push([i * ax[0] + j * ay[0], i * ax[1] + j * ay[1]]);
     return out;
@@ -869,6 +873,8 @@ export function readOasis(bytes: Uint8Array): GdsLibrary {
         }
         const uncompCount = r.uint();
         const compCount = r.uint();
+        // Deflate expands at most about 1032 to 1: a larger count is a damaged block, not one to allocate.
+        if (!(uncompCount <= compCount * 1032 + 1024)) throw new OasisError(`An OASIS CBLOCK says ${compCount} bytes expand to ${uncompCount}, more than deflate can. The file is damaged.`);
         const compBytes = r.bytesOf(compCount);
         r.push(inflateRaw(compBytes, uncompCount));
         break;

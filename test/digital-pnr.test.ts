@@ -309,6 +309,14 @@ function assertRowsPinAccessible(design: PnrDesign) {
 
 // ---------- Yosys JSON ----------
 
+test("a floorplan past any die (a tiny utilization, a huge outline) is refused before a row is laid", () => {
+  const { lib, ctx } = setup();
+  const pre = parseYosysJsonNetlist(adderJson(), lib);
+  assert.throws(() => planFloorplan(pre, ctx, { utilization: 1e-16 }), /not one a chip can have: raise the utilization, or give a smaller outline/);
+  assert.throws(() => planFloorplan(pre, ctx, { widthUm: 1e9, heightUm: 1e9 }), /not one a chip can have/);
+  assert.doesNotThrow(() => planFloorplan(pre, ctx, { utilization: 0.5 }));
+});
+
 test("parseYosysJsonNetlist reads a mapped netlist: buses, best net names, a tie cell for each constant", () => {
   const { lib } = setup();
   const n = parseYosysJsonNetlist(JSON.stringify(adderJson()), lib);

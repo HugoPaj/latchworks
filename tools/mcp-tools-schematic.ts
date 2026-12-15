@@ -10,7 +10,7 @@ import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
 import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../core/pdk.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
-import { analysisDefaults, defaultMc, defaultSweep, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
+import { analysisDefaults, defaultMc, defaultSweep, enabledAnalyses, inputChoices, resolveSourceChoice, simProblems, sourceChoices } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { cleanNetName, uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
 import { connectivity } from "../core/model/connectivity.ts";
@@ -136,6 +136,7 @@ export const schematicTools: ToolDef[] = [
     // set_view with macro: the hardened macro's XSPICE model, read from macros/<cell>/.
     const ops = (a.ops as (PatchOp & { macro?: unknown })[]).map((op) => {
       if (op.op !== "set_view" || op.macro === undefined || op.macro === false) return op;
+      if (typeof op.macro !== "string" && op.macro !== true) throw new ToolError(`set_view's macro is a hardened macro's name in macros/, or true for the patched cell's (got ${JSON.stringify(op.macro)}).`);
       const dir = server.opts.projectDir ?? server.appProject;
       if (!dir) throw new ToolError("set_view with macro reads macros/<cell>/ from the project folder: start the server with --project <dir>, or give code.");
       const name = typeof op.macro === "string" && op.macro && op.macro !== "true" ? op.macro : cellName;
@@ -282,7 +283,9 @@ export const schematicTools: ToolDef[] = [
       project = { ...project, corner: a.corner };
     }
     t.save(project);
-    return { json: { cell: cell.name, ...testbenchInfo(cell), enabled: enabledAnalyses(sim), corner: project.corner, engine: sim.engine ?? "ngspice", sim } };
+    // Saved as given, as the app keeps a draft; what a run would refuse is said now, with the fix.
+    const problems = simProblems({ ...cell, sim }, t.pdk, project.params).map((p) => p.message);
+    return { json: { cell: cell.name, ...testbenchInfo(cell), enabled: enabledAnalyses(sim), corner: project.corner, engine: sim.engine ?? "ngspice", sim, ...(problems.length ? { problems } : {}) } };
   }),
   defTool("set_specs", (server, a) => {
     const t = target(server, a);

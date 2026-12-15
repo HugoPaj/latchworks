@@ -1558,7 +1558,32 @@ function realizePart(d: Draft, op: Extract<PatchOp, { op: "realize" }>) {
   d.applied.push(`realized ${old.name} (${pkg ? pkg.id : "ideal"} ${passiveText(kind, value)}) as ${names.join(", ")} (${dev.id}) ${sizeText(sizing)}`);
 }
 
+/** What each operation cannot do without, and in what shape: checked before it runs, so a missing field is named instead of failing inside. */
+const OP_NEEDS: Record<string, [field: string, shape: "text" | "list" | "map", what: string][]> = {
+  add_part: [["kind", "text", "the part's kind"]],
+  add_device: [["device", "text", "the package device's id (get_pdk_devices lists them), or \"resistor\" or \"capacitor\" with a value such as \"2k\""]],
+  realize: [["name", "text", "the ideal resistor's or capacitor's name"]],
+  remove_part: [["name", "text", "the part's name"]],
+  set_params: [["name", "text", "the part's name"]],
+  set_vars: [["vars", "map", "the variables as {name: value}"]],
+  connect: [["net", "text", "the net"], ["pins", "list", "the pins, as [\"M1.g\", ...]"]],
+  rename_net: [["from", "text", "the net to rename"], ["to", "text", "its new name"]],
+  insert_template: [["templateId", "text", "the template's id"]],
+  set_view: [["kind", "text", "spice, extracted or behavioral"]],
+  remove_view: [["id", "text", "the view's id"]],
+};
+
+function checkOpFields(op: PatchOp) {
+  const o = op as unknown as Record<string, unknown>;
+  for (const [field, shape, what] of OP_NEEDS[op.op] ?? []) {
+    const v = o[field];
+    const ok = shape === "text" ? typeof v === "string" && v.trim() !== "" : shape === "list" ? Array.isArray(v) && v.length > 0 : !!v && typeof v === "object" && !Array.isArray(v);
+    if (!ok) throw new PatchError(`${op.op} needs ${field}: ${what}.`);
+  }
+}
+
 function applyOp(d: Draft, op: PatchOp) {
+  checkOpFields(op);
   switch (op.op) {
     case "add_device": {
       // A resistor or capacitor asked for by value ("2k", "1.5p"): sized to it, and the size reported.

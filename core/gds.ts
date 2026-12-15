@@ -325,6 +325,9 @@ export function writeGds(lib: GdsLibrary): Uint8Array {
 
 export class GdsError extends Error {}
 
+/** The most copies one GDSII AREF or OASIS repetition is expanded into (a 2k × 2k memory array fits). */
+export const MAX_ARRAY_COPIES = 4_194_304;
+
 interface Rec {
   type: number;
   dataType: number;
@@ -488,6 +491,8 @@ export function readGds(bytes: Uint8Array): GdsLibrary {
           cell.refs!.push({ cell: el.sname, x: pts[0]?.[0] ?? 0, y: pts[0]?.[1] ?? 0, ...(el.angle ? { angle: el.angle } : {}), ...(el.mag !== undefined ? { mag: el.mag } : {}), ...(el.strans & 0x8000 ? { reflect: true } : {}) });
         } else if (el.kind === "aref" && el.colrow && pts.length >= 3) {
           const [cols, rows] = el.colrow;
+          // Each copy becomes a placement: a 150-byte file must not ask for a billion of them.
+          if (!(cols * rows <= MAX_ARRAY_COPIES)) throw new GdsError(`An array of ${el.sname} has ${cols} × ${rows} copies, more than the ${MAX_ARRAY_COPIES.toLocaleString("en-US")} this reader places in one array. Check the file, or flatten that array in KLayout and read it again.`);
           const [o, c, rr] = pts;
           const dx = [(c[0] - o[0]) / cols, (c[1] - o[1]) / cols];
           const dy = [(rr[0] - o[0]) / rows, (rr[1] - o[1]) / rows];

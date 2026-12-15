@@ -3,7 +3,7 @@
 // generator, by routed segments and by the editing operations in layout-edit.ts.
 // Pure; nothing here names a specific PDK.
 
-import { newShapeId, type DrcRules, type LayerName, type LayoutRect } from "./layout-types.ts";
+import { cutCountProblem, newShapeId, type DrcRules, type LayerName, type LayoutRect } from "./layout-types.ts";
 
 const VIA_STACK_ORDER: LayerName[] = ["POLY", "MET1", "MET2", "MET3", "MET4", "MET5", "TOPMETAL1", "TOPMETAL2"];
 const CUT_BETWEEN: Record<string, LayerName> = {
@@ -113,6 +113,8 @@ export function pushViaStack(
     const pitch = cutW + ceilG(rules.minSpacing[cut] ?? cutW);
     const nx = wireW ? cutsAcross(wireW, cutW, pitch, enc) : 1;
     const ny = wireH ? cutsAcross(wireH, cutW, pitch, enc) : 1;
+    const many = cutCountProblem(nx, ny);
+    if (many) throw new Error(many);
     if (nx === 1 && ny === 1) {
       const wl = wireW ? Math.max(Math.floor(wireW / 2 / gridNm) * gridNm, 0) : 0;
       const wh = wireW ? wireW - wl : 0;

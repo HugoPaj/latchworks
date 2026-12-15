@@ -4,7 +4,7 @@
 // draws what these return, and app/test/pad-ring-view.test.ts holds them.
 
 import { harnessesOf, type HarnessInfo } from "../../../core/harness.ts";
-import type { Box, LayoutCell } from "../../../core/layout-types.ts";
+import { dieSizeProblem, type Box, type LayoutCell } from "../../../core/layout-types.ts";
 import { PAD_SIDES, PAD_SIDE_NAMES, chipFinishing, coreSupplies, domainPadKind, padRingCoreBox, padRingDieProblem, padRingSizing, spreadOnSide, type PadRequest, type PadRingSizing, type PadSide } from "../../../core/pad-ring.ts";
 import type { Pdk, PdkPadKind } from "../../../core/pdk.ts";
 
@@ -190,6 +190,13 @@ export function padPlan(input: PadPlanInput): PadPlan {
     } catch (e) {
       issues.push({ id: "package", level: "error", text: e instanceof Error ? e.message : String(e) });
     }
+  }
+  // A die no chip can have (0, past a reticle) is said first, and the preview drawn without it.
+  const dieTooLarge = input.die ? dieSizeProblem(input.die.width, input.die.height) : null;
+  if (dieTooLarge) {
+    issues.push({ id: "die", level: "error", text: dieTooLarge });
+    const { die: _refused, ...rest } = input;
+    input = rest;
   }
   if (sizing && input.die) {
     const die = input.die;

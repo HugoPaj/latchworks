@@ -7,17 +7,17 @@
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
-//   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
-//   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--no-cache] [--out dir] [--save | --remove] [--json]
+//   node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--no-cache] [--out dir] [--save | --remove] [--json]
 //   node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 //   node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 //   node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 //   node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 //   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
-//   node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
+//   node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--via-fence] [--bend] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 //   node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 //   node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
 //   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
@@ -36,7 +36,7 @@ import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons
 import { SHUTTLE_TEMPLATES, shuttleOffered } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
-import { addSupplyPins, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
+import { addSupplyPins, dieSizeProblem, layoutExtentProblem, MAX_DIE_UM, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { checkPdkPackage, pdkJsonOf } from "../core/pdk-check-node.ts";
 import { densityReport, densityScopeNote, dieAround } from "../core/density.ts";
@@ -125,7 +125,8 @@ export function readProjectDir(dir: string): Project {
 
 export function writeProjectDir(dir: string, project: Project, opts: { prune?: boolean } = {}): string[] {
   const files = toFiles(project);
-  for (const [name, text] of Object.entries(files)) {
+  // project.json last: a cell file that cannot be written leaves the folder as it was, not listing a file it lacks.
+  for (const [name, text] of Object.entries(files).sort(([a], [b]) => Number(a === "project.json") - Number(b === "project.json"))) {
     const path = join(dir, name);
     // Unchanged files are left alone, so their times stay put and watchers see only real edits.
     if (existsSync(path) && readFileSync(path, "utf8") === text) continue;
@@ -334,8 +335,8 @@ const USAGE = `Latchworks CLI
           a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
           --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
-  migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--json]
+  migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths] [--json]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
           reads a layout onto the package's layers; with --project and --into, as that cell's layout (--save keeps it)
@@ -345,19 +346,19 @@ const USAGE = `Latchworks CLI
           a new project; a netlist an instance includes in place of its schematic (spice_sym_def, an author's
           extraction) is read from beside the schematics and becomes a view of the cell that instance runs
   padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH µm] [--supply net] [--ground net] [--no-seal]
-          [--check drc-klayout,lvs-klayout,...] [--out dir] [--save | --remove] [--json]
+          [--check drc-klayout,lvs-klayout,...] [--no-cache] [--out dir] [--save | --remove] [--json]
   harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0]
-          [--check drc-klayout,lvs-klayout,...] [--out dir] [--save | --remove] [--json]
+          [--check drc-klayout,lvs-klayout,...] [--no-cache] [--out dir] [--save | --remove] [--json]
   place <projectDir> [--cell parent] --child name [--at x,y µm] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...]
         | --id name --array RxC [--pitch x,y µm] [--nets a=b{i},...] [--names pattern]  | --delete name    [--save] [--json]
   route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
           routes the layout's open connections (placed blocks after place) with the assisted router
   diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
   em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
-  rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
           FastHenry runs here when it is installed (bundled, on PATH or LATCHWORKS_FASTHENRY): L(f), R(f), Q(f), SRF,
           and with --out the Touchstone network, the SPICE model and a summary JSON. --export-only writes the deck only.
           openEMS runs here too when installed (the openEMS add-on, PATH or LATCHWORKS_OPENEMS): S-parameters, L, Q, the model.
+  rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--via-fence] [--bend] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
   addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
           On-demand programs (openEMS, Xyce): pinned archives checked by SHA-256 before anything is unpacked.
   script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
@@ -381,6 +382,40 @@ const USAGE = `Latchworks CLI
           checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
           and, when installed, the files it names; exit 1 on any error
 `;
+
+/** Each command's flags, as its lines in USAGE give them (the one list: a flag a command reads is written there). */
+export const COMMAND_FLAGS: Map<string, Set<string>> = (() => {
+  const out = new Map<string, Set<string>>();
+  let cmd = "";
+  for (const line of USAGE.split("\n")) {
+    const head = /^  ([a-z][a-z-]*)(?: check)?\s+[<[]/.exec(line);
+    if (head) cmd = head[1];
+    else if (!/^\s{3,}/.test(line)) cmd = "";
+    if (!cmd) continue;
+    const set = out.get(cmd) ?? new Set<string>(["help"]);
+    for (const m of line.matchAll(/--([a-z0-9-]+)/g)) set.add(m[1]);
+    out.set(cmd, set);
+  }
+  return out;
+})();
+
+const editDistance = (a: string, b: string): number => {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+};
+
+/** A flag the command does not take is refused, as an MCP tool refuses an argument it does not take: a typo would otherwise do nothing, silently. */
+function checkFlags(a: Args): void {
+  const allowed = COMMAND_FLAGS.get(a.cmd);
+  if (!allowed) return;
+  const extra = Object.keys(a.flags).filter((k) => !allowed.has(k));
+  if (!extra.length) return;
+  const takes = [...allowed].filter((f) => f !== "help");
+  const near = extra.map((k) => [...takes].sort((x, y) => editDistance(k, x) - editDistance(k, y))[0]).filter((f, i) => f && editDistance(extra[i], f) <= 2);
+  throw new UsageError(`"${a.cmd}" does not take ${extra.map((k) => `--${k}`).join(", ")}.${near.length ? ` Did you mean ${near.map((f) => `--${f}`).join(", ")}?` : ""} It takes ${takes.map((f) => `--${f}`).join(" ")}.`);
+}
 
 interface Io {
   out: string[];
@@ -760,6 +795,8 @@ function dieOf(a: Args, layout: LayoutCell) {
   if (a.flags.die === undefined) return undefined;
   const side = Number(a.flags.die);
   if (!Number.isFinite(side) || side <= 0) throw new UsageError(`--die takes the die's side in µm, like --die 500 (got "${String(a.flags.die)}").`);
+  const size = dieSizeProblem(Math.round(side * 1000));
+  if (size) throw new UsageError(size);
   return dieAround(layout, Math.round(side * 1000));
 }
 
@@ -1279,6 +1316,8 @@ async function cmdPadring(a: Args, io: Io): Promise<number> {
     const m = /^(\d+(?:\.\d+)?)(?:x(\d+(?:\.\d+)?))?$/i.exec(String(a.flags.die));
     if (!m) throw new UsageError(`--die takes the die size in µm, like --die 1000 or --die 1200x900 (got "${String(a.flags.die)}").`);
     die = { width: Math.round(Number(m[1]) * 1000), height: Math.round(Number(m[2] ?? m[1]) * 1000) };
+    const size = dieSizeProblem(die.width, die.height);
+    if (size) throw new UsageError(size);
   }
   let ring;
   try {
@@ -1376,6 +1415,7 @@ function cmdPlace(a: Args, io: Io): number {
     if (v === undefined) return undefined;
     const [x, y] = v.split(",").map(Number);
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new UsageError(`--${k} takes two numbers in µm, like --${k} 12.5,0.`);
+    if (Math.abs(x) > MAX_DIE_UM || Math.abs(y) > MAX_DIE_UM) throw new UsageError(`--${k} ${v} is past any die (at most ${MAX_DIE_UM} µm): give µm on the chip, like --${k} 12.5,0.`);
     return { x: Math.round(x * 1000), y: Math.round(y * 1000) };
   };
   const nets = (): Record<string, string> | undefined => {
@@ -1431,6 +1471,8 @@ function cmdPlace(a: Args, io: Io): number {
     if (e instanceof UsageError) throw e;
     throw new UsageError((e as Error).message);
   }
+  const far = layoutExtentProblem(next);
+  if (far) throw new UsageError(far);
   const before = runDrc(start).length;
   const drc = runDrc(next);
   const lvs = runLvs(circuit, next, { pdk });
@@ -1814,10 +1856,13 @@ function cmdRf(a: Args, io: Io): number {
     what = "probe frame";
     notes = r.notes;
   } else {
+    // The device's option keys as this command's flags, so a refusal names what was typed.
+    const FLAG_OF: Record<string, string> = { innerDiameterUm: "inner", widthUm: "width", spacingUm: "spacing", lengthUm: "length", gapUm: "gap", freqGhz: "freq", turnsPrimary: "turns", turnsSecondary: "turns" };
+    const asFlags = (m: string) => m.replace(/\b(innerDiameterUm|widthUm|spacingUm|lengthUm|gapUm|freqGhz|turnsPrimary|turnsSecondary|turns|fingers) = /g, (_, k: string) => `--${FLAG_OF[k] ?? k} = `);
     const num = (v: unknown, k: string) => {
       if (v === undefined) return undefined;
       const x = parseQuantity(v);
-      if (x === null) throw new UsageError(`--${k} takes a number (got "${String(v)}").`);
+      if (x === null) throw new UsageError(`--${FLAG_OF[k] ?? k} takes a number (got "${String(v)}").`);
       return x;
     };
     let built;
@@ -1829,7 +1874,7 @@ function cmdRf(a: Args, io: Io): number {
       }, num));
     } catch (e) {
       if (e instanceof UsageError) throw e;
-      throw new UsageError((e as Error).message);
+      throw new UsageError(asFlags((e as Error).message));
     }
     if (!here || (!here.shapes.length && !here.refs?.length && !here.devices.length)) layout = { ...built.layout, name: cell.name };
     else layout = placeSubcell(here, built.layout, placementBeside(here, built.layout, 20 * here.lambda)).layout;
@@ -2176,6 +2221,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       io.out.push(USAGE);
       code = a.cmd ? 0 : 2;
     } else {
+      checkFlags(a);
       if (a.cmd === "addons") code = await cmdAddons(a, io);
       else if (a.cmd === "pdk") code = cmdPdk(a, io);
       else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
@@ -2203,7 +2249,9 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else throw new UsageError(`Unknown command "${a.cmd}".\n\n${USAGE}`);
     }
   } catch (e) {
-    io.err.push(e instanceof UsageError ? e.message : `Error: ${(e as Error).message}`);
+    // A TypeError, RangeError or ReferenceError is a fault of the CLI's, not of the input: said as one, with where it happened.
+    const internal = e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError;
+    io.err.push(e instanceof UsageError ? e.message : internal ? `Internal error: ${(e as Error).message} (at ${(e as Error).stack?.split("\n")[1]?.trim() ?? "?"}). Please report it with the command that gave it.` : `Error: ${(e as Error).message}`);
     code = e instanceof UsageError ? 2 : 1;
   }
   return { code, stdout: io.out.join("\n") + (io.out.length ? "\n" : ""), stderr: io.err.join("\n") + (io.err.length ? "\n" : "") };

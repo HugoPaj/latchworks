@@ -19,6 +19,8 @@ import {
   wideWireThreshold,
   newShapeId,
   paramsOf,
+  fingerKey,
+  MAX_DIE_UM,
   pinOfRole,
   type Box,
   type DeviceConstraint,
@@ -159,6 +161,27 @@ export interface GenerateOptions {
  * as parameterised cells, ties them together in a routing channel and labels every net. Ideal
  * sources and behavioural parts have no layout and are listed in `notes`.
  */
+/** The most fingers or copies one device is drawn as (an LDO's pass device of a few thousand fingers fits). */
+export const MAX_DRAWN_COPIES = 20_000;
+
+/**
+ * Why a device cannot be drawn: more fingers or copies than MAX_DRAWN_COPIES, or a width or length past
+ * any die (a value a schematic kept with allowErrors, or an imported file), with what to do; null when it can.
+ */
+export function drawnSizeProblem(id: string, dev: PdkDevice, p: Record<string, number>): string | null {
+  const fk = fingerKey(dev);
+  const m = dev.params.m ? Math.max(1, Math.round(p.m ?? 1)) : 1;
+  // A varactor pair's comb is drawn finger by finger too (nx).
+  const combs = dev.params.nx ? Math.max(1, Math.round(p.nx ?? 1)) : 1;
+  const copies = m * (fk ? Math.max(1, Math.round(p[fk] ?? 1)) : 1) * combs;
+  if (!(copies <= MAX_DRAWN_COPIES)) return `${id} would be drawn as ${Number.isFinite(copies) ? copies.toLocaleString("en-US") : "endless"} fingers or copies (at most ${MAX_DRAWN_COPIES.toLocaleString("en-US")}): use wider fingers or fewer copies in parallel.`;
+  for (const k of ["w", "l"]) {
+    const v = p[k];
+    if (v !== undefined && !(Math.abs(v) <= MAX_DIE_UM)) return `${id}'s ${k} is ${v} µm, past any die (at most ${MAX_DIE_UM} µm): give a size the chip can hold.`;
+  }
+  return null;
+}
+
 export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions = {}): LayoutCell {
   // A loop probe is a plain wire on the chip: its two nets are drawn as one.
   const cell = generateCell(joinProbeNets(circuit), env, opts, []);
@@ -304,6 +327,8 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
   for (const inst of circuit.instances) {
     if (!("device" in inst) || (only && !only.has(inst.id))) continue;
     const dev = findDevice(pdk, inst.device);
+    const tooLarge = drawnSizeProblem(inst.id, dev, paramsOf(dev, inst));
+    if (tooLarge) throw new Error(tooLarge);
     for (const [k, def] of Object.entries(dev.params)) {
       const v = inst.params?.[k] ?? def.default;
       if (!def.withheld?.values.includes(v)) continue;

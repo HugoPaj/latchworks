@@ -923,7 +923,8 @@ export const handlers: Record<string, Handler> = {
   writeProject: ({ dir, files }) => {
     const root = assertSafeDir(dir);
     if (changedBehindOurBack(root)) throw new Error("CHANGED_ON_DISK: another program changed the project folder; reloading it before saving.");
-    for (const [rel, text] of Object.entries(files as Record<string, string>)) {
+    // project.json last (as the desktop backend's sorted map writes it): a cell file that cannot be written leaves the folder as it was.
+    for (const [rel, text] of Object.entries(files as Record<string, string>).sort(([a], [b]) => Number(a === "project.json") - Number(b === "project.json"))) {
       const cleanRel = assertSafeRelPath(rel);
       const out = resolve(root, cleanRel);
       if (!insideDir(root, out)) throw new Error("Bad path");

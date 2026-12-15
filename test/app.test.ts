@@ -16,7 +16,7 @@ import { emptyCell, inverterCell, nand2BenchCell, nand2Cell } from "../app/src/m
 import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { partPins, type Env } from "../core/model/symbols.ts";
 import type { Cell, Part, Project, Wave } from "../core/model/types.ts";
-import { exportXschem, xschemSkipped } from "../core/model/xschem.ts";
+import { exportXschem, xschemAnalyses, xschemSkipped } from "../core/model/xschem.ts";
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const ns = 1e-9;
@@ -387,6 +387,23 @@ test("new parts get names by kind and keep them when copied", () => {
   assert.deepEqual(named.map((p) => p.name), ["R1", "C1", "L1", "I1", "Q1", "D1"]);
   const pasted = paste(cell, copySelection(cell, named.map((p) => p.id), []), 0, 200);
   assert.deepEqual(pasted.cell.parts.filter((p) => pasted.parts.includes(p.id)).map((p) => p.name), ["R2", "C2", "L2", "I2", "Q2", "D2"]);
+});
+
+test("xschem export leaves out a sweep the run would refuse, and says so", () => {
+  const { env } = projectOf("sky130", [inverterCell(loadPdk("sky130"))]);
+  const cell = env.project.cells[0];
+  const base = { on: true, target: "temp", start: 0, stop: 100, count: 3, scale: "lin" as const };
+  for (const [sweep, why] of [
+    [{ ...base, count: 1e9 }, /2 to 500 values/],
+    [{ ...base, start: Number.NaN }, /2 to 500 values/],
+    [{ ...base, start: -10, stop: 10, scale: "log" as const }, /above zero/],
+  ] as const) {
+    const { lines, notExported } = xschemAnalyses({ ...cell, sim: { ...cell.sim, sweep } }, env);
+    assert.ok(!lines.some((l) => l.startsWith("foreach")), `${JSON.stringify(sweep)}: no foreach is written`);
+    assert.ok(notExported.some((n) => why.test(n)), `${JSON.stringify(sweep)}: said: ${notExported.join("; ")}`);
+  }
+  const ok = xschemAnalyses({ ...cell, sim: { ...cell.sim, sweep: { ...base, start: 1, stop: 100, scale: "log" as const } } }, env);
+  assert.match(ok.lines.find((l) => l.startsWith("foreach"))!, /^foreach latchworks_value 1 10 100$/);
 });
 
 test("xschem export places resistors, capacitors, bipolars and the ideal parts", () => {

@@ -20,7 +20,7 @@ import { withUpdatedBounds } from "./layout-instance.ts";
 import { runDrc } from "./layout-drc.ts";
 import { exportGds, gdsToLayout } from "./layout-gds.ts";
 import { bboxOf, overlaps, subtract } from "./layout-spatial.ts";
-import { CUT_LINKS, LAYER, deriveRules, isLayer, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
+import { CUT_LINKS, LAYER, deriveRules, isLayer, layoutExtentProblem, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutRect } from "./layout-types.ts";
 import { cutArray } from "./layout-edit.ts";
 import { parseDefPins } from "./harness.ts";
 import { formatLef, layoutToLefMacro, type LefDirection, type LefUse } from "./macro-char.ts";
@@ -254,6 +254,10 @@ export class MagicSession {
    * does; a cell read from a GDS or drawn from nothing keeps Magic's.
    */
   commit(next: LayoutCell) {
+    // Every edit passes here: one past any die (box 0 0 1e300um 1um; paint met1) is refused, not kept.
+    const drawn0 = next.shapes.length || next.pins.length ? bboxOf([...next.shapes, ...next.pins]) : next.bbox;
+    const far = layoutExtentProblem({ bbox: drawn0, labels: next.labels, pins: next.pins });
+    if (far) throw new TclError(far.replace("give a smaller move or points nearer the cell", "set a box on the chip"));
     const fixed = this.fixed.get(next.name);
     let bbox: Box;
     if (fixed) bbox = fixed;

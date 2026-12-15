@@ -14,6 +14,7 @@ import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan, refBoxOf 
 import { pushViaStack } from "./layout-via-stack.ts";
 import { octOutline, type OctPoint } from "./layout-octo.ts";
 import { rfMetalsTopDown } from "./rf-stackup.ts";
+import { checkRfSizes, RF_SIZE_RANGES } from "./rf-sizes.ts";
 
 export interface RfProbeFrameOptions {
   /** "GSG" (default) or "GSGSG" (two signals per side, a differential pair). */
@@ -69,6 +70,7 @@ export function generateRfProbeFrame(core: LayoutCell, pdk: Pdk, opts: RfProbeFr
   if (core.chip) throw new Error(`${core.name} has an I/O pad ring. Remove it first (Pad Ring → Remove), then put the RF probe frame around the core.`);
   if (core.harness) throw new Error(`${core.name} is placed in the ${core.harness.label}. Take the core out first (Shuttle Harness → Remove), then put the RF probe frame around it.`);
   if (core.pdk !== pdk.id) throw new Error(`${core.name} is drawn for ${core.pdk}, not ${pdk.id}. Open it with its own PDK.`);
+  checkRfSizes("RF probe frame", opts, RF_SIZE_RANGES.probeFrame);
   const metals = rfMetalsTopDown(pdk);
   if (metals.length < 2) throw new Error(`An RF probe frame needs two metals and ${pdk.id} declares ${metals.length}. Add the metals to the package's layout.layers.`);
   const [T, B] = metals;

@@ -15,8 +15,9 @@
 // estimate, `extractRfParasitics` (core/pex-rf.ts) or an EM solver (core/em-extract.ts).
 // Pure; nothing here names a specific PDK: the metals are the package's top ones.
 
+import { checkRfSizes, RF_SIZE_RANGES } from "./rf-sizes.ts";
 import type { Pdk } from "./pdk.ts";
-import { LAYER, clearanceOf, deriveRules, newShapeId, type Box, type DrcRules, type EnclosureRule, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
+import { LAYER, MAX_DIE_UM, clearanceOf, deriveRules, newShapeId, type Box, type DrcRules, type EnclosureRule, type LayerName, type LayoutCell, type LayoutPin, type LayoutRect } from "./layout-types.ts";
 import { bboxOf, boxOfPoints, decomposeRectilinear, grow, isManhattan } from "./layout-spatial.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
 import { extractRfParasitics, rfNetworkImpedance, type RfNetwork } from "./pex-rf.ts";
@@ -467,7 +468,22 @@ export interface SpiralInductorResult {
  * the metal below, as a layout cell with pins p, n (and ct, gnd), a fill keep-out, and the
  * first-order L, R, Q and self-resonance.
  */
+/**
+ * Each field within its range can still add up past any die (400 MOM fingers at a 10 mm pitch): the
+ * drawn cell is held to MAX_DIE_UM, with what to do.
+ */
+function heldToDie<T extends { layout: LayoutCell }>(what: string, r: T): T {
+  const b = r.layout.bbox, lim = MAX_DIE_UM * 1000;
+  if (b.x2 - b.x1 <= lim && b.y2 - b.y1 <= lim) return r;
+  throw new Error(`${what} would be ${Math.round((b.x2 - b.x1) / 1000)} × ${Math.round((b.y2 - b.y1) / 1000)} µm, larger than any die (at most ${MAX_DIE_UM} µm a side): use fewer turns or fingers, or less spacing.`);
+}
+
 export function spiralInductorCell(pdk: Pdk, opts: SpiralInductorOptions = {}): SpiralInductorResult {
+  return heldToDie("The spiral inductor", spiralInductorCellDrawn(pdk, opts));
+}
+
+function spiralInductorCellDrawn(pdk: Pdk, opts: SpiralInductorOptions = {}): SpiralInductorResult {
+  checkRfSizes("Spiral inductor", opts, RF_SIZE_RANGES.inductor);
   const topology = opts.topology ?? "single";
   const inside = topology === "symmetric" && !!opts.portsInside;
   const m = metals(pdk, topology === "symmetric" && opts.centreTap !== false && !inside ? 3 : 2, "A spiral inductor");
@@ -706,6 +722,11 @@ function tapPoint(center: OctPoint[]): { at: OctPoint; out: [number, number] } {
  * stacked puts it on the metal below, mirrored, with the underpasses one metal lower again.
  */
 export function transformerBalunCell(pdk: Pdk, opts: TransformerOptions = {}): { layout: LayoutCell; estimate: TransformerEstimate } {
+  return heldToDie("The transformer", transformerBalunCellDrawn(pdk, opts));
+}
+
+function transformerBalunCellDrawn(pdk: Pdk, opts: TransformerOptions = {}): { layout: LayoutCell; estimate: TransformerEstimate } {
+  checkRfSizes("Transformer", opts, RF_SIZE_RANGES.transformer);
   const topology = opts.topology ?? "interleaved";
   const m = metals(pdk, topology === "stacked" ? 4 : 3, "A transformer");
   const [T, U, V, W] = m;
@@ -952,6 +973,11 @@ export function lineEstimate(o: { kind: "cpw" | "microstrip"; w: number; gap: nu
 
 /** A coplanar waveguide (G-S-G on the top metal) or a microstrip (signal on the top metal over a plane on the lowest). */
 export function cpwLineCell(pdk: Pdk, opts: LineOptions = {}): { layout: LayoutCell; estimate: LineEstimate } {
+  return heldToDie("The line", cpwLineCellDrawn(pdk, opts));
+}
+
+function cpwLineCellDrawn(pdk: Pdk, opts: LineOptions = {}): { layout: LayoutCell; estimate: LineEstimate } {
+  checkRfSizes("Transmission line", opts, RF_SIZE_RANGES.line);
   const kind = opts.kind ?? "cpw";
   const m = metals(pdk, 2, "A transmission line");
   const [T, U] = m;
@@ -1040,6 +1066,11 @@ export interface MomCapOptions {
 
 /** An interdigitated MOM capacitor: alternating p and n fingers on every metal of `layers`, buses tied by via arrays. */
 export function momCapCell(pdk: Pdk, opts: MomCapOptions = {}): { layout: LayoutCell; estimate: { cFf: number; areaUm2: number } } {
+  return heldToDie("The MOM capacitor", momCapCellDrawn(pdk, opts));
+}
+
+function momCapCellDrawn(pdk: Pdk, opts: MomCapOptions = {}): { layout: LayoutCell; estimate: { cFf: number; areaUm2: number } } {
+  checkRfSizes("MOM capacitor", opts, RF_SIZE_RANGES.momcap);
   const stack = [...rfMetalsTopDown(pdk)].reverse();
   const layers = (opts.layers?.length ? opts.layers : stack.slice(1, 4)).filter((l) => stack.includes(l));
   if (!layers.length) throw new Error(`None of the MOM capacitor's layers is a metal of ${pdk.id} (${stack.join(", ")}). Pick metals from that list.`);

@@ -8,7 +8,7 @@
 // columns as it joins any other unit. Pure; names no PDK.
 
 import type { PdkDevice, PdkDeviceLayout } from "./pdk.ts";
-import { pinOfRole, spacingBetween, type DrcRules, type LayerName, type LayoutDevice, type LayoutRect } from "./layout-types.ts";
+import { cutCountProblem, pinOfRole, spacingBetween, type DrcRules, type LayerName, type LayoutDevice, type LayoutRect } from "./layout-types.ts";
 import { bboxOf, ceilGrid, snapGrid } from "./layout-spatial.ts";
 import { Builder, type Unit } from "./layout-pcell.ts";
 import { pushViaStack } from "./layout-via-stack.ts";
@@ -157,6 +157,10 @@ export function mimArrayUnits(rules: DrcRules, dev: PdkDevice, rec: NonNullable<
     const start = snapGrid((span - (n - 1) * vpitch - cut) / 2, gridNm);
     return Array.from({ length: n }, (_, i) => start + i * vpitch);
   };
+  // A plate of millions of cuts (a value kept with allowErrors) is refused before one is laid.
+  const cutsAlong = (span: number) => Math.max(1, Math.floor((span - 2 * ve - cut) / vpitch) + 1);
+  const many = cutCountProblem(cutsAlong(W), cutsAlong(H));
+  if (many) throw new Error(many);
   const xs = fit(W), ys = fit(H);
   const te = new Builder(rules).enc(V, T, 0);
   const tplate = { x1: xs[0] - te, y1: ys[0] - te, x2: xs[xs.length - 1] + cut + te, y2: ys[ys.length - 1] + cut + te };

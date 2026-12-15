@@ -55,23 +55,23 @@ New unit suites must be added to the `test` script in `package.json`; CI runs ex
 node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
 node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--json]
-node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--json]
+node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--unpack] [--signoff [--timeout minutes]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
-node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir>
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--json]
+node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths] [--json]
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
 node tools/cli.ts import-xschem <projectDir> <file.sch|folder>... [--lib dir,...] [--pdk <pdkId>] [--json]
-node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--out dir] [--save | --remove] [--json]
-node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--no-cache] [--out dir] [--save | --remove] [--json]
+node tools/cli.ts harness <projectDir> [--cell name] [--harness id] [--pins ua[0]=in,...] [--power VPWR=vdd,VGND=0] [--check id,...] [--no-cache] [--out dir] [--save | --remove] [--json]
 node tools/cli.ts place   <projectDir> [--cell parent] (--child name [--at x,y] [--id name] [--rot 0|90|180|270] [--mirror] [--nets a=b,...] | --id name --array RxC [--pitch x,y] [--nets a=b{i},...] [--names pattern] | --delete name) [--save] [--json]
 node tools/cli.ts route   <projectDir> [--cell name] [--nets a,b,...] [--layers MET2,MET3,...] [--save] [--json]
 node tools/cli.ts diff-layout <projectBefore> <projectAfter> [--cell name] [--include-fill] [--svg out.svg] [--json]
 node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--export-only] [--no-substrate-c] [--out dir] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
-node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--save] [--json]
+node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] [--via-fence] [--bend] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts pdk check <pdkId | packageDir> [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
@@ -244,6 +244,35 @@ inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-m
 the folder's `rtl/` as the project's; every other command on a folder without `project.json` says to run it.
 
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
+The flags each command takes are read from the usage text above (`COMMAND_FLAGS` in `tools/cli.ts`),
+so a flag the command does not take is refused with exit 2 before it runs, naming the nearest one
+(`checkFlags`); a flag added to a command goes into its usage line or it is refused, and the contract
+test reads `tools/cli.ts` to fail any flag a command reads that its usage line lacks. A TypeError,
+RangeError or ReferenceError is reported as an internal error to report, never as a usage message.
+A project folder is written with `project.json` last (`writeProjectDir`, and the dev backend's
+`writeProject`), so a write that fails part way leaves the previous project readable, and each cell's
+file name is its name cut to 80 safe characters, unique without regard to case (`cellFileNames` in
+`app/src/model/files.ts`: `a b` and `a_b` are `a_b` and `a_b_2`). RF structure sizes are held to a
+chip's scale before anything is drawn (`checkRfSizes` in `core/rf-sizes.ts`: lengths up to 10 mm,
+up to 20 turns, up to 1 THz; the RF PCells and the probe frame call it), and a die to a reticle's
+(`dieSizeProblem` in `core/layout-types.ts`: each side above 0 and at most `MAX_DIE_UM`, 30 mm; `dieAround`,
+the pad ring's die, the CLI's `--die`, MCP `pad_ring`'s `dieWidthUm` / `dieHeightUm` (one side alone a square
+die, a 0 refused, not taken as the smallest), the app's die field and the Pad Ring dialog's plan), and so is
+what is already drawn (`oversizeProblem`: a core the pad ring plans round, `refuseOversizedCore`, a ring whose
+smallest die would pass it, and the area density and fill step windows over, which would never end) and an
+edit (`layoutExtentProblem`, which reads labels and pins too: MCP `edit_layout` and each `patch_layout` op,
+whose lengths and points are refused past `MAX_DIE_UM` as they are read (`umNm`), the app's `applyEdit`,
+`cli place`, a Tcl script's every edit (`commit` in `core/tcl-magic.ts`); `pointExtentProblem` in `addTap`,
+labels and `assistRoute`). A cut array (`cutArray`, `pushViaStack`) is held to `MAX_CUTS`, 250 000
+(`cutCountProblem`; also the MIM plates' cuts and `Builder.cuts`), a device to `MAX_DRAWN_COPIES`, 20 000 fingers
+or copies (a varactor pair's `nx` combs counted), and
+a width or length on the die (`drawnSizeProblem` in `core/layout-generate.ts`: a value a schematic kept with
+`allowErrors`), an RF cell to the die however its fields add up (`heldToDie` in `core/layout-rf.ts`), a GDSII
+AREF or an OASIS repetition to `MAX_ARRAY_COPIES` (4 194 304, `core/gds.ts`) and an imported layout to the
+die (`importGds`), and `SpatialIndex` never steps bin by bin over a span with no end or past `BIN_LIMIT`
+(`eachCell`; a shape beyond it is kept with the largest). A digital floorplan is held to the die
+(`planFloorplan`: a tiny `--util` or a huge outline), an OASIS length or CBLOCK to what the file can hold,
+and Tcl's `lrepeat` to a million items.
 `sim` measures the cell's specs on the run and gives each its limits and `pass` (text: pass, or FAIL
 with the limits); its exit code is the simulation's, and `verify` is the spec gate. `import-gds --into`
 runs the built-in LVS against the cell's schematic (`lvs` in the JSON with `into` and `saved`) and
@@ -1484,6 +1513,16 @@ back (`rewrapCore`); every template migrated to each other PDK and back (the sam
 warned, its analyses and specs unless it came back on another supply, which is said); every template
 through xschem and back; and Tcl scripts that edit nothing.
 
+Contracts: `test/mcp-contract-fuzz.test.ts` calls every MCP tool with arguments built from its schema
+(names from the project: cells, parts, nets, specs, devices, layers) and slipped in seeded ways (a
+wrong type, a required argument left out, an unknown key, a bad enum, an absurd number, a long list),
+and every CLI command with an unknown flag, a value left off or a stray word. Every reply must be a
+result or a refusal that says what to do: no TypeError or RangeError behind it, no `undefined`, `NaN`
+or `[object Object]` in what the agent reads, a refused call changing nothing, nothing written outside
+the project, and the CLI's exit codes 0, 1 (with a report) or 2 (with a reason, the folder unchanged).
+`LATCHWORKS_FUZZ_SEED`, `LATCHWORKS_FUZZ_CALLS`, `LATCHWORKS_FUZZ_TOOLS` (tool names, `cli:<command>`)
+and `LATCHWORKS_FUZZ_VERBOSE` steer it; a failure prints the seed and the call to replay.
+
 Chromium aborts page loads with `ERR_NETWORK_CHANGED` while network interfaces come and go
 (for example Docker containers starting); run a browser test in its own network namespace
 then: `unshare -rn sh -c 'ip link set lo up && node test/review.e2e.ts'`.
@@ -1925,8 +1964,14 @@ made that list (`wrapLoneItems`, an object being one item when it has a key the 
 one row given flat where rows are asked, `blockRows: ["X1", "X2"]`, is that one row), and a call whose
 argument has another shape than its schema's (a list for one string, an object for a list other than
 a point or a box the tool reads as one, `boxOrObject`, a fixed-length list, `S.tuple`, of another
-length) is refused before the tool runs (`badShapeArgs`, then `badEnumArgs`,
-in `mcp-rpc.ts`). An argument a tool does not take names the tool that does that work when one is
+length; an object for text; anything but an object for an object, other than `true`/`false` for an
+object with an `on` switch and `[x, y]` for a point) is refused before the tool runs (`missingArgs`,
+which names every required argument left out or null at any depth with its description, then
+`badShapeArgs`, then `badEnumArgs`, in `mcp-rpc.ts`); a number or boolean given for free text is read
+as its text, except where the tool reads that shape too (`toolReads`: `set_view`'s `macro: false`, a
+sensitivity knob as `{target, deltaPct}`). `patch_schematic` ops name the field they need when it is missing (`OP_NEEDS` in
+`core/agent-ops.ts`), and `set_analyses` saves what it is given and returns the checks' `problems`
+with it (a sweep of one value). An argument a tool does not take names the tool that does that work when one is
 known (`run_sim`'s `postLayout`: `generate_and_verify_layout` with `simulate`) or the one to three
 tools whose schema takes it (`misplacedArgHint` in `mcp-schemas.ts`). `get_pdk_devices` refuses a kind the package lacks, naming its kinds, and `set_specs`
 a `remove` of a spec it does not have. `mcp-server.ts`

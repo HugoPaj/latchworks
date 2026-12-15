@@ -4,7 +4,7 @@
 // Pure: no Node or DOM imports, no PDK names. Deterministic: integer nm, every sort broken by name.
 
 import type { PdkStdCellConfig, PdkStdCellRouteLayer } from "./pdk.ts";
-import { METAL_STACK, type Box, type LayerName } from "./layout-types.ts";
+import { METAL_STACK, dieSizeProblem, type Box, type LayerName } from "./layout-types.ts";
 import { allowedOrientations, tieCellPort, type RowOrientation, type StdCellLibrary } from "./digital-stdcell.ts";
 import type { StaNetlist, StaPort } from "./digital-sta.ts";
 import { cmp, cutsBetween, metalIndex, r6 } from "./digital-util.ts";
@@ -402,6 +402,9 @@ export function planFloorplan(netlist: StaNetlist, context: PnrContext, opts: Fl
     dieW = coreW + 2 * marginX;
     dieH = rows * rowH + 2 * marginY;
   }
+  // A tiny utilization or a huge outline would lay rows, straps and tracks across more than any chip.
+  const dieProblem = dieSizeProblem(dieW, dieH);
+  if (dieProblem) throw new Error(`${dieProblem.replace(/:.*$/, "")}: raise the utilization, or give a smaller outline or margin.`);
   const core: Box = { x1: marginX, y1: marginY, x2: marginX + coreW, y2: marginY + rows * rowH };
   const die: Box = { x1: 0, y1: 0, x2: dieW, y2: dieH };
   const rowList: PnrRow[] = [];

@@ -6,7 +6,7 @@ import { layoutCore, rewrapCore } from "../core/chip-rewrap.ts";
 import { coreForWrapper, wrapperName } from "../core/layout-core.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessDeviceProblems, harnessSubmissionProblems } from "../core/harness-submission.ts";
-import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
+import { addRouteSegment, dieSizeProblem, layoutExtentProblem, MAX_DIE_UM, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import { checkParasiticMismatch, couplingKey } from "../core/pex-budget.ts";
 import type { Circuit } from "../core/netlist.ts";
@@ -354,7 +354,11 @@ export const layoutTools: ToolDef[] = [
     const rt = runtimeOf(server, t.key(cell.name));
     let L = rt.layout ?? cell.layout;
     if (!L) throw new ToolError(`No layout for ${cell.name}: call generate_and_verify_layout first.`);
-    const um = (v: unknown, n: string) => Math.round(num(v, n) * 1000);
+    const um = (v: unknown, n: string) => {
+      const x = num(v, n);
+      if (!(Math.abs(x) <= MAX_DIE_UM)) throw new ToolError(`${n} is ${x} µm, past any die (at most ${MAX_DIE_UM} µm): give a length or point on the chip.`);
+      return Math.round(x * 1000);
+    };
     const needDev = () => {
       if (!a.device || !L.devices.some((d) => d.id === a.device)) throw new ToolError(`Give device: one of ${L.devices.map((d) => d.id).join(", ")}.`);
       return a.device as string;
@@ -382,6 +386,8 @@ export const layoutTools: ToolDef[] = [
       default:
         throw new ToolError("op must be move, rotate, flip, route, delete_net_routes or ratsnest.");
     }
+    const far = layoutExtentProblem(L);
+    if (far) throw new ToolError(`${a.op}: ${far}`);
     rt.layout = L;
     if (a.save) t.save(replaceCell(t.project, { ...cell, layout: L }));
     const circuit = layoutCircuit(cell, t.env).circuit;
@@ -488,11 +494,15 @@ export const layoutTools: ToolDef[] = [
           return { side, kind: String(p.kind ?? ""), ...(typeof p.net === "string" ? { net: p.net } : {}), ...(p.nets && typeof p.nets === "object" ? { nets: p.nets as Record<string, string> } : {}) };
         })
       : suggestPads(core, t.pdk, supplies);
-    const dieW = a.dieWidthUm !== undefined ? Math.round(num(a.dieWidthUm, "dieWidthUm") * 1000) : undefined;
-    const dieH = a.dieHeightUm !== undefined ? Math.round(num(a.dieHeightUm, "dieHeightUm") * 1000) : dieW;
+    // One side given is a square die; a side of 0 or past a reticle is refused, not dropped.
+    const givenW = a.dieWidthUm !== undefined ? Math.round(num(a.dieWidthUm, "dieWidthUm") * 1000) : undefined;
+    const givenH = a.dieHeightUm !== undefined ? Math.round(num(a.dieHeightUm, "dieHeightUm") * 1000) : undefined;
+    const dieW = givenW ?? givenH, dieH = givenH ?? givenW;
+    const dieProblem = dieW !== undefined && dieH !== undefined ? dieSizeProblem(dieW, dieH) : null;
+    if (dieProblem) throw new ToolError(dieProblem);
     let ring;
     try {
-      ring = generatePadRing(core, t.pdk, { pads, ...supplies, ...(dieW && dieH ? { die: { width: dieW, height: dieH } } : {}), ...(a.sealRing === false ? { sealRing: false } : {}) });
+      ring = generatePadRing(core, t.pdk, { pads, ...supplies, ...(dieW !== undefined && dieH !== undefined ? { die: { width: dieW, height: dieH } } : {}), ...(a.sealRing === false ? { sealRing: false } : {}) });
     } catch (e) {
       throw new ToolError((e as Error).message);
     }

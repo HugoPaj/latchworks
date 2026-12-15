@@ -90,6 +90,57 @@ export const LAYERS: LayerDef[] = [
   { name: "BOUNDARY", label: "Cell boundary", kind: "marker", gds: { layer: 235, datatype: 0 }, pinDatatype: 2, textType: 5, color: "#777777" },
 ];
 
+/** The largest die side taken, in µm: a reticle field is at most 26 × 33 mm. */
+export const MAX_DIE_UM = 30_000;
+
+/** Why a die (nm) cannot be a chip's, with what to give instead; null when it can. */
+export function dieSizeProblem(widthNm: number, heightNm: number = widthNm): string | null {
+  const ok = (v: number) => Number.isFinite(v) && v > 0 && v <= MAX_DIE_UM * 1000;
+  if (ok(widthNm) && ok(heightNm)) return null;
+  const um = (v: number) => `${v / 1000}`;
+  const size = !Number.isFinite(widthNm) || !Number.isFinite(heightNm) ? "That" : `A ${widthNm === heightNm ? `${um(widthNm)} µm` : `${um(widthNm)} × ${um(heightNm)} µm`}`;
+  return `${size} die is not one a chip can have: give each side above 0 and at most ${MAX_DIE_UM} µm (a reticle field is at most 26 × 33 mm).`;
+}
+
+/** Why a drawn area (a core, a chip's boundary) is larger than any die, with what to do; null when it is not. */
+export function oversizeProblem(name: string, b: Box): string | null {
+  const w = b.x2 - b.x1, h = b.y2 - b.y1, lim = MAX_DIE_UM * 1000;
+  if (Number.isFinite(w) && Number.isFinite(h) && w <= lim && h <= lim) return null;
+  const um = (v: number) => (Number.isFinite(v) ? `${Math.round(v / 1000)} µm` : "endless");
+  return `${name} is ${um(w)} × ${um(h)}, larger than any die (at most ${MAX_DIE_UM} µm a side): remove the oversized BOUNDARY or shape from its layout, then try again.`;
+}
+
+/** The most cuts one via array or cut-filled rectangle draws (a 20 µm strap crossing takes a few thousand). */
+export const MAX_CUTS = 250_000;
+
+/** Why an array of nx × ny cuts is not drawn (more than MAX_CUTS, or a side with no end), with what to do; null when it is. */
+export function cutCountProblem(nx: number, ny: number): string | null {
+  if (nx * ny <= MAX_CUTS) return null;
+  const n = Number.isFinite(nx * ny) ? Math.round(nx * ny).toLocaleString("en-US") : "endless";
+  return `That would be ${n} cuts in one array (at most ${MAX_CUTS.toLocaleString("en-US")}): draw a smaller cut area or a narrower wire.`;
+}
+
+/** Why a point (nm) is not on any chip: past `MAX_DIE_UM` from the origin, or not a number; null when it is. */
+export function pointExtentProblem(name: string, p: { x: number; y: number }): string | null {
+  const lim = MAX_DIE_UM * 1000;
+  if ([p.x, p.y].every((v) => Number.isFinite(v) && Math.abs(v) <= lim)) return null;
+  const um = (v: number) => (Number.isFinite(v) ? `${Math.round(v / 1000)}` : String(v));
+  return `${name} (${um(p.x)}, ${um(p.y)}) µm is past any die (at most ${MAX_DIE_UM} µm from the origin): give a point on the chip.`;
+}
+
+/** Why an edited layout cannot be kept: drawn past any die (a move or a point of 1e300 µm), with what to do; null when it can. */
+export function layoutExtentProblem(layout: { bbox: Box; labels?: { x: number; y: number }[]; pins?: Box[] }): string | null {
+  const lim = MAX_DIE_UM * 1000;
+  const on = (v: number) => Number.isFinite(v) && Math.abs(v) <= lim;
+  // Labels and pins too: neither moves the bbox, and the DRC and extraction step over them alike.
+  const far = layout.labels?.find((l) => !on(l.x) || !on(l.y));
+  const farPin = layout.pins?.find((p) => ![p.x1, p.y1, p.x2, p.y2].every(on));
+  const b = far ? { x1: far.x, y1: far.y, x2: far.x, y2: far.y } : farPin ?? layout.bbox;
+  if ([b.x1, b.y1, b.x2, b.y2].every(on)) return null;
+  const um = (v: number) => (Number.isFinite(v) ? `${Math.round(v / 1000)}` : String(v));
+  return `That would put the layout at (${um(b.x1)}, ${um(b.y1)}) to (${um(b.x2)}, ${um(b.y2)}) µm, past any die (at most ${MAX_DIE_UM} µm from the origin): give a smaller move or points nearer the cell.`;
+}
+
 export const LAYER: Record<LayerName, LayerDef> = Object.fromEntries(LAYERS.map((l) => [l.name, l])) as Record<LayerName, LayerDef>;
 
 export const CONDUCTORS: LayerName[] = [

@@ -52,6 +52,8 @@ import {
   type RouteSegmentOptions,
   type SymmetryConstraint,
   flattenLayout,
+  layoutExtentProblem,
+  MAX_DIE_UM,
 } from "../core/layout.ts";
 import { addBodyTaps, addLabel, addPin, addRectangle, addTap, alignItems, chopShapes, deletePin, distributeItems, gridNm, mergeShapes, placeVia, updatePin, type AlignMode, type LayoutItem } from "../core/layout-edit.ts";
 import { arrayRef, defaultRefPitch, editRef, flipRef, moveRef, placeMacro, placeSubcell, removeRef, rotateRef } from "../core/layout-hierarchy.ts";
@@ -76,7 +78,12 @@ import type { PlotData } from "../app/src/bridge.ts";
 
 // ---------- argument helpers ----------
 
-const umNm = (v: unknown, name: string) => Math.round(num(v, name) * 1000);
+/** A length or coordinate in µm, in nm; one past any die (a move or a point of 1e300 µm) is refused before an op steps over it. */
+const umNm = (v: unknown, name: string) => {
+  const um = num(v, name);
+  if (!(Math.abs(um) <= MAX_DIE_UM)) throw new ToolError(`${name} is ${um} µm, past any die (at most ${MAX_DIE_UM} µm): give a length or point on the chip.`);
+  return Math.round(um * 1000);
+};
 
 /** A point in µm, as {x, y} or [x, y], in nm. */
 function ptArg(v: unknown, name: string): { x: number; y: number } {
@@ -280,6 +287,8 @@ function applyOpChecked(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): 
     has: (t, k) => (typeof k === "string" && read.add(k), Reflect.has(t, k)),
   });
   const r = applyOp(L, tracked, ctx);
+  const far = layoutExtentProblem(r.layout);
+  if (far) throw new ToolError(`${String(op.op ?? "")}: ${far}`);
   const unread = Object.keys(op).filter((k) => !read.has(k) && op[k] !== undefined && op[k] !== null);
   if (unread.length) {
     const kind = String(op.op ?? "");
@@ -531,7 +540,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
       return ok(r.layout, `Added ${r.added.length} shape${r.added.length > 1 ? "s" : ""}.`, { added: r.added });
     }
     case "add_via": {
-      const at = op.at !== undefined ? ptArg(op.at, "at") : ptArg([op.xUm, op.yUm], "xUm/yUm");
+      const at = op.at !== undefined || (op.xUm === undefined && op.yUm === undefined) ? ptArg(op.at, "at") : ptArg([op.xUm, op.yUm], "xUm/yUm");
       const r = placeVia(L, at, layerArg(L, op.from, "from"), layerArg(L, op.to, "to"), op.net ? { net: String(op.net) } : {});
       return ok(r.layout, `Placed a via stack ${op.from} to ${op.to}.`, { added: r.added });
     }
@@ -576,7 +585,7 @@ function applyOp(L: LayoutCell, op: Record<string, any>, ctx: PatchCtx): { layou
     }
     case "add_tap": {
       if (op.at === undefined && op.xUm === undefined) throw new ToolError("add_tap needs at (µm), and toUm for a row of taps.");
-      const at = op.at !== undefined ? ptArg(op.at, "at") : ptArg([op.xUm, op.yUm], "xUm/yUm");
+      const at = op.at !== undefined || (op.xUm === undefined && op.yUm === undefined) ? ptArg(op.at, "at") : ptArg([op.xUm, op.yUm], "xUm/yUm");
       const to = op.toUm !== undefined ? ptArg(op.toUm, "toUm") : undefined;
       if (op.kind !== undefined && op.kind !== "substrate" && op.kind !== "well") throw new ToolError('add_tap: kind must be "substrate" or "well" (or left out to follow from where the tap is).');
       try {
@@ -689,6 +698,7 @@ export const copilotTools: ToolDef[] = [
         if (!given.length) throw new ToolError(`${action} needs constraints.`);
         given.forEach((o, i) => {
           if (action === "update") {
+            if (!o.id) throw new ToolError(`update: constraints[${i}] needs the id of the constraint to change. Constraints: ${list.map((c) => c.id).join(", ") || "(none)"}.`);
             const cur = list.find((c) => c.id === o.id);
             if (!cur) throw new ToolError(`update: no constraint "${o.id}". Constraints: ${list.map((c) => c.id).join(", ") || "(none)"}.`);
             list = upsertConstraint(list, parseConstraint({ ...cur, ...(cur.kind === "net" && cur.minWidthNm !== undefined && o.minWidthUm === undefined ? { minWidthUm: cur.minWidthNm / 1000 } : {}), ...o }, list, i));

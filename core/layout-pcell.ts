@@ -6,6 +6,7 @@
 import {
   LAYER,
   cutBox,
+  cutCountProblem,
   newShapeId,
   type Box,
   type DrcRules,
@@ -86,9 +87,12 @@ export class Builder {
   /** A column of contacts (or vias) inside a box, keeping the enclosure. */
   cuts(layer: LayerName, b: Box, net?: string) {
     const c = 2 * this.lam, e = this.lam, s = layer === "CONT" ? 2 * this.lam : 3 * this.lam;
+    const count = (lo: number, hi: number) => Math.max(1, Math.floor((hi - lo - 2 * e + s) / (c + s)));
+    // A diode or plate of millions of contacts (a value kept with allowErrors) is refused before one is laid.
+    const many = cutCountProblem(count(b.x1, b.x2), count(b.y1, b.y2));
+    if (many) throw new Error(many);
     const fit = (lo: number, hi: number) => {
-      const span = hi - lo - 2 * e;
-      const n = Math.max(1, Math.floor((span + s) / (c + s)));
+      const n = count(lo, hi);
       const used = n * c + (n - 1) * s;
       const start = snap(lo + (hi - lo - used) / 2);
       return Array.from({ length: n }, (_, i) => start + i * (c + s));

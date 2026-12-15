@@ -1473,6 +1473,9 @@ function registerBuiltins(t: Tcl) {
     if (a.length < 2) throw wrongArgs("lrepeat count ?value ...?");
     const n = toInt(a[1]);
     if (n < 0) throw new TclError(`bad count "${a[1]}": must be integer >= 0`);
+    // Bounded as a loop is: nothing to repeat is the empty list, and a list past a million items is refused.
+    if (a.length === 2 || n === 0) return "";
+    if (n * (a.length - 2) > 1_000_000) throw new TclError(`lrepeat ${a[1]} would make a list of ${n * (a.length - 2)} items (at most 1000000): repeat fewer times.`);
     const out: string[] = [];
     for (let k = 0; k < n; k++) out.push(...a.slice(2));
     return formatList(out);

@@ -6,7 +6,7 @@
 
 import { evalExpr, fmt } from "../expr.ts";
 import { resolveValue } from "../netlist.ts";
-import { defaultAcInput, sweepValues, toAnalyses } from "./analyses.ts";
+import { defaultAcInput, MAX_RUNS, sweepValues, toAnalyses } from "./analyses.ts";
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { Pdk, PdkDevice } from "../pdk.ts";
@@ -147,7 +147,14 @@ export function xschemAnalyses(cell: Cell, env: Env): { lines: string[]; notExpo
     else if (a.type === "sp") lines.push(`.sp ${frequency(a)}${a.doNoise ? " 1" : " 0"}`);
     else if (a.type === "stb") notExported.push("loop stability analysis (Tian two-pass)");
   }
-  if (sim.sweep?.on) {
+  // A sweep the run would refuse (simProblems: fewer than two values, more than MAX_RUNS, or log spacing
+  // through zero) is not written either.
+  const sw = sim.sweep;
+  if (sw?.on && !(sw.count >= 2 && sw.count <= MAX_RUNS && Number.isFinite(sw.start) && Number.isFinite(sw.stop))) {
+    notExported.push(`the parameter sweep (it needs 2 to ${MAX_RUNS} values: fix it under Simulate → Sweep)`);
+  } else if (sw?.on && sw.scale === "log" && !(sw.start > 0 && sw.stop > 0)) {
+    notExported.push("the parameter sweep (logarithmic spacing needs values above zero: fix it under Simulate → Sweep)");
+  } else if (sim.sweep?.on) {
     const s = sim.sweep;
     const values = sweepValues(s).map(fmt).join(" ");
     const isSourceTarget = s.target !== "temp" && !s.target.includes(".");

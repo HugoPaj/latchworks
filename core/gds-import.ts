@@ -10,7 +10,7 @@ import { decomposeRectilinear } from "./layout-edit.ts";
 import { gdsSubset, readGds, writeGds, type GdsBox, type GdsCell, type GdsLibrary, type GdsPolygon } from "./gds.ts";
 import { foundryGdsBytes, foundryStructures } from "./foundry-cells.ts";
 import { subtract } from "./layout-spatial.ts";
-import { deviceTextAt, flattenLayout, gdsToLayout, packageCellFor, isLayer, LAYER, LAYERS, layerTitle, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
+import { deviceTextAt, flattenLayout, gdsToLayout, packageCellFor, isLayer, LAYER, LAYERS, layerTitle, layoutExtentProblem, maskLayer, newShapeId, rectilinearView, runDrc, type DrcViolation, type LayerName, type LayoutCell, type LayoutRect } from "./layout.ts";
 import { isOasis, readOasis } from "./oasis.ts";
 import type { Pdk } from "./pdk.ts";
 import type { Box, LayoutFoundry } from "./layout.ts";
@@ -336,6 +336,9 @@ export function importGds(bytes: Uint8Array, pdk: Pdk, opts: GdsImportOptions = 
   const flat = toRectangles(lib, opts.map ?? {}, pdk, top);
   const read = markResistorBodies(pinsFromLabels(gdsToLayout(writeGds(flat.lib), pdk, { cell: top, keepUnmapped: true }), pdk), pdk);
   const layout = pdk.layout?.tap ? read : markTaps(read);
+  // A database unit or coordinates past any die (a damaged file): said before the DRC steps over it.
+  const far = layoutExtentProblem(layout);
+  if (far) throw new Error(`${top} reads ${far.replace(/^That would put the layout at /, "at ").replace(/: give a smaller move or points nearer the cell\.$/, "")}: check the file's database unit and coordinates, then export it again.`);
   const drc = runDrc(layout);
   const n = layout.shapes.length;
   const placedCells = new Map<string, { cell: string; placed: number }>();
