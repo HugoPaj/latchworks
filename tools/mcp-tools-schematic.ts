@@ -261,11 +261,12 @@ export const schematicTools: ToolDef[] = [
     for (const key of ["ic", "nodeset"] as const) {
       const list = a[key] as { net: string; value: unknown }[] | undefined;
       if (list === undefined) continue;
+      if (!Array.isArray(list)) throw new ToolError(`${key} is a list of {net, value}; give [] to clear it.`);
       const conn = connectivity(cell, t.env);
       const hints = list.map((x, k) => {
-        const net = cleanNetName(String(x.net ?? ""));
-        if (!conn.byName.has(net)) throw new ToolError(`${key}[${k}]: no net called "${x.net}". Nets: ${conn.nets.map((n) => n.name).slice(0, 40).join(", ")}.`);
-        return { net, value: num(x.value, `${key}[${k}].value`) };
+        const net = cleanNetName(String(x?.net ?? ""));
+        if (!conn.byName.has(net)) throw new ToolError(`${key}[${k}]: no net called "${x?.net}". Nets: ${conn.nets.map((n) => n.name).slice(0, 40).join(", ")}.`);
+        return { net, value: num(x?.value, `${key}[${k}].value`) };
       });
       if (hints.length) sim[key] = hints;
       else delete sim[key];

@@ -119,6 +119,12 @@ test("set_analyses sets and clears .ic and .nodeset, and refuses a net the cell 
   assert.ok(!cleared.isError, text(cleared));
   assert.ok(!cleared.structuredContent.sim.ic?.length, JSON.stringify(cleared.structuredContent.sim));
   assert.deepEqual(cleared.structuredContent.sim.nodeset, [{ net: "y", value: 1.8 }], "a list left out is kept");
+  // null for the list, or for an item of it, is refused with what to give (it once threw a TypeError).
+  for (const ic of [null, [null]]) {
+    const r = await callTool(server, "set_analyses", { cell: "top", ic });
+    assert.equal(r.isError, true, JSON.stringify(ic));
+    assert.doesNotMatch(text(r), /TypeError|internal error/, text(r));
+  }
 });
 
 test("unknown arguments are listed once with the known ones, and set_params swaps a device given beside its params", async () => {
