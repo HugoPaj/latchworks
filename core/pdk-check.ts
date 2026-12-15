@@ -405,6 +405,43 @@ function checkLayout(p: Record<string, any>, f: Findings) {
     if (isObj(h.stripes)) drawn(`${at}.stripes.layer`, h.stripes.layer);
     list(h.forbiddenLayers).forEach((l, i) => named(`${at}.forbiddenLayers[${i}]`, l));
     if (isObj(h.tie)) f.ref(`${at}.tie.net`, h.tie.net, list(h.power).filter(isObj).map((x) => x.net), `a supply of ${id}`);
+    if (isObj(h.emptyLayout)) {
+      const e = h.emptyLayout;
+      if (!isStr(e.file) || !isStr(e.url)) f.error(`${at}.emptyLayout.file`, `${id}'s empty layout names no file and url.`, "Give the shuttle's empty layout below the installed tech folder, with the URL a files source downloads it from.");
+      if (!isNum(e.reach) || e.reach < 0) f.error(`${at}.emptyLayout.reach`, `${id}'s empty layout needs reach, how far (nm, 0 or more) it draws a pin ending on the outline past it.`, "Measure it on the shuttle's empty layout.");
+      list(e.pins).forEach((pin, i) => {
+        if (!isObj(pin)) return;
+        if (!isStr(pin.name) || !pin.name) f.error(`${at}.emptyLayout.pins[${i}].name`, `${id}'s empty layout pin ${i} has no name.`, "Name it after the frame pin it is drawn for.");
+        if (!["input", "output", "inout"].includes(pin.direction)) f.error(`${at}.emptyLayout.pins[${i}].direction`, `Pin ${String(pin.name)} has no valid direction.`, "Use input, output or inout.");
+        drawn(`${at}.emptyLayout.pins[${i}].layer`, pin.layer);
+        if (!isBox(pin.box)) f.error(`${at}.emptyLayout.pins[${i}].box`, `Pin ${String(pin.name)}'s box must be [x1, y1, x2, y2] with x1 < x2 and y1 < y2.`, "Copy it from the empty layout.");
+      });
+    }
+    const sub = h.submission;
+    if (isObj(sub)) {
+      // The ports, pads and wirable pins the submission names are the frame's.
+      const names = new Set<string>([...list(h.pins).filter(isObj).map((p) => String(p.name)), ...list(h.power).filter(isObj).map((p) => String(p.net))]);
+      const bases = new Set([...names].map((n) => n.replace(/\[\d+\]$/, "")));
+      list(sub.ports).forEach((p, i) => f.ref(`${at}.submission.ports[${i}]`, p, [...bases], `a pin, bus or supply of ${id}`));
+      list(sub.wirable).forEach((p, i) => {
+        if (!isStr(p) || ![...names].some((n) => n.startsWith(p))) f.error(`${at}.submission.wirable[${i}]`, `No pin of ${id} starts with ${JSON.stringify(p)}.`, "Give the start of frame pins' names (gpio_analog[).");
+      });
+      if (isObj(sub.gpio)) {
+        for (const k of ["wired", "unwired"]) if (!isStr(sub.gpio[k])) f.error(`${at}.submission.gpio.${k}`, `${id}'s pad modes need ${k}.`, "Give the mode the template writes for such a pad.");
+        for (const [pad, pins] of entries(sub.gpio.pads)) list(pins).forEach((p, i) => f.ref(`${at}.submission.gpio.pads${pathKey(pad)}[${i}]`, p, [...names], `a pin of ${id}`));
+      }
+      // A pad's mode in a template names a pad gpio.pads lists, or one the design can never wire (left unwired).
+      for (const [path, lines] of entries(sub.text)) {
+        if (!Array.isArray(lines)) {
+          f.error(`${at}.submission.text${pathKey(path)}`, `${path}'s template must be a list of lines.`, "Give the file's lines as a list of strings.");
+          continue;
+        }
+        const used = [...lines.join("\n").matchAll(/\{gpio:(\w+)\}/g)].map((m) => m[1]);
+        if (used.length && !isObj(sub.gpio)) f.error(`${at}.submission.text${pathKey(path)}`, `${path} uses {gpio:${used[0]}} but ${id} declares no gpio pad modes.`, "Declare submission.gpio (wired, unwired, pads), or write the mode itself.");
+        else for (const n of used) if (isObj(sub.gpio) && !(isObj(sub.gpio.pads) && n in sub.gpio.pads)) f.warn(`${at}.submission.text${pathKey(path)}`, `${path} uses {gpio:${n}}, a pad gpio.pads does not list: it is always written unwired.`, `List pad ${n}'s pins under gpio.pads, or write its mode itself.`);
+      }
+      if (isObj(sub.files) && isStr(sub.files.spice) && !Array.isArray(sub.ports)) f.warn(`${at}.submission.ports`, `${id} writes a netlist (files.spice) in the frame's own port order.`, "List the shuttle wrapper's ports in ports, so the netlist and the black box read as its own do.");
+    }
   }
 
   // Standard cells.
@@ -492,7 +529,10 @@ export function pdkFileReferences(pdk: Pdk): PdkFileReference[] {
     add("layout.padRing.netlist", "tech", L.padRing.netlist);
     list(L.padRing.netlists).forEach((n, i) => add(`layout.padRing.netlists[${i}]`, "tech", n));
   }
-  for (const [id, h] of entries(L.harnesses)) if (isObj(h) && isObj(h.source)) add(`layout.harnesses${pathKey(id)}.source.file`, "tech", h.source.file);
+  for (const [id, h] of entries(L.harnesses)) {
+    if (isObj(h) && isObj(h.source)) add(`layout.harnesses${pathKey(id)}.source.file`, "tech", h.source.file);
+    if (isObj(h) && isObj(h.emptyLayout)) add(`layout.harnesses${pathKey(id)}.emptyLayout.file`, "tech", h.emptyLayout.file);
+  }
   const C = L.stdCells as Record<string, any> | undefined;
   if (isObj(C)) {
     for (const k of ["ss", "tt", "ff"]) if (isObj(C.corners)) add(`layout.stdCells.corners.${k}`, "tech", C.corners[k]);

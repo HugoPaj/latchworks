@@ -1064,6 +1064,7 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
           writeFileSync(f, bundle.zipBytes);
           written.push(f);
         }
+        notes.push(...bundle.notes);
         if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
         // The bundle is written either way; with --json a script sees the precheck too.
         prechecks.push({ cell: cell.name, pass: bundle.precheck.pass, summary: bundle.precheck.summary, failed: bundle.precheck.items.filter((x) => x.status === "fail").map(({ id, label, detail }) => ({ id, label, detail })) });

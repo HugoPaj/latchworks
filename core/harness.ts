@@ -5,6 +5,7 @@
 // of the frame is drawn where the template puts it; the pins the caller connects are wired to
 // the core's pins with the pad ring's router. Pure; nothing here names a PDK or a shuttle.
 
+import { readGds } from "./gds.ts";
 import { refBoxOf } from "./layout-spatial.ts";
 import type { Circuit } from "./netlist.ts";
 import { deriveRules, layerLabel, isLayer, newShapeId, type Box, type HarnessPlacement, type LayerName, type LayoutCell, type LayoutLabel, type LayoutPin, type LayoutRect, type LayoutRef } from "./layout-types.ts";
@@ -156,6 +157,84 @@ export function harnessFrameProblems(pdk: Pdk, id: string, defText: string): str
   return out;
 }
 
+/**
+ * The frame as the shuttle's own empty layout draws it: each pin's metal (reaching `emptyLayout.reach`
+ * past the outline where the pin ends on it) and its pin rectangle as the template puts it, then the
+ * pins the empty layout draws that the template leaves out (on other layers). Without `emptyLayout`,
+ * the template's pins as they are.
+ */
+export function framePins(h: PdkHarness): { name: string; layer: string; metal: Box; pin: Box }[] {
+  const e = h.emptyLayout;
+  const r = e?.reach ?? 0;
+  const [X1, Y1, X2, Y2] = h.die;
+  const grow = (b: Box): Box => (r > 0 ? { x1: b.x1 === X1 ? b.x1 - r : b.x1, y1: b.y1 === Y1 ? b.y1 - r : b.y1, x2: b.x2 === X2 ? b.x2 + r : b.x2, y2: b.y2 === Y2 ? b.y2 + r : b.y2 } : b);
+  return [
+    ...h.pins.map((p) => ({ name: p.name, layer: p.layer, metal: grow(boxOf(p.box)), pin: boxOf(p.box) })),
+    ...(e?.pins ?? []).map((p) => ({ name: p.name, layer: p.layer, metal: boxOf(p.box), pin: boxOf(p.box) })),
+  ];
+}
+
+/**
+ * How the frame the package draws (`framePins`) differs from the shuttle's own empty layout of the
+ * area (`emptyLayout.file`, GDSII; the caller unzips a `.gz`): every rectangle on a layer the frame uses, and any
+ * shape on another of the package's layers that reaches outside the outline, must be the same, as the
+ * shuttle's precheck compares the design with that layout outside the outline (an XOR). Empty when
+ * they agree. Setup runs this after downloading the file; the tests run it on a copy.
+ */
+export function emptyLayoutProblems(pdk: Pdk, id: string, gds: Uint8Array): string[] {
+  const h = harnessOf(pdk, id);
+  if (!h.emptyLayout) return [`${id} declares no emptyLayout.`];
+  if (gds[0] === 0x1f && gds[1] === 0x8b) return ["the file is gzipped: unzip it first"];
+  const lib = readGds(gds);
+  const top = lib.cells.find((c) => c.name === h.top) ?? (lib.cells.length === 1 ? lib.cells[0] : undefined);
+  if (!top) return [`the file has no cell ${h.top ?? "(one top cell)"}: its cells are ${lib.cells.map((c) => c.name).slice(0, 6).join(", ")}`];
+  if (top.refs?.length) return [`${top.name} places other cells; an empty layout is one flat cell`];
+  const nm = (v: number) => Math.round(v * lib.dbUnit * 1e9);
+  const layerOfGds = new Map<string, string>();
+  for (const [k, v] of Object.entries(pdk.layout?.layers ?? {})) if (v.gds) layerOfGds.set(`${v.gds[0]}/${v.gds[1]}`, k);
+  const key = (layer: string, b: Box) => `${layer} (${um(b.x1)}, ${um(b.y1)})–(${um(b.x2)}, ${um(b.y2)})`;
+  const want = new Map<string, number>();
+  const used = new Set<string>();
+  for (const p of framePins(h)) {
+    want.set(key(p.layer, p.metal), (want.get(key(p.layer, p.metal)) ?? 0) + 1);
+    used.add(p.layer);
+  }
+  const out: string[] = [];
+  const die = boxOf(h.die);
+  const have = new Map<string, number>();
+  const boxOfPoints = (pts: [number, number][]): Box => ({ x1: nm(Math.min(...pts.map((p) => p[0]))), y1: nm(Math.min(...pts.map((p) => p[1]))), x2: nm(Math.max(...pts.map((p) => p[0]))), y2: nm(Math.max(...pts.map((p) => p[1]))) });
+  const shapes: { layer: string; box: Box | null; extent: Box | null }[] = [
+    ...(top.boxes ?? []).map((b) => ({ layer: `${b.layer}/${b.datatype}`, box: { x1: nm(b.x1), y1: nm(b.y1), x2: nm(b.x2), y2: nm(b.y2) } as Box | null, extent: null as Box | null })),
+    ...(top.polygons ?? []).map((q) => {
+      // A rectangle: four distinct corners (the closing point aside), each on two of the box's sides.
+      const xs = [...new Set(q.points.map((pt) => pt[0]))], ys = [...new Set(q.points.map((pt) => pt[1]))];
+      const corners = new Set(q.points.map((pt) => `${pt[0]},${pt[1]}`));
+      const rect = xs.length === 2 && ys.length === 2 && corners.size === 4 && q.points.length <= 5;
+      return { layer: `${q.layer}/${q.datatype}`, box: rect ? boxOfPoints(q.points) : null, extent: boxOfPoints(q.points) };
+    }),
+    // A path's extent, widened by its width on every side (enough to tell inside from outside).
+    ...(top.paths ?? []).map((q) => {
+      const b = boxOfPoints(q.points), w = nm(q.width ?? 0);
+      return { layer: `${q.layer}/${q.datatype}`, box: null as Box | null, extent: { x1: b.x1 - w, y1: b.y1 - w, x2: b.x2 + w, y2: b.y2 + w } };
+    }),
+  ];
+  for (const s of shapes) {
+    const layer = layerOfGds.get(s.layer);
+    if (!layer) continue;
+    const e = s.box ?? s.extent!;
+    const outside = e.x1 < die.x1 || e.y1 < die.y1 || e.x2 > die.x2 || e.y2 > die.y2;
+    if (!used.has(layer) && !outside) continue;
+    if (!s.box) {
+      out.push(`a shape on ${layer} that is not a rectangle: the frame draws rectangles only`);
+      continue;
+    }
+    have.set(key(layer, s.box), (have.get(key(layer, s.box)) ?? 0) + 1);
+  }
+  for (const [k, n] of want) if ((have.get(k) ?? 0) < n) out.push(`${k}: drawn by the package, not in the empty layout`);
+  for (const [k, n] of have) if ((want.get(k) ?? 0) < n) out.push(`${k}: in the empty layout, not drawn by the package`);
+  return out;
+}
+
 // ---------- placing a core ----------
 
 export interface HarnessOptions {
@@ -274,8 +353,8 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const framedNames = new Set(framed.map((f) => f.name));
   /** Frame pin -> the core net wired to it: the signals, and the supplies wired to pins of the frame. */
   const wiredTo: Record<string, string> = { ...opts.connections, ...Object.fromEntries(framed.map((f) => [f.name, f.net])) };
-  const depth = Math.max(0, ...h.pins.map((p) => {
-    const b = boxOf(p.box);
+  const depth = Math.max(0, ...framePins(h).map((p) => {
+    const b = p.pin;
     const s = sideOf(b, die);
     return s === "S" ? b.y2 - die.y1 : s === "N" ? die.y2 - b.y1 : s === "W" ? b.x2 - die.x1 : s === "E" ? die.x2 - b.x1 : 0;
   }));
@@ -452,7 +531,8 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
 
   // The frame's pins are metal of their own nets (a tied pin's is its supply's): the wiring keeps its spacing from the others.
   const tiedSet = new Set(tied.map((p) => p.name));
-  const pinWires: (Wire & { name: string })[] = h.pins.filter((p) => isLayer(p.layer)).map((p) => ({ layer: p.layer as LayerName, box: boxOf(p.box), net: tiedSet.has(p.name) ? tieNet! : p.name, name: p.name }));
+  // Drawn as the shuttle's own empty layout draws them (`framePins`): the metal may reach past the outline beyond the pin rectangle.
+  const pinWires: (Wire & { name: string; pin: Box })[] = framePins(h).filter((p) => isLayer(p.layer)).map((p) => ({ layer: p.layer as LayerName, box: p.metal, pin: p.pin, net: tiedSet.has(p.name) ? tieNet! : p.name, name: p.name }));
   checkRouteWires([...wires, ...tieWires, ...stripeWires, ...pinWires.filter((p) => !wiredTo[p.name])], core, coreRef, coreBox, rules, `the ${h.label}'s pin`);
 
   // The top cell.
@@ -461,10 +541,10 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
     ...pinWires.map((x) => ({ id: newShapeId("hp"), layer: x.layer, ...x.box, net: x.net, role: "route" as const })),
     { id: newShapeId("b"), layer: "BOUNDARY", ...die, role: "cell" },
   ];
-  const pins: LayoutPin[] = pinWires.map((x) => ({ name: x.name, net: x.net, layer: x.layer, ...x.box }));
+  const pins: LayoutPin[] = pinWires.map((x) => ({ name: x.name, net: x.net, layer: x.layer, ...x.pin }));
   // A tied pin keeps its pin shape (the shuttle finds its port there) but no text: a second name
   // on the supply's net would make the decks see two ports joined.
-  const labels: LayoutLabel[] = pinWires.filter((x) => !tiedSet.has(x.name)).map((x) => ({ text: x.name, layer: x.layer, x: snap((x.box.x1 + x.box.x2) / 2), y: snap((x.box.y1 + x.box.y2) / 2) }));
+  const labels: LayoutLabel[] = pinWires.filter((x) => !tiedSet.has(x.name)).map((x) => ({ text: x.name, layer: x.layer, x: snap((x.pin.x1 + x.pin.x2) / 2), y: snap((x.pin.y1 + x.pin.y2) / 2) }));
   if (stripeRecs.length) {
     // The stripes are the supplies' pins.
     for (const r of stripeRecs) {

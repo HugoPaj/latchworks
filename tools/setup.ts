@@ -24,7 +24,7 @@ import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { NGSPICE_VERSION } from "../core/ngspice.ts";
 import { BUNDLED_TOOLS, OPTIONAL_BUNDLED_TOOLS, SIGNOFF_TOOLS_RELEASE } from "../core/signoff-tools.ts";
 import { gdsSubset } from "../core/gds.ts";
-import { harnessFrameProblems } from "../core/harness.ts";
+import { emptyLayoutProblems, harnessFrameProblems } from "../core/harness.ts";
 import { cacheRoot, loadPdk, pdksDir, platformKey, pluginPath, type LoadedPdk } from "../core/pdk-node.ts";
 import { measurePdk, printReport, writeAvt } from "./measure-avt.ts";
 import { addonById } from "../core/addons.ts";
@@ -436,6 +436,15 @@ async function installPdk(pdk: LoadedPdk): Promise<void> {
     const problems = harnessFrameProblems(pdk, id, readFileSync(file, "utf8"));
     if (problems.length) throw new Error(`${pdk.id}: the ${h.label} declared in pdks/${pdk.id}/pdk.json differs from its template ${h.source.file}: ${problems.slice(0, 6).join("; ")}${problems.length > 6 ? `; and ${problems.length - 6} more` : ""}. Copy the frame from the template again (docs/pdk-package-format.md, Harnesses).`);
     console.log(`${pdk.id}: ${h.label}: the package's frame matches ${h.source.file} (${h.pins.length} pins)`);
+    // The shuttle's own empty layout of the area, which its precheck XORs the design with outside the outline.
+    if (h.emptyLayout) {
+      const gz = join(pdk.dataDir, "tech", h.emptyLayout.file);
+      if (!existsSync(gz)) throw new Error(`${pdk.id}: the ${h.label}'s empty layout ${h.emptyLayout.file} is missing after setup. Check the "files" source for it in pdks/${pdk.id}/pdk.json and run setup again.`);
+      const raw = readFileSync(gz);
+      const empty = emptyLayoutProblems(pdk, id, new Uint8Array(raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw));
+      if (empty.length) throw new Error(`${pdk.id}: the ${h.label}'s frame in pdks/${pdk.id}/pdk.json differs from the shuttle's empty layout ${h.emptyLayout.file}: ${empty.slice(0, 6).join("; ")}${empty.length > 6 ? `; and ${empty.length - 6} more` : ""}. Copy the pins' reach and the extra pins from it again (docs/pdk-package-format.md, Harnesses).`);
+      console.log(`${pdk.id}: ${h.label}: the package's frame matches the shuttle's empty layout ${h.emptyLayout.file}`);
+    }
   }
   for (const plugin of pdk.simulator.ngspice.plugins) {
     const out = pluginPath(pdk, plugin);

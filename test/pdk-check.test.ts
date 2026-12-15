@@ -147,6 +147,41 @@ test("decks, closed boxes, pad ring, harnesses and standard cells name what exis
   flagged(q, "layout.lvsBlackBox", "error", /cannot both be set/);
 });
 
+test("a harness's empty layout and submission name the frame's own pins, layers and buses", () => {
+  const p = copy("sky130");
+  const h = p.layout.harnesses["caravel-analog"];
+  assert.deepEqual(checkPdk(p).findings.filter((f) => f.path.startsWith("layout.harnesses")), []);
+  h.emptyLayout.reach = -4000;
+  h.emptyLayout.pins[0].layer = "MET9";
+  h.emptyLayout.pins[1].box = [10, 0, 5, 10];
+  h.submission.ports[3] = "vssx";
+  h.submission.wirable.push("ua[");
+  h.submission.wirable.push(7);
+  h.submission.gpio.pads["7"][0] = "gpio_analog[99]";
+  delete h.submission.gpio.unwired;
+  delete h.emptyLayout.pins[2].name;
+  h.submission.text["verilog/rtl/user_defines.v"].push("`define USER_CONFIG_GPIO_40_INIT {gpio:40}");
+  const r = flagged(p, "layout.harnesses.caravel-analog.emptyLayout.reach", "error", /reach/);
+  for (const [path, re] of [
+    ["layout.harnesses.caravel-analog.emptyLayout.pins[0].layer", /MET9/],
+    ["layout.harnesses.caravel-analog.emptyLayout.pins[1].box", /io_analog\[4\]'s box/],
+    ["layout.harnesses.caravel-analog.submission.ports[3]", /vssx/],
+    [`layout.harnesses.caravel-analog.submission.wirable[${h.submission.wirable.length - 2}]`, /starts with "ua\["/],
+    [`layout.harnesses.caravel-analog.submission.wirable[${h.submission.wirable.length - 1}]`, /starts with 7/],
+    ["layout.harnesses.caravel-analog.submission.gpio.pads.7[0]", /gpio_analog\[99\]/],
+    ["layout.harnesses.caravel-analog.submission.gpio.unwired", /unwired/],
+    ["layout.harnesses.caravel-analog.emptyLayout.pins[2].name", /has no name/],
+  ] as const) assert.ok(at(r.findings, path, "error").some((x) => re.test(x.message)), `${path}: ${at(r.findings, path).map((x) => x.message).join(" / ") || "nothing"}`);
+  // A netlist written in the frame's own order is allowed, with a warning.
+  const q = copy("sky130");
+  delete q.layout.harnesses["caravel-analog"].submission.ports;
+  flagged(q, "layout.harnesses.caravel-analog.submission.ports", "warning", /frame's own port order/);
+  assert.ok(at(r.findings, "layout.harnesses.caravel-analog.submission.text[\"verilog/rtl/user_defines.v\"]", "warning").some((x) => /\{gpio:40\}.*always written unwired/.test(x.message)), "a pad no pins reach");
+  const g = copy("sky130");
+  delete g.layout.harnesses["caravel-analog"].submission.gpio;
+  flagged(g, "layout.harnesses.caravel-analog.submission.text[\"verilog/rtl/user_defines.v\"]", "error", /declares no gpio pad modes/);
+});
+
 test("files: not installed is a warning; a missing file is a warning that says to run setup", () => {
   const dir = mkdtempSync(join(tmpdir(), "latchworks-pdk-check-"));
   const cache = process.env.LATCHWORKS_CACHE;

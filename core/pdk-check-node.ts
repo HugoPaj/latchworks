@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { harnessFrameProblems } from "./harness.ts";
+import { gunzipSync } from "node:zlib";
+import { emptyLayoutProblems, harnessFrameProblems } from "./harness.ts";
 import type { Pdk } from "./pdk.ts";
 import { checkPdk, pdkCheckReport, pdkFileReferences, pathKey, stdCellNames, type PdkCheckReport, type PdkFinding } from "./pdk-check.ts";
 import { cacheRoot, listPdkIds, loadPdk, pdksDir, pluginPath, resourcesRoot, type LoadedPdk } from "./pdk-node.ts";
@@ -84,15 +85,28 @@ export function checkPdkPackage(file: string): PdkPackageCheck {
   // Each harness frame against its template, as setup compares them.
   for (const [id, h] of Object.entries(pdk.layout?.harnesses ?? {})) {
     const tpl = join(dataDir, "tech", h?.source?.file ?? "");
-    if (!h?.source?.file || !existsSync(tpl)) continue;
     let problems: string[] = [];
-    try {
-      problems = harnessFrameProblems(pdk, id, readFileSync(tpl, "utf8"));
-    } catch (e) {
-      problems = [(e as Error).message];
+    if (h?.source?.file && existsSync(tpl)) {
+      try {
+        problems = harnessFrameProblems(pdk, id, readFileSync(tpl, "utf8"));
+      } catch (e) {
+        problems = [(e as Error).message];
+      }
     }
     for (const p of problems.slice(0, 10)) findings.push({ severity: "error", path: `layout.harnesses${pathKey(id)}`, message: p.endsWith(".") ? p : `${p}.`, fix: "Copy the frame from the template again." });
     if (problems.length > 10) findings.push({ severity: "error", path: `layout.harnesses${pathKey(id)}`, message: `${problems.length - 10} more differences from the template.`, fix: "Copy the frame from the template again." });
+    // The frame against the shuttle's empty layout, as setup compares them.
+    const empty = h?.emptyLayout?.file ? join(dataDir, "tech", h.emptyLayout.file) : "";
+    if (!empty || !existsSync(empty)) continue;
+    let differ: string[] = [];
+    try {
+      const raw = readFileSync(empty);
+      differ = emptyLayoutProblems(pdk, id, new Uint8Array(raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw));
+    } catch (e) {
+      differ = [(e as Error).message];
+    }
+    for (const p of differ.slice(0, 10)) findings.push({ severity: "error", path: `layout.harnesses${pathKey(id)}.emptyLayout`, message: p.endsWith(".") ? p : `${p}.`, fix: "Copy the pins' reach and the extra pins from the empty layout again." });
+    if (differ.length > 10) findings.push({ severity: "error", path: `layout.harnesses${pathKey(id)}.emptyLayout`, message: `${differ.length - 10} more differences from the empty layout.`, fix: "Copy the pins' reach and the extra pins from the empty layout again." });
   }
   return { ...pdkCheckReport(pure.id, findings), file, dataDir, installed };
 }

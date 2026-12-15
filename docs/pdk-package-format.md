@@ -1015,7 +1015,8 @@ template file does, and names that file:
 | `tie` | Frame pins (names starting with one of `pins`) the shuttle wants tied to `net` when unused: each is wired to a bus joined to that net's stripe. The tied pins keep their pin shapes but carry no label, so the decks do not see one port under many names. |
 | `analogUsable` | How many analog pins the shuttle connects to pads: the first ones, wired in order without gaps. Left out, any of them may be wired. |
 | `forbiddenLayers` | Layers the shuttle keeps for itself (its power grid). |
-| `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix, the paths of the GDS, LEF, Verilog black box, project description and documentation (`{top}` stands for the top cell), the supplies' direction in the black box, the frame's clock pin (`clockPin`), and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{clockHz}`: the clock's frequency when the design wires `clockPin` (given, else the periodic source the cell's test bench drives that net with), else 0, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
+| `emptyLayout` | The shuttle's own empty layout of the area (GDSII, gzipped or not), which its precheck XORs with the design outside the outline: `file` below the installed `tech` folder and its pinned `url` (a `files` source installs it), `reach` (nm), how far past the outline it draws the metal of each frame pin that ends on the outline, `pins`, the pin shapes it draws that the template leaves out (on other layers; drawn like `pins`), and `source`, where the file comes from. Placing draws both (`framePins`: the pin and its label where the template puts them, the metal as the empty layout draws it), so the design is the empty layout there. Setup compares the frame with the file rectangle for rectangle (`emptyLayoutProblems`: every shape on a layer the frame uses, and any shape outside the outline) and fails on any difference. |
+| `submission` | What the shuttle's project repository takes (`core/harness-submission.ts`): the top cell's required name prefix (`topPrefix`, left out when `top` fixes the name), the paths of the GDS, LEF, Verilog black box, project description, documentation and LVS netlist (`files.spice`: a `.subckt` of the top cell with every frame pin a port, the core's nets under the pins' names, the layout's dummy transistors added, `harnessNetlist` in `core/tapeout.ts`; `{top}` stands for the top cell), the supplies' direction in the black box, the ports' order (`ports`, by bus or pin name, as the shuttle's wrapper lists them; the netlist's header has each bus's bits from the highest down, `harnessPortBits`), a Verilog macro the black box puts the supplies under (`powerGuard`), the pins the submission can configure (`wirable`, by name prefix: wiring any other frame pin is a `pins` problem), the pads' power-on modes (`gpio`: `{gpio:<n>}` in `text` is `wired` when the design wires one of `pads[n]`, else `unwired`; two pins of one pad on different nets is a `pins` problem), more files (`text`: path -> lines), the frame's clock pin (`clockPin`), and the description's and documentation's templates (`{top}`, `{title}`, `{author}`, `{description}`, `{analogPins}`, `{clockHz}`: the clock's frequency when the design wires `clockPin` (given, else the periodic source the cell's test bench drives that net with), else 0, `{pinTable}`, `{howToTest}`, `{externalHardware}`, `{pin:a|b}`: what the design uses the first wired of those pins for). |
 
 Placing draws the outline, every pin of the frame where the template puts it, the wiring of the
 chosen pins to the core and the core's supply pins under the template's names, and keeps the
@@ -1034,9 +1035,17 @@ SKY130 also declares `caravel-analog`, the Caravel harness's analog user project
 github.com/efabless/caravel at a pinned commit): `gpio_analog[17:0]` are the pins suggested for
 signals (they reach a GPIO pad; `io_analog[10:0]` go to bare pads with no ESD protection), the
 supplies `vccd1`/`vssd1` (1.8 V), `vdda1`/`vssa1` (3.3 V) and the second pairs are pins of the
-frame, and the top cell is `user_analog_project_wrapper`. It declares no `stripes`, `tie` or
-`submission`: export the GDS (`export --format gds`) into the shuttle's project repository and run
-its precheck there. A long wire from a pin to a bare gate is an antenna finding of the built-in
+frame, and the top cell is `user_analog_project_wrapper`. It declares no `stripes` or `tie`. Its
+`emptyLayout` is ChipFoundry's `user_analog_project_wrapper_empty.gds.gz` (caravel-lite at a pinned
+commit): each pin ending on the outline reaches 4 µm past it, and `io_analog[4:6]` are drawn on met4
+and met5 too. Its `submission` is the layout of caravel_user_project_analog: the GDS, LEF, the
+wrapper's black box (`verilog/rtl/user_analog_project_wrapper.v`, its ports in the wrapper's order,
+the supplies under `USE_POWER_PINS`), `verilog/rtl/user_defines.v` (a pad the design wires through
+`gpio_analog` or `gpio_noesd` is `GPIO_MODE_MGMT_STD_ANALOG`, every other one an input without pull;
+the `io_analog` pads are not configured), the LVS netlist `xschem/user_analog_project_wrapper.spice`,
+`lvs/user_analog_project_wrapper/lvs_config.json` and a README; only the analog pins may be wired
+(`wirable`). `node tools/cf-precheck.ts run <folder>` runs ChipFoundry's own precheck (mpw_precheck)
+on them. A long wire from a pin to a bare gate is an antenna finding of the built-in
 DRC; place the core beside that pin (`at`) or give the net a diode. GF180MCU declares no Caravel
 area: upstream has only the digital `user_project_wrapper` for it (no analog wrapper), whose
 supplies are multi-layer power rings a pin frame cannot hold, and the package lists no Caravel

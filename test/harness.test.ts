@@ -8,19 +8,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateLayoutFromCell, runDrc, runLvs, type LayoutCell } from "../core/layout.ts";
 import { addRectangle } from "../core/layout-edit.ts";
 import { checkHarnessWiring } from "../core/chip-ring.ts";
-import { harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
-import { harnessSubmissionProblems } from "../core/harness-submission.ts";
+import { emptyLayoutProblems, framePins, harnessCircuit, harnessCore, harnessesOf, harnessFrameProblems, harnessNote, parseDefPins, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { harnessPortBits, harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
 import { chipFinishing } from "../core/pad-ring.ts";
 import { runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { buildSignoffJob } from "../core/signoff.ts";
+import { readGds, writeGds } from "../core/gds.ts";
+import { buildTapeoutBundle, harnessNetlist } from "../core/tapeout.ts";
 import { layoutDummyDevices } from "../core/signoff-job.ts";
 import { postLayout, readProjectDir, runCli, writeProjectDir } from "../tools/cli.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -380,8 +383,10 @@ test("sky130: a core placed in the Caravel analog area is wired to the frame's s
   const L = placed.layout;
   assert.equal(L.name, "user_analog_project_wrapper", "the name the shuttle places the area by");
   assert.deepEqual(L.bbox, { x1: h.die[0], y1: h.die[1], x2: h.die[2], y2: h.die[3] });
-  assert.equal(L.pins.length, h.pins.length, "every place of every pin is drawn, and nothing else is a pin");
+  assert.equal(L.pins.length, h.pins.length + h.emptyLayout!.pins.length, "every place of every pin is drawn (the empty layout's own too), and nothing else is a pin");
   for (const d of h.pins) assert.ok(L.pins.some((p) => p.name === d.name && p.layer === d.layer && p.x1 === d.box[0] && p.y1 === d.box[1] && p.x2 === d.box[2] && p.y2 === d.box[3]), `${d.name} where the template puts it`);
+  // The pin metal is the shuttle's empty layout's: 4 µm past the outline where a pin ends on it.
+  for (const f of framePins(h)) assert.ok(L.shapes.some((x) => x.layer === f.layer && x.x1 === f.metal.x1 && x.y1 === f.metal.y1 && x.x2 === f.metal.x2 && x.y2 === f.metal.y2), `${f.name}'s metal as the empty layout draws it`);
   assert.deepEqual(L.harness!.connections, s.connections);
   assert.deepEqual(L.harness!.power, s.power);
   assert.equal(L.harness!.stripes, undefined);
@@ -457,6 +462,101 @@ test("sky130: the precheck holds a core in the Caravel area to Caravel, to its o
   // A shape past the frame's own pins is outside the area.
   const out = addRectangle(L, "MET4", { x1: h.die[2] + 4000, y1: 100_000, x2: h.die[2] + 6000, y2: 101_000 }).layout;
   assert.deepEqual(harnessSubmissionProblems({ ...out, bbox: L.bbox }, pdk).map((p) => p.id), ["outline"]);
+});
+
+test("sky130: the Caravel frame is the shuttle's empty layout, shape for shape, and a frame that is not fails", () => {
+  const pdk = withHarness[0];
+  const h = pdk.layout!.harnesses![CARAVEL];
+  const gz = readFileSync(join(ROOT, "test/fixtures/harness/sky130-user_analog_project_wrapper_empty.gds.gz"));
+  const lock = JSON.parse(readFileSync(join(ROOT, "pdks/sky130/sources.lock.json"), "utf8")) as Record<string, string>;
+  assert.equal(lock[h.emptyLayout!.url], createHash("sha256").update(gz).digest("hex"), "the fixture is the file the package pins");
+  const gds = new Uint8Array(gunzipSync(gz));
+  assert.deepEqual(emptyLayoutProblems(pdk, CARAVEL, gds), []);
+  assert.match(emptyLayoutProblems(pdk, CARAVEL, new Uint8Array(gz))[0], /gzipped/);
+  // Without the reach, every pin on the outline differs; without the extra pins, those are missing.
+  const short = structuredClone(pdk);
+  short.layout!.harnesses![CARAVEL].emptyLayout!.reach = 0;
+  const sp = emptyLayoutProblems(short, CARAVEL, gds);
+  assert.ok(sp.length === 80 && sp.some((p) => /drawn by the package, not in the empty layout/.test(p)) && sp.some((p) => /in the empty layout, not drawn by the package/.test(p)), sp.slice(0, 3).join("\n"));
+  const fewer = structuredClone(pdk);
+  fewer.layout!.harnesses![CARAVEL].emptyLayout!.pins.pop();
+  const fp = emptyLayoutProblems(fewer, CARAVEL, gds);
+  assert.equal(fp.length, 1, fp.join("\n"));
+  assert.match(fp[0], /^TOPMETAL1 .*in the empty layout, not drawn by the package$/);
+  // A triangle on a frame layer is no rectangle; a path on another layer counts only when it leaves the outline.
+  const withShapes = (extra: (top: ReturnType<typeof readGds>["cells"][number]) => void) => {
+    const lib = readGds(gds);
+    extra(lib.cells[0]);
+    return emptyLayoutProblems(pdk, CARAVEL, writeGds(lib));
+  };
+  const tri = withShapes((top) => (top.polygons ??= []).push({ layer: 70, datatype: 20, points: [[100_000, 100_000], [110_000, 100_000], [110_000, 110_000], [100_000, 100_000]] }));
+  assert.deepEqual(tri, ["a shape on MET4 that is not a rectangle: the frame draws rectangles only"]);
+  assert.deepEqual(withShapes((top) => (top.paths ??= []).push({ layer: 66, datatype: 20, width: 200, points: [[100_000, 100_000], [120_000, 100_000]] })), [], "a path inside the area on a layer the frame does not use");
+  assert.deepEqual(withShapes((top) => (top.paths ??= []).push({ layer: 66, datatype: 20, width: 200, points: [[100_000, -5_000], [120_000, -5_000]] })), ["a shape on POLY that is not a rectangle: the frame draws rectangles only"]);
+});
+
+test("sky130: a core in the Caravel area writes the analog project's files: wrapper, pad modes, LVS netlist and its config", () => {
+  const pdk = withHarness[0];
+  const { circuit, core } = inverter(pdk);
+  const h = pdk.layout!.harnesses![CARAVEL];
+  const L = placeInHarness(core, pdk, { harness: CARAVEL, ...suggestHarnessConnections(core, pdk, CARAVEL) }).layout;
+  // The black box: Caravel's own port order, the supplies under USE_POWER_PINS, each port once.
+  const v = harnessVerilogStub(h, L.name);
+  const ports = [...v.matchAll(/^\s+(input|output|inout)\s+wire\s+(?:\[(\d+):0\]\s+)?(\w+),?$/gm)].map((m) => `${m[1]} ${m[2] ?? ""} ${m[3]}`.replace(/\s+/g, " "));
+  assert.deepEqual(ports.slice(0, 9), ["inout vdda1", "inout vdda2", "inout vssa1", "inout vssa2", "inout vccd1", "inout vccd2", "inout vssd1", "inout vssd2", "input wb_clk_i"]);
+  assert.ok(ports.includes("input 127 la_oenb") && ports.includes("inout 17 gpio_analog") && ports.includes("inout 10 io_analog"), ports.join("\n"));
+  assert.deepEqual(ports.slice(-2), ["input user_clock2", "output 2 user_irq"]);
+  assert.equal(new Set(ports.map((p) => p.split(" ").pop())).size, ports.length, "a pin drawn at several places is one port");
+  assert.match(v, /module user_analog_project_wrapper \(\n`ifdef USE_POWER_PINS\n(.*,\n){8}`endif\n/);
+  assert.match(v, /output wire \[2:0\] user_irq\n\);/, "no comma after the last port");
+  // Every bit of every port, bus bits from the highest, in the netlist's header; the core's nets under the pins' names.
+  const bits = harnessPortBits(h);
+  assert.equal(bits.length, new Set(h.pins.map((p) => p.name)).size);
+  assert.deepEqual(bits.slice(bits.indexOf("gpio_analog[17]"), bits.indexOf("gpio_analog[17]") + 18), Array.from({ length: 18 }, (_, i) => `gpio_analog[${17 - i}]`));
+  const netlist = harnessNetlist(circuit, L, pdk);
+  assert.equal(/^\.subckt (\S+) (.*)$/m.exec(netlist)![1], "user_analog_project_wrapper");
+  assert.deepEqual(/^\.subckt \S+ (.*)$/m.exec(netlist)![1].split(" "), bits);
+  assert.match(netlist, /^XM1 gpio_analog\[1\] gpio_analog\[0\] vccd1 vccd1 sky130_fd_pr__pfet_01v8 /m);
+  // The bundle: the files caravel_user_project_analog lays out, at its paths.
+  const bundle = buildTapeoutBundle({ layout: L, pdk, shuttle: "caravel", circuit, project: "Inverter" });
+  const text = (p: string) => new TextDecoder().decode(bundle.files[p]);
+  for (const p of ["gds/user_analog_project_wrapper.gds", "lef/user_analog_project_wrapper.lef", "verilog/rtl/user_analog_project_wrapper.v", "verilog/rtl/user_defines.v", "xschem/user_analog_project_wrapper.spice", "lvs/user_analog_project_wrapper/lvs_config.json", "README.md"]) assert.ok(bundle.files[p], `${p} in ${Object.keys(bundle.files).join(", ")}`);
+  assert.equal(text("xschem/user_analog_project_wrapper.spice"), netlist);
+  // The pads the design wires (gpio_analog[0] and [1]: GPIO 7 and 8) are analog, every other one an input; io_analog's pads are not configured.
+  const modes = Object.fromEntries([...text("verilog/rtl/user_defines.v").matchAll(/^`define USER_CONFIG_GPIO_(\d+)_INIT\s+`(\w+)/gm)].map((m) => [Number(m[1]), m[2]]));
+  assert.deepEqual(Object.keys(modes).map(Number), [...Array.from({ length: 9 }, (_, i) => i + 5), ...Array.from({ length: 13 }, (_, i) => i + 25)]);
+  assert.equal(modes[7], "GPIO_MODE_MGMT_STD_ANALOG");
+  assert.equal(modes[8], "GPIO_MODE_MGMT_STD_ANALOG");
+  for (const n of [5, 9, 13, 25, 35, 37]) assert.match(modes[n], /^GPIO_MODE_MGMT_STD_(INPUT_NOPULL|OUTPUT)$/, `GPIO ${n}`);
+  assert.doesNotMatch(text("verilog/rtl/user_defines.v"), /\{gpio:/);
+  const cfg = JSON.parse(text("lvs/user_analog_project_wrapper/lvs_config.json")) as Record<string, unknown>;
+  assert.deepEqual(cfg.LVS_SPICE_FILES, ["$UPRJ_ROOT/xschem/user_analog_project_wrapper.spice"]);
+  assert.equal(cfg.LAYOUT_FILE, "$UPRJ_ROOT/gds/user_analog_project_wrapper.gds");
+  for (const val of Object.values(cfg).flat()) assert.ok(typeof val !== "string" || val.startsWith("$") || !val.includes("/"), `${val}: the precheck refuses an absolute path`);
+  // Without the schematic, the netlist is not written and a note says what to do.
+  const bare = harnessSubmission(L, pdk);
+  assert.equal(bare.files["xschem/user_analog_project_wrapper.spice"], undefined);
+  assert.match(bare.notes.join("\n"), /xschem\/user_analog_project_wrapper\.spice was not written.*export --format tapeout/);
+
+  // A digital pin the bundle cannot configure, and two pins of one pad on different nets, are found before anything is written.
+  const digital = placeInHarness(core, pdk, { harness: CARAVEL, connections: { "io_in[3]": "in", "gpio_analog[1]": "out" }, power: { vccd1: "vdd", vssd1: "0" } }).layout;
+  const dp = harnessSubmissionProblems(digital, pdk);
+  assert.deepEqual(dp.map((p) => p.id), ["pins"]);
+  assert.match(dp[0].message, /^io_in\[3\] is wired, but the submission sets up only gpio_analog, gpio_noesd, io_analog, io_clamp_high, io_clamp_low.*Wire the core to those pins instead/);
+  const shorted = placeInHarness(core, pdk, { harness: CARAVEL, connections: { "gpio_analog[0]": "in", "gpio_noesd[0]": "out" }, power: { vccd1: "vdd", vssd1: "0" } }).layout;
+  const sp = harnessSubmissionProblems(shorted, pdk);
+  assert.deepEqual(sp.map((p) => p.id), ["pins"]);
+  assert.match(sp[0].message, /gpio_analog\[0\] and gpio_noesd\[0\] reach the same pad \(7\) but are wired to different nets \(in, out\)/);
+  assert.throws(() => harnessSubmission(shorted, pdk), /would be rejected/);
+
+  // The layout's dummy transistors are in the netlist the shuttle's LVS compares, on the frame's ground.
+  const dummied = generateLayoutFromCell(circuit, { pdk }, { addDummies: true });
+  const DL = placeInHarness(dummied, pdk, { harness: CARAVEL, ...suggestHarnessConnections(dummied, pdk, CARAVEL) }).layout;
+  const dn = harnessNetlist(circuit, DL, pdk);
+  const nmosDummies = [...dn.matchAll(/^XLWDUMMY\d+ (\S+) (\S+) (\S+) (\S+) sky130_fd_pr__nfet_01v8 /gm)];
+  assert.ok(nmosDummies.length > 0, dn);
+  for (const m of nmosDummies) assert.deepEqual(m.slice(1), ["vssd1", "vssd1", "vssd1", "vssd1"], m[0]);
+  assert.equal(new TextDecoder().decode(buildTapeoutBundle({ layout: DL, pdk, shuttle: "caravel", circuit, project: "Inverter" }).files["xschem/user_analog_project_wrapper.spice"]), dn);
 });
 
 test("cli harness --harness caravel-analog: places with the frame's supplies, saves and removes", async () => {

@@ -657,6 +657,16 @@ export interface PdkHarness {
   top?: string;
   /** What the shuttle's project repository takes, written by `harnessSubmission` (`core/harness-submission.ts`). */
   submission?: PdkHarnessSubmission;
+  /**
+   * The shuttle's own empty layout of the area, which its precheck compares with the design outside
+   * the outline (an XOR): the file (below the installed tech folder, pinned like `source`), how far
+   * past the outline it draws the metal of each frame pin that ends on the outline (`reach`, nm), and
+   * the pin shapes it draws that the template leaves out (`pins`: on other layers), and where the file
+ * comes from (`source`). Placing draws
+   * both, so the layout is the empty one there; setup holds the package to the file
+   * (`emptyLayoutProblems` in core/harness.ts).
+   */
+  emptyLayout?: { file: string; url: string; reach: number; pins: PdkHarness["pins"]; source: string };
 }
 
 /**
@@ -667,12 +677,36 @@ export interface PdkHarness {
  * when none); values are escaped for a double-quoted YAML string.
  */
 export interface PdkHarnessSubmission {
-  /** The top cell's name starts with this, and holds only letters, digits and "_". */
-  topPrefix: string;
-  /** Repository paths of the layout (GDSII), its abstract (LEF), the Verilog black box and the project description. */
-  files: { gds: string; lef: string; verilog: string; info?: string; doc?: string };
+  /** The top cell's name starts with this, and holds only letters, digits and "_" (left out when the harness fixes the name, `top`). */
+  topPrefix?: string;
+  /**
+   * Repository paths of the layout (GDSII), its abstract (LEF), the Verilog black box, the project
+   * description, the documentation, and the schematic netlist the shuttle's LVS compares the layout
+   * with (`spice`: a `.subckt` of the top cell with every frame pin as a port, in `ports` order).
+   */
+  files: { gds: string; lef: string; verilog: string; info?: string; doc?: string; spice?: string };
   /** Direction of the supply ports in the Verilog black box. */
   supplyDirection: "input" | "inout";
+  /**
+   * The order of the black box's and the netlist's ports, by bus or pin name (a bus's bits from the
+   * highest down), as the shuttle's own empty wrapper lists them; left out, the frame's order.
+   */
+  ports?: string[];
+  /** A Verilog macro the black box puts the supply ports under (`ifdef`), as the shuttle's wrapper does. */
+  powerGuard?: string;
+  /**
+   * Pins the submission can configure, by name prefix: wiring any other frame pin is a problem
+   * (Caravel's digital GPIO controls need a mode and drivers the bundle does not write).
+   */
+  wirable?: string[];
+  /**
+   * The pads' modes for `{gpio:<n>}` in `text` (pad number n): `wired` when the design wires one of
+   * the frame pins `pads[n]` lists, else `unwired`. Two of one pad's pins wired to different nets is
+   * a problem (the pad joins them).
+   */
+  gpio?: { wired: string; unwired: string; pads: Record<string, string[]> };
+  /** More files the repository takes: path -> lines, with the placeholders above and `{gpio:<n>}`. */
+  text?: Record<string, string[]>;
   /** The frame's clock pin, whose frequency `{clockHz}` gives when the design wires it. */
   clockPin?: string;
   /** The project description file's lines (`files.info`), with the placeholders above. */

@@ -736,7 +736,10 @@ wired to, pins may reach past the outline, `source.snap` rounds the template's c
 (pins placed with their orientation, layer names mapped through `layout.layers[*].name`),
 `harnessFrameProblems` compares it with the declared frame (setup downloads the file, pinned in
 `sources.lock.json`, and fails on any difference; `test/fixtures/harness` holds copies),
-`suggestHarnessConnections` wires the core's signal ports to the analog pins, and
+`emptyLayoutProblems` compares the frame as drawn (`framePins`: each pin's metal reaching
+`emptyLayout.reach` past the outline where it ends on it, plus `emptyLayout.pins`) with the shuttle's
+own empty layout, which its precheck XORs the design with (Caravel's `user_analog_project_wrapper_empty`;
+setup checks it the same way), `suggestHarnessConnections` wires the core's signal ports to the analog pins, and
 `placeInHarness` draws the outline, every frame pin, the wiring (the pad ring's router:
 `routeHookups`, `checkRouteWires` in `core/pad-ring-route.ts`) and the core's supply pins under
 the template's names, with `LayoutCell.harness` holding the choice (the core is placed flipped top
@@ -771,7 +774,17 @@ brought out one metal up) are named with the macro and the `--max-layer` to hard
 `clockMHz`; a use for a pin the design does not wire is refused, `pinUsesProblem`, and a refused export
 removes the output folder it made); a harnessed layout goes to its harness's shuttle by
 default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
-`gpio_analog` pins are INOUT). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
+`gpio_analog` pins are INOUT). A submission may also name the wrapper's port order (`ports`, a
+`powerGuard` for the supplies), an LVS netlist (`files.spice`: `harnessNetlist` in `core/tapeout.ts`,
+every frame pin a port in that order, `harnessPortBits`, the layout's dummies added), the pins it can configure (`wirable`) and
+files from templates (`text`, with each pad's mode as `{gpio:<n>}` from `gpio`); SKY130's
+`caravel-analog` writes caravel_user_project_analog's layout that way (user_defines.v, the xschem
+netlist, lvs_config.json), and the bundle's `notes` say what it left out. `tools/cf-precheck.ts`
+installs ChipFoundry's precheck (mpw_precheck at a pinned commit with its open_pdks build; `setup`,
+into `<cache>/cf-precheck`, `LATCHWORKS_CF_PRECHECK` moves it) and runs it on such a folder
+(`run <folder> [--magic-drc]`; magic, klayout, netgen and cvc_rv from PATH,
+`LATCHWORKS_CF_PRECHECK_PATH` prepends a folder; the golden wrapper is the package's `emptyLayout`;
+the run works on a copy, and a failed one keeps its logs in `<folder>-precheck`). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
 pinned PDKs (`setup`, into `<cache>/tt-precheck`, `LATCHWORKS_TT_PRECHECK` moves it) and runs it
 on a submission folder as Tiny Tapeout's action stages it (`run <folder> --pdk <id>`; Magic and
 KLayout from PATH, `LATCHWORKS_TT_PRECHECK_PATH` prepends a folder); a failed run keeps the
@@ -786,7 +799,11 @@ round fail LVS); `test/harness-submission.test.ts` (stripes, tie-offs, each reje
 the bundle, the CLI) and `test/tt-precheck-engine.test.ts` (in `npm run test:engine`: the harnessed
 inverter passes Tiny Tapeout's precheck on both packages; no stripes, a top cell other than
 info.yaml's and a Metal5 shape fail it; skipped unless installed, unless
-`LATCHWORKS_TT_PRECHECK_REQUIRED=1`).
+`LATCHWORKS_TT_PRECHECK_REQUIRED=1`), and `test/cf-precheck-engine.test.ts` (in `npm run test:engine`:
+the inverter in Caravel's analog area passes ChipFoundry's precheck, LVS included; the frame without
+the empty layout's pin metal fails the XOR, a netlist with input and output swapped fails LVS and a
+wired pad in the invalid mode fails the GPIO defines; skipped unless installed, unless
+`LATCHWORKS_CF_PRECHECK_REQUIRED=1`).
 
 The tapeout netlist (`circuitToSpiceSubckt` in `core/tapeout.ts`, `spice/<top>.spice` in the
 bundle) is what LVS compares the GDS with: the chip circuit (`chipCircuit`: the testbench left out

@@ -192,7 +192,7 @@ export const exportTools: ToolDef[] = [
     const path = safeExportPath(dir, bundle.zipName);
     writeFileSync(path, bundle.zipBytes);
     const files = Object.keys(unpackZip(bundle.zipBytes));
-    return { json: { cell: cell.name, zip: path, bytes: bundle.zipBytes.length, sha256: sha256Hex(bundle.zipBytes), shuttle: bundle.manifest.shuttle.id, dieArea: bundle.manifest.dieArea, precheck: { pass: bundle.precheck.pass, summary: bundle.precheck.summary, items: bundle.precheck.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, drc: drc.length, lvsClean: lvs.clean, files } };
+    return { json: { cell: cell.name, zip: path, bytes: bundle.zipBytes.length, sha256: sha256Hex(bundle.zipBytes), shuttle: bundle.manifest.shuttle.id, dieArea: bundle.manifest.dieArea, precheck: { pass: bundle.precheck.pass, summary: bundle.precheck.summary, items: bundle.precheck.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, drc: drc.length, lvsClean: lvs.clean, files, ...(bundle.notes.length ? { notes: bundle.notes } : {}) } };
   }),
   defTool("export_design", (server, a) => {
     const format = String(a.format ?? "");

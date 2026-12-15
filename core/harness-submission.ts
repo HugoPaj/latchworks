@@ -10,6 +10,7 @@ import { exportGds } from "./layout-gds.ts";
 import { layerLabel, METAL_STACK, type Box, type LayerName, type LayoutCell } from "./layout-types.ts";
 import { generateLef, type LefDirection } from "./macro-char.ts";
 import type { Circuit } from "./netlist.ts";
+import { framePins } from "./harness.ts";
 import type { Pdk, PdkHarness } from "./pdk.ts";
 
 export interface SubmissionOptions {
@@ -28,6 +29,12 @@ export interface SubmissionOptions {
    */
   clockHz?: number;
   circuit?: Pick<Circuit, "instances">;
+  /**
+   * The schematic netlist the shuttle's LVS compares the layout with, for `files.spice`: a `.subckt`
+   * of the top cell whose ports are `harnessPorts` (the caller writes it from the cell's circuit,
+   * `harnessNetlist` in core/tapeout.ts). Left out, the file is not written and a note says so.
+   */
+  netlist?: string;
 }
 
 /** The frequency (Hz) of the periodic source driving `net` in `circuit` (a pulse's 1 / period, a sine's), else undefined. */
@@ -45,11 +52,13 @@ export interface HarnessSubmission {
   /** Repository path -> contents. */
   files: Record<string, string | Uint8Array>;
   /** The paths of the layout, abstract and black box (the shuttle's precheck reads them side by side). */
-  paths: { gds: string; lef: string; verilog: string; info?: string; doc?: string };
+  paths: { gds: string; lef: string; verilog: string; info?: string; doc?: string; spice?: string };
+  /** What was left out, and what to do about it. */
+  notes: string[];
 }
 
 export interface SubmissionProblem {
-  id: "name" | "stripes" | "analog" | "layers" | "tie" | "cells" | "outline" | "format";
+  id: "name" | "stripes" | "analog" | "layers" | "tie" | "cells" | "outline" | "format" | "pins";
   message: string;
 }
 
@@ -89,7 +98,7 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   if (h.top && top !== h.top) {
     out.push({ id: "name", message: `The top cell is called "${top}"; the shuttle places the area by the name ${h.top}. Place the core in the harness again (it names the top cell), or export with --top ${h.top}.` });
   }
-  if (sub && (!top.startsWith(sub.topPrefix) || !TOP_CHARS.test(top) || top === sub.topPrefix)) {
+  if (sub?.topPrefix && (!top.startsWith(sub.topPrefix) || !TOP_CHARS.test(top) || top === sub.topPrefix)) {
     out.push({ id: "name", message: `The top cell is called "${top}"; the shuttle takes a name that starts with ${sub.topPrefix} and holds only letters, digits and "_". Give it one (export with --top ${sub.topPrefix}<name>, or rename the layout), then export again.` });
   }
   const die = layout.bbox;
@@ -105,6 +114,17 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
       const bad = own.filter((q) => !good.includes(q));
       if (good.length && bad.length) out.push({ id: "stripes", message: `${p.net} also has ${bad.length} pin${bad.length > 1 ? "s" : ""} that ${bad.length > 1 ? "are" : "is"} not a stripe the shuttle accepts (on ${layerLabel(bad[0].layer, pdk)} near ${(bad[0].x1 / 1000).toFixed(2)}, ${(bad[0].y1 / 1000).toFixed(2)} µm). Remove ${bad.length > 1 ? "them" : "it"}, then export again.` });
     }
+  }
+  // Pins the submission does not configure (a digital GPIO control needs a pad mode and drivers it does not write).
+  if (sub?.wirable) {
+    const other = Object.keys(layout.harness.connections).filter((p) => !sub.wirable!.some((pre) => p.startsWith(pre)));
+    if (other.length) out.push({ id: "pins", message: `${other.join(", ")} ${other.length > 1 ? "are" : "is"} wired, but the submission sets up only ${sub.wirable.map((w) => w.replace(/\[$/, "")).join(", ")}: a digital pad pin needs a pad mode and drivers on its output and enable that it does not write. Wire the core to those pins instead, then place it in the harness again.` });
+  }
+  // Two pins of one pad wired to different nets: the pad joins them.
+  for (const [pad, list] of Object.entries(sub?.gpio?.pads ?? {})) {
+    const on = list.filter((p) => layout.harness!.connections[p]);
+    const nets = new Set(on.map((p) => layout.harness!.connections[p]));
+    if (nets.size > 1) out.push({ id: "pins", message: `${on.join(" and ")} reach the same pad (${pad}) but are wired to different nets (${[...nets].join(", ")}), which the pad would short. Wire one of them, then place the core in the harness again.` });
   }
   const wired = wiredAnalog(layout, h);
   const usable = h.analogUsable;
@@ -152,7 +172,7 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
   if (badNames.length) out.push({ id: "cells", message: `Cell name${badNames.length > 1 ? "s" : ""} ${badNames.join(", ")} hold characters the foundry does not take (only letters, digits, "_", "$" and "-"). Rename ${badNames.length > 1 ? "them" : "it"}, then export again.` });
   const d = h.die;
   // The area, with the frame's own pins where the template draws them past the outline.
-  const area: Box = bboxOf([{ x1: d[0], y1: d[1], x2: d[2], y2: d[3] }, ...h.pins.map((p) => ({ x1: p.box[0], y1: p.box[1], x2: p.box[2], y2: p.box[3] }))]);
+  const area: Box = bboxOf([{ x1: d[0], y1: d[1], x2: d[2], y2: d[3] }, ...framePins(h).map((p) => p.metal)]);
   const drawn: Box[] = [...flat.shapes.filter((x) => x.layer !== "BOUNDARY"), ...flat.pins];
   const fb = drawn.length ? bboxOf(drawn) : flat.bbox;
   if (fb.x1 < area.x1 || fb.y1 < area.y1 || fb.x2 > area.x2 || fb.y2 > area.y2) out.push({ id: "outline", message: `Shapes reach outside the ${h.label} (${(fb.x1 / 1000).toFixed(2)}, ${(fb.y1 / 1000).toFixed(2)})–(${(fb.x2 / 1000).toFixed(2)}, ${(fb.y2 / 1000).toFixed(2)}) µm. Place the core in the harness again, then export again.` });
@@ -162,30 +182,66 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
 /** A value in a double-quoted YAML string (and safe in Markdown). */
 const yamlText = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]+/g, " ");
 
-/** The Verilog black box of the frame: the supplies, then each bus or single pin in the frame's order, with its direction. */
-export function harnessVerilogStub(h: PdkHarness, top: string): string {
-  const sub = h.submission;
+/** A port of the frame's black box: a supply, a single pin or a bus (`width` bits, the highest first). */
+export interface HarnessPort {
+  name: string;
+  direction: "input" | "output" | "inout";
+  /** Bits of a bus; 0 for a single pin. */
+  width: number;
+  supply?: "power" | "ground";
+}
+
+/**
+ * The frame's ports in the shuttle's order: the submission's `ports` when it lists them (any it
+ * leaves out follow), else the supplies (grounds first), then each bus or single pin in the frame's
+ * order with the dedicated pins of Tiny Tapeout's stub first.
+ */
+export function harnessPorts(h: PdkHarness): HarnessPort[] {
+  const supply = new Map(h.power.map((p) => [p.net, p.use]));
   const order: string[] = [];
-  const buses = new Map<string, { dir: string; width: number }>();
+  const buses = new Map<string, HarnessPort>();
+  for (const p of h.power) if (!buses.has(p.net)) { order.push(p.net); buses.set(p.net, { name: p.net, direction: h.submission?.supplyDirection ?? "inout", width: 0, supply: p.use }); }
   for (const p of h.pins) {
     const m = /^(.+)\[(\d+)\]$/.exec(p.name);
     const base = m ? m[1] : p.name;
+    if (supply.has(base)) continue;
     const prev = buses.get(base);
     if (!prev) order.push(base);
-    buses.set(base, { dir: p.direction, width: Math.max(prev?.width ?? 0, m ? Number(m[2]) + 1 : 0) });
+    buses.set(base, { name: base, direction: p.direction, width: Math.max(prev?.width ?? 0, m ? Number(m[2]) + 1 : 0) });
   }
-  // The shuttle's stub lists the dedicated pins in this order; any other frame pin follows.
-  const preferred = ["ui_in", "uo_out", "uio_in", "uio_out", "uio_oe", "ua", "ena", "clk", "rst_n"];
-  order.sort((a, b) => (preferred.indexOf(a) < 0 ? 99 : preferred.indexOf(a)) - (preferred.indexOf(b) < 0 ? 99 : preferred.indexOf(b)));
-  const supplies = [...h.power].sort((a, b) => (a.use === "ground" ? 0 : 1) - (b.use === "ground" ? 0 : 1));
-  const lines = [
-    ...supplies.map((p) => `    ${(sub?.supplyDirection ?? "inout").padEnd(6)} wire       ${p.net}`),
-    ...order.map((n) => {
-      const b = buses.get(n)!;
-      const dir = b.dir === "input" ? "input " : b.dir === "output" ? "output" : "inout ";
-      return `    ${dir} wire ${b.width ? `[${b.width - 1}:0]`.padEnd(5) : "     "} ${n}`;
-    }),
-  ];
+  const listed = h.submission?.ports;
+  const rank = (n: string): number => {
+    if (listed) { const i = listed.indexOf(n); return i < 0 ? listed.length + order.indexOf(n) : i; }
+    if (supply.has(n)) return supply.get(n) === "ground" ? -2 : -1;
+    // The shuttle's stub lists the dedicated pins in this order; any other frame pin follows.
+    const i = ["ui_in", "uo_out", "uio_in", "uio_out", "uio_oe", "ua", "ena", "clk", "rst_n"].indexOf(n);
+    return i < 0 ? 99 : i;
+  };
+  return order.map((n, i) => ({ n, i })).sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i).map(({ n }) => buses.get(n)!);
+}
+
+/** Every port bit of the frame in `harnessPorts` order, as the netlist names them (`gpio_analog[17]` … `gpio_analog[0]`). */
+export function harnessPortBits(h: PdkHarness): string[] {
+  return harnessPorts(h).flatMap((p) => (p.width ? Array.from({ length: p.width }, (_, i) => `${p.name}[${p.width - 1 - i}]`) : [p.name]));
+}
+
+/** The Verilog black box of the frame: each supply, bus or single pin in `harnessPorts` order, with its direction. */
+export function harnessVerilogStub(h: PdkHarness, top: string): string {
+  const guard = h.submission?.powerGuard;
+  const ports = harnessPorts(h);
+  const lines = ports.map((b, i) => {
+    const dir = b.direction === "input" ? "input " : b.direction === "output" ? "output" : "inout ";
+    const comma = i < ports.length - 1 ? "," : "";
+    return { supply: !!b.supply, text: `    ${dir} wire ${b.width ? `[${b.width - 1}:0]`.padEnd(5) : "     "} ${b.name}${comma}` };
+  });
+  // Under the guard the supplies come first, as the shuttle's wrapper lists them.
+  const body: string[] = [];
+  if (guard && lines.some((l) => l.supply) && lines.some((l) => !l.supply)) {
+    const plain = lines.filter((l) => !l.supply).map((l) => l.text);
+    const supplies = lines.filter((l) => l.supply).map((l) => (l.text.endsWith(",") ? l.text : `${l.text},`));
+    plain[plain.length - 1] = plain[plain.length - 1].replace(/,$/, "");
+    body.push(`\`ifdef ${guard}`, ...supplies, "`endif", ...plain);
+  } else body.push(...lines.map((l) => l.text));
   return [
     "/*",
     ` * ${top}: black box of the layout (written by Latchworks).`,
@@ -195,7 +251,7 @@ export function harnessVerilogStub(h: PdkHarness, top: string): string {
     "`default_nettype none",
     "",
     `module ${top} (`,
-    lines.map((l, i) => (i < lines.length - 1 ? `${l},` : l)).join("\n"),
+    ...body,
     ");",
     "",
     "endmodule",
@@ -280,7 +336,19 @@ export function harnessSubmission(layout: LayoutCell, pdk: Pdk, opts: Submission
   };
   if (paths.info && sub.info) files[paths.info] = fill(sub.info, vars, uses);
   if (paths.doc && sub.doc) files[paths.doc] = fill(sub.doc, { ...vars, description: opts.description ?? vars.description }, uses);
-  return { top, files, paths };
+  const notes: string[] = [];
+  if (paths.spice) {
+    if (opts.netlist) files[paths.spice] = opts.netlist;
+    else notes.push(`${paths.spice} was not written: the shuttle's LVS compares the layout with it. Export from the project (export --format tapeout) so the cell's schematic is written there.`);
+  }
+  // Each pad's mode: the wired one when the design wires a pin of that pad.
+  const gpio = (n: string): string => {
+    const g = sub.gpio;
+    if (!g) return `{gpio:${n}}`;
+    return (g.pads[n] ?? []).some((p) => layout.harness!.connections[p]) ? g.wired : g.unwired;
+  };
+  for (const [path, lines] of Object.entries(sub.text ?? {})) files[path.replace(/\{top\}/g, top)] = fill(lines, vars, uses).replace(/\{gpio:(\w+)\}/g, (_, n: string) => gpio(n));
+  return { top, files, paths, notes };
 }
 
 /** Whether a package device's layout (its `layout.devices` entry: a MIM capacitor's plates, a coil's metals) is drawn on `layer`. */

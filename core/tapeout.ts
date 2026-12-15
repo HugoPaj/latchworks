@@ -5,7 +5,7 @@
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
 import { chipCircuit } from "./chip-parts.ts";
-import { harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
+import { harnessPortBits, harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { harnessCircuit, harnessCore } from "./harness.ts";
 import { chipCore, padNetlistFiles, padRingCircuit } from "./pad-ring.ts";
 import { klayoutElementNetlist, klayoutLvsSchematicNetlist, layoutDummyDevices } from "./signoff-job.ts";
@@ -301,6 +301,8 @@ export interface TapeoutBundleResult {
   markdownReport: string;
   /** Suggested file name of the ZIP. */
   zipName: string;
+  /** What the shuttle's files left out and what to do (a harness submission without its LVS netlist). */
+  notes: string[];
 }
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_") || "design";
@@ -323,6 +325,22 @@ export function circuitToSpiceSubckt(circuit: Circuit, pdk: Pdk, ports: string[]
   const body = first >= 0 && last >= first ? lines.slice(first, last + 1) : [];
   const globalGround = circuit.ground !== "0" ? [`* ground net "${circuit.ground}" is node 0`] : [];
   return [`* ${safe(name)}: schematic netlist (Latchworks) | PDK ${pdk.id} ${pdk.version}`, `* Device models: include the ${pdk.manifest.name} model library before this file.`, ...globalGround, ...body, ""].join("\n");
+}
+
+/**
+ * The schematic netlist of a core in a shuttle harness, as the shuttle's LVS compares the whole area
+ * with: a `.subckt` named like the layout's top cell whose ports are every pin of the frame in the
+ * shuttle's order (`harnessPortBits`), the core's nets under the names of the pins they are wired to
+ * (`harnessCircuit`), the layout's dummy transistors added (`layoutDummyDevices`), and the frame's
+ * other pins left open, as the layout leaves them.
+ */
+export function harnessNetlist(circuit: Circuit, layout: LayoutCell, pdk: Pdk): string {
+  const h = layout.harness ? pdk.layout?.harnesses?.[layout.harness.id] : undefined;
+  if (!h) throw new Error(`${layout.name} is in no shuttle harness: place it in one first (harness tool).`);
+  // The layout's dummy transistors are devices the shuttle's extraction finds, so the schematic has them too.
+  const named = harnessCircuit(chipCircuit(circuit), layout);
+  const dummies = layoutDummyDevices(named, layout, pdk);
+  return circuitToSpiceSubckt(dummies.length ? { ...named, instances: [...named.instances, ...dummies] } : named, pdk, harnessPortBits(h), layout.name);
 }
 
 /**
@@ -546,9 +564,11 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     powerNets: input.lefOptions?.powerNets ?? [...new Set([pwr, ...framePower("power"), ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "POWER")])],
     groundNets: input.lefOptions?.groundNets ?? [...new Set([gnd, ...framePower("ground"), ...layout.pins.map((p) => p.name).filter((n) => guessPin(n).use === "GROUND")])],
   };
-  // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its paths.
-  const sub = layout.harness && pdk.layout?.harnesses?.[layout.harness.id]?.submission && !harnessSubmissionProblems(layout, pdk).length
-    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}), ...(input.clockHz !== undefined ? { clockHz: input.clockHz } : {}), ...(input.circuit || input.benchSources?.length ? { circuit: { instances: [...(input.circuit?.instances ?? []), ...(input.benchSources ?? [])] } } : {}) })
+  // A core in a shuttle harness whose package declares the shuttle's repository: its files, at its
+  // paths, with the netlist the shuttle's LVS compares the layout with when it takes one.
+  const netlist = frame?.submission?.files.spice && input.circuit ? harnessNetlist(input.circuit, layout, pdk) : undefined;
+  const sub = layout.harness && frame?.submission && !harnessSubmissionProblems(layout, pdk).length
+    ? harnessSubmission(layout, pdk, { top: layout.name, title: input.project ?? layout.name, ...(netlist ? { netlist } : {}), ...(input.author ? { author: input.author } : {}), ...(input.description ? { description: input.description } : {}), ...(input.pinUses ? { pins: input.pinUses } : {}), ...(input.clockHz !== undefined ? { clockHz: input.clockHz } : {}), ...(input.circuit || input.benchSources?.length ? { circuit: { instances: [...(input.circuit?.instances ?? []), ...(input.benchSources ?? [])] } } : {}) })
     : null;
   if (sub) {
     for (const [path, content] of Object.entries(sub.files)) {
@@ -643,5 +663,5 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
   put("manifest.json", "manifest", JSON.stringify(manifest, null, 2) + "\n");
   const mtime = new Date(ts);
   const zipBytes = packZip(files, { mtime: Number.isNaN(mtime.getTime()) ? undefined : mtime });
-  return { files, zipBytes, manifest, precheck, htmlDatasheet: html, markdownReport: md, zipName: `${name}_${template.id}_${pdk.id}_tapeout.zip` };
+  return { files, zipBytes, manifest, precheck, htmlDatasheet: html, markdownReport: md, zipName: `${name}_${template.id}_${pdk.id}_tapeout.zip`, notes: sub?.notes ?? [] };
 }
