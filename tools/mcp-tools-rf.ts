@@ -6,6 +6,7 @@
 // (FastHenry-fitted when FastHenry ran; its resistors make thermal noise) as an imported
 // subcircuit block, or the S-parameter fit as an `sparam` block.
 
+import { coreForWrapper, wrapperName } from "../core/layout-core.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { patchProject, type PatchOp } from "../core/agent-ops.ts";
 import { buildEmJob, emTouchstoneToCellModel, parseFastHenryImpedance, EM_SOLVERS, type EmSolver } from "../core/em-extract.ts";
@@ -90,7 +91,9 @@ export const rfTools: ToolDef[] = [
       };
       let r;
       try {
-        r = generateRfProbeFrame(here, t.pdk, o);
+        const inner = coreForWrapper(here, "RF probe frame");
+        if (!inner) throw new ToolError(`${cell.name} is placed in a ${wrapperName(here)}. Take the core out first (${here.chip ? "pad_ring" : "harness"} op=remove), then frame it.`);
+        r = generateRfProbeFrame(inner, t.pdk, o);
       } catch (e) {
         throw new ToolError((e as Error).message);
       }

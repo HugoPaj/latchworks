@@ -224,6 +224,7 @@ export function placeInHarness(core: LayoutCell, pdk: Pdk, opts: HarnessOptions)
   const h = harnessOf(pdk, opts.harness);
   if (core.chip) throw new Error(`${core.name} is a chip with a pad ring. Remove its pad ring first (the shuttle provides the pads), then place the core in the harness.`);
   if (core.harness) throw new Error(`${core.name} is already placed in a harness. Take the core out first, then place it again.`);
+  if (core.rfProbe) throw new Error(`${core.name} has an RF probe frame. Remove it first (RF Probe Frame → Remove), then place the core in the harness.`);
   const rules = deriveRules(pdk);
   // A core composed in rows of blocks (maxWidth, blockRows, a macro): its pins are on its N and S edges only.
   const onNs = (q: LayoutPin) => q.y1 <= core.bbox.y1 + 2 * rules.lambda || q.y2 >= core.bbox.y2 - 2 * rules.lambda;

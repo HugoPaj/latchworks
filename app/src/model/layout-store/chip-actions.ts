@@ -7,7 +7,7 @@ import { placementBeside, placeSubcell } from "../../../../core/layout-hierarchy
 import { dieAround } from "../../../../core/density.ts";
 import { addFill as addFillCore, removeFill as removeFillCore } from "../../../../core/fill.ts";
 import { harnessCore, placeInHarness as placeInHarnessCore, type HarnessOptions } from "../../../../core/harness.ts";
-import { chipCore, generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, generateRfProbeFrame as generateRfProbeFrameCore, removeRfProbeFrame as removeRfProbeFrameCore, type PadRingOptions, type RfProbeFrameOptions } from "../../../../core/pad-ring.ts";
+import { generatePadRing as generatePadRingCore, removePadRing as removePadRingCore, generateRfProbeFrame as generateRfProbeFrameCore, removeRfProbeFrame as removeRfProbeFrameCore, type PadRingOptions, type RfProbeFrameOptions } from "../../../../core/pad-ring.ts";
 import { defaultChipMode } from "../../ui/pad-ring-view.ts";
 import { buildRfCell, type RfCellRequest } from "../rf-layout.ts";
 import { actions, currentCell } from "../../store.ts";
@@ -15,6 +15,7 @@ import { get, set } from "./state.ts";
 import { currentLayout } from "./project-sync.ts";
 import { applyEdit, fail, putLayout, schematicCircuit } from "./helpers.ts";
 import { layoutActions } from "../layout-store.ts";
+import { coreForWrapper } from "../../../../core/layout-core.ts";
 
 export const chipActions = {
   /**
@@ -87,7 +88,9 @@ export const chipActions = {
     }
     let message = "";
     const ok = applyEdit((l) => {
-      const r = generatePadRingCore(l.rfProbe ? removeRfProbeFrameCore(l) : chipCore(l), pdk, opts);
+      const core = coreForWrapper(l, "pad ring");
+      if (!core) throw new Error(`This layout is placed in the ${l.harness?.label ?? "harness"}. Take the core out first (Pad Ring, Shuttle Harness, Remove), then put the pad ring around it.`);
+      const r = generatePadRingCore(core, pdk, opts);
       const d = r.die;
       message = [`Pad ring: ${(d.x2 - d.x1) / 1000} × ${(d.y2 - d.y1) / 1000} µm die, ${r.layout.chip?.pads.length ?? 0} pads${r.layout.chip?.sealRing ? " and a seal ring" : ""}. Run DRC and LVS (Verify), then the foundry decks.`, ...r.notes].join(" ");
       return r.layout;
@@ -127,8 +130,9 @@ export const chipActions = {
     }
     let message = "";
     const ok = applyEdit((l) => {
-      if (l.chip) throw new Error("This layout has a pad ring, and the shuttle provides the pads. Remove the pad ring first (Pad Ring, Remove), then place the core in the harness.");
-      const core = addSupplyPins(harnessCore(l.rfProbe ? removeRfProbeFrameCore(l) : l), supplyNets(circuit)).layout;
+      const inner = coreForWrapper(l, "harness");
+      if (!inner) throw new Error("This layout has a pad ring, and the shuttle provides the pads. Remove the pad ring first (Pad Ring, Remove), then place the core in the harness.");
+      const core = addSupplyPins(inner, supplyNets(circuit)).layout;
       const r = placeInHarnessCore(core, pdk, opts);
       const h = r.layout.harness!;
       const n = Object.keys(h.connections).length;
@@ -170,9 +174,10 @@ export const chipActions = {
     }
     let message = "";
     const ok = applyEdit((l) => {
-      if (l.chip) throw new Error("This layout has an I/O pad ring. Remove it first (Pad Ring, Remove), then put the RF probe frame around the core.");
-      if (l.harness) throw new Error(`This layout is placed in the ${l.harness.label}. Take the core out first (Pad Ring, Shuttle Harness, Remove), then put the RF probe frame around it.`);
-      const r = generateRfProbeFrameCore(l.rfProbe ? removeRfProbeFrameCore(l) : l, pdk, opts);
+      const core = coreForWrapper(l, "RF probe frame");
+      if (!core && l.chip) throw new Error("This layout has an I/O pad ring. Remove it first (Pad Ring, Remove), then put the RF probe frame around the core.");
+      if (!core) throw new Error(`This layout is placed in the ${l.harness?.label ?? "harness"}. Take the core out first (Pad Ring, Shuttle Harness, Remove), then put the RF probe frame around it.`);
+      const r = generateRfProbeFrameCore(core, pdk, opts);
       const f = r.layout.rfProbe!;
       message = [`RF probe frame: ${f.pattern}, ${f.pads.length} pads at ${f.pitch / 1000} µm pitch. Run DRC and LVS (Verify).`, ...r.notes].join(" ");
       return r.layout;

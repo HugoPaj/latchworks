@@ -62,8 +62,9 @@ import { tianLoopGain } from "../core/stability.ts";
 import { buildTapeoutBundle, cellPinDirections } from "../core/tapeout.ts";
 import { buildEmJob, EM_SOLVERS, parseFastHenryImpedance, type EmCellModel, type EmSolver } from "../core/em-extract.ts";
 import { extractRfParasitics, type RfParasitics } from "../core/pex-rf.ts";
-import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, chipCore, type PadRequest, type PadSide } from "../core/pad-ring.ts";
+import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
+import { coreForWrapper, layoutCore, wrapperName, wrapsCore } from "../core/layout-core.ts";
 import { harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
 import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
@@ -83,7 +84,7 @@ import { plotKind } from "../app/src/model/results.ts";
 import { icKickWarning, phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
-import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, sourcesOf, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
+import { caceTemplateName, contextOf, finishRun, formatValue, keepsSweepPlots, measureAll, passes, pendingRun, planMatrix, sourcesOf, summarise, sweepWideSpecs, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
 import { cellPerTestbench, listTestbenches } from "../app/src/model/testbenches.ts";
 import type { Env } from "../core/model/symbols.ts";
 import { defaultSim, uid, type Cell, type Project } from "../core/model/types.ts";
@@ -433,7 +434,7 @@ function wantedChecks(a: Args, pdk: LoadedPdk): string[] {
 
 function tapeoutTopCell(project: Project): Cell {
   if (project.cells.length === 1) return project.cells[0];
-  const finished = project.cells.filter((c) => c.layout?.harness || c.layout?.chip);
+  const finished = project.cells.filter((c) => c.layout && wrapsCore(c.layout));
   if (finished.length === 1) return finished[0];
   const placed = new Set(project.cells.flatMap((c) => c.parts.flatMap((p) => (p.kind === "block" ? [p.cell] : []))));
   const roots = (finished.length ? finished : project.cells).filter((c) => !placed.has(c.id) && (finished.length || c.layout));
@@ -474,7 +475,7 @@ export interface PostLayout {
   transform: (c: Circuit) => Circuit;
   summary: {
     /** Where the layout came from: the cell's saved layout, the core of the one placed in a harness, or a fresh one from the generator. */
-    layout: "saved" | "harness core" | "pad ring core" | "generated";
+    layout: "saved" | "harness core" | "pad ring core" | "probe frame core" | "generated";
     extraction: PexKind;
     /** Loop probes kept as a break, so the loop-gain analysis runs on the laid-out circuit. */
     loopBreaks: string[];
@@ -508,8 +509,8 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
       summary: { layout: "generated", extraction: opts.pex ?? "distributed", loopBreaks: [], text: `${asExtracted.join(", ")} on ${asExtracted.length > 1 ? "their" : "its"} extracted view, with nothing else to lay out` },
     };
   }
-  // The pads, the seal ring and a shuttle's frame carry no device of the cell: the core is simulated.
-  const coreOf = (l: LayoutCell) => (l.chip ? removePadRing(l) : l.harness ? harnessCore(l) : l);
+  // The pads, the seal ring, a shuttle's frame and RF probe pads carry no device of the cell: the core is simulated.
+  const coreOf = layoutCore;
   // A cell with no layout of its own (a testbench around a block) is generated with each block's
   // saved layout in place (its core), so the run sees the layout that block is signed off with.
   const blocks = saved ? [] : env.project.cells.filter((c) => c.id !== cell.id && c.layout && circuit.subcircuits?.some((x) => x.name === baseSubcktName(c)));
@@ -519,10 +520,10 @@ export function postLayout(cell: Cell, env: Env, opts: { pex?: PexKind; runJob?:
   const layout = saved ? coreOf(saved) : generateLayoutFromCell(circuit, { pdk }, { ...constraintsOf(cell), ...(Object.keys(blockLayouts).length ? { blockLayouts } : {}) });
   // The macros it places hand their GDS and CDL to Magic's extraction.
   if (opts.dir) provideMacroFiles(opts.dir, layout, pdk);
-  const from: PostLayout["summary"]["layout"] = saved ? (saved.chip ? "pad ring core" : saved.harness ? "harness core" : "saved") : "generated";
+  const from: PostLayout["summary"]["layout"] = saved ? (saved.chip ? "pad ring core" : saved.harness ? "harness core" : saved.rfProbe ? "probe frame core" : "saved") : "generated";
   // A block placed with other parameters (`<cell>_p<n>`) has other devices than the saved layout: it is generated.
   const resized = blocks.filter((c) => circuit.subcircuits?.some((x) => x.name.startsWith(`${baseSubcktName(c)}_p`) && /^_p\d+$/.test(x.name.slice(baseSubcktName(c).length))));
-  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}${asExtracted.length ? `; ${asExtracted.join(", ")} kept on ${asExtracted.length > 1 ? "their" : "its"} extracted view` : ""}` : from === "saved" ? "the saved layout" : from === "pad ring core" ? "the core of the saved layout (inside its pad ring)" : "the core of the saved layout (in its harness)";
+  const where = from === "generated" ? `a generated layout (the cell has none saved)${blocks.length ? `, with the saved layout${blocks.length > 1 ? "s" : ""} of ${blocks.map((c) => c.name).join(", ")}${resized.length ? ` (${resized.map((c) => c.name).join(", ")} placed with other parameters generated)` : ""}` : ""}${asExtracted.length ? `; ${asExtracted.join(", ")} kept on ${asExtracted.length > 1 ? "their" : "its"} extracted view` : ""}` : from === "saved" ? "the saved layout" : from === "pad ring core" ? "the core of the saved layout (inside its pad ring)" : from === "probe frame core" ? "the core of the saved layout (inside its RF probe frame)" : "the core of the saved layout (in its harness)";
   if (opts.pex === "magic") {
     const job = buildMagicPexJob({ pdk, layout });
     const run = (opts.runJob ?? runSignoffJob)(job, { techDir: techDir(pdk) });
@@ -690,7 +691,7 @@ async function cmdSignoff(a: Args, io: Io): Promise<number> {
     // GDS has mask shapes only: its devices are the ones extraction finds.
     const flat = flattenLayout(layout);
     const devices = flat.devices.length || (flat.shapes.length ? extractLayout(flat, pdk).devices.length : 0);
-    if (!devices && !layout.chip && !layout.harness) continue;
+    if (!devices && !wrapsCore(layout)) continue;
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk });
     // Density limits are the whole chip's: a cell alone would always fail them, so they are checked
@@ -846,19 +847,22 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
     const ms = effectiveCell.specs!.measurements;
     const views = viewConfigNotes(effectiveCell, env);
     const matrix = planMatrix(effectiveCell, env);
-    const runs: RunResult[] = [];
+    let runs: RunResult[] = [];
+    const kept = new Map<string, PlotData[]>();
     for (const r of matrix) {
       try {
         const out = await runPlannedHeadless(r, pdk, cellEngine);
+        if (keepsSweepPlots(ms, r)) kept.set(r.key, out.plots);
         runs.push(finishRun(pendingRun(r), measureAll(ms, contextOf(out.plots, r.sim, r.sources)), out.seconds));
       } catch (e) {
         if ((e as { install?: boolean }).install) missingEngine = true;
         runs.push({ ...pendingRun(r), status: "failed", message: (e as Error).message });
       }
     }
+    runs = sweepWideSpecs(ms, matrix, runs, (k) => kept.get(k));
     const s = summarise(ms, runs);
     const limited = ms.filter((m) => m.min !== undefined || m.max !== undefined);
-    const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => passes(m, r.values[m.id] ?? null))).length;
+    const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => !(m.id in r.values) || passes(m, r.values[m.id] ?? null))).length;
     const yieldPct = runs.length ? (100 * ok) / runs.length : 0;
     if (s.tone === "fail" || runs.some((r) => r.status === "failed")) failing = true;
     const rows = s.rows.map((row) => {
@@ -1205,12 +1209,6 @@ function cmdImportXschem(a: Args, io: Io): number {
   return 0;
 }
 
-/** The chip (core, pad ring and seal ring) saved as the cell's layout by `padring --save` or the app's Pad Ring dialog. */
-/** The layout saved with a cell that the generator cannot make again: a chip with its pad ring, or a core placed in a shuttle harness. */
-function storedChip(cell: Cell): LayoutCell | null {
-  return cell.layout?.chip || cell.layout?.harness ? cell.layout : null;
-}
-
 /**
  * The layout sign-off, density and export work on: the cell's saved one (a chip, a core in a
  * harness, blocks composed in rows, hand edits, dummy fill), else one generated from its schematic.
@@ -1266,7 +1264,9 @@ async function cmdPadring(a: Args, io: Io): Promise<number> {
   if (!info.padRing) throw new UsageError(info.padRingNote!);
   const { circuit } = layoutCircuit(cell, env);
   // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
-  const core = cell.layout ? addSupplyPins(chipCore(cell.layout), supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
+  const inner = cell.layout ? coreForWrapper(cell.layout, "pad ring") : null;
+  if (cell.layout && !inner) throw new UsageError(`${cell.name} is placed in a ${wrapperName(cell.layout)}. Take the core out first (harness --remove), then put the pad ring around it.`);
+  const core = inner ? addSupplyPins(inner, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to put a pad ring around. Draw a schematic with devices first.`);
   const supplies = { ...(typeof a.flags.supply === "string" ? { supply: a.flags.supply } : {}), ...(typeof a.flags.ground === "string" ? { ground: a.flags.ground } : {}) };
   const pads = typeof a.flags.pads === "string" ? parsePads(a.flags.pads) : suggestPads(core, pdk, supplies);
@@ -1338,7 +1338,7 @@ function cmdRoute(a: Args, io: Io): number {
   if (!cell) throw new UsageError("The project has no cells. Draw a schematic first.");
   const { circuit } = layoutCircuit(cell, env);
   const start = cell.layout ?? generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
-  if (start.harness || start.chip) throw new UsageError(`${cell.name}'s layout is placed in a ${start.harness ? "harness" : "pad ring"}; route its core cell instead.`);
+  if (wrapsCore(start)) throw new UsageError(`${cell.name}'s layout is placed in a ${wrapperName(start)}; route its core cell instead.`);
   const list = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string).split(",").map((x) => x.trim()).filter(Boolean) : undefined);
   const layers = list("layers")?.map((l) => l.toUpperCase() as LayerName);
   const stack = new Set(Object.keys(start.rules.minWidth));
@@ -1470,8 +1470,8 @@ async function cmdHarness(a: Args, io: Io): Promise<number> {
   const id = typeof a.flags.harness === "string" ? a.flags.harness : list[0].id;
   if (!list.some((h) => h.id === id)) throw new UsageError(`The ${pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
   const { circuit } = layoutCircuit(cell, env);
-  if (cell.layout?.chip) throw new UsageError(`${cell.name} is saved with a pad ring; the shuttle provides the pads. Remove it first (padring --remove), then place the core in the harness.`);
-  const base = cell.layout?.harness ? harnessCore(cell.layout) : cell.layout;
+  const base = cell.layout ? coreForWrapper(cell.layout, "harness") : undefined;
+  if (base === null) throw new UsageError(`${cell.name} is saved with a pad ring; the shuttle provides the pads. Remove it first (padring --remove), then place the core in the harness.`);
   const core = base ? addSupplyPins(base, supplyNets(circuit)).layout : generateLayoutFromCell(circuit, { pdk }, constraintsOf(cell));
   if (!core.devices.length && !core.refs?.length) throw new UsageError(`${cell.name} has no layout to place. Draw a schematic with devices first.`);
   const suggested = suggestHarnessConnections(core, pdk, id, supplyNets(circuit));
@@ -1803,7 +1803,9 @@ function cmdRf(a: Args, io: Io): number {
   if (a.flags["probe-frame"]) {
     if (!here || (!here.shapes.length && !here.refs?.length)) throw new UsageError(`${cell.name} has no layout to frame. Draw one first (rf --kind ...).`);
     const sw = list("signals-w"), se = list("signals-e");
-    const r = generateRfProbeFrame(here, pdk, { ...(sw || se ? { signals: { ...(sw ? { W: sw } : {}), ...(se ? { E: se } : {}) } } : {}), ...(str("ground") ? { ground: str("ground") } : {}) });
+    const inner = coreForWrapper(here, "RF probe frame");
+    if (!inner) throw new UsageError(`${cell.name} is placed in a ${wrapperName(here)}. Take the core out first (${here.chip ? "padring" : "harness"} --remove), then frame it.`);
+    const r = generateRfProbeFrame(inner, pdk, { ...(sw || se ? { signals: { ...(sw ? { W: sw } : {}), ...(se ? { E: se } : {}) } } : {}), ...(str("ground") ? { ground: str("ground") } : {}) });
     layout = { ...r.layout, name: cell.name };
     what = "probe frame";
     notes = r.notes;

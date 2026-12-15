@@ -601,6 +601,7 @@ export function generatePadRing(core: LayoutCell, pdk: Pdk, opts: PadRingOptions
   const pr = padRingOf(pdk);
   if (core.chip) throw new Error(`${core.name} is already a chip with a pad ring. Remove its pad ring first (Pad Ring → Remove), then generate again.`);
   if (core.harness) throw new Error(`${core.name} is placed in the ${core.harness.label}, whose shuttle provides the pads. Take the core out of the harness first (Shuttle Harness → Remove), then generate the pad ring.`);
+  if (core.rfProbe) throw new Error(`${core.name} has an RF probe frame. Remove it first (RF Probe Frame → Remove), then generate the pad ring around the core.`);
   const rules = deriveRules(pdk);
   const grid = pdk.layout?.grid && pdk.layout.grid > 0 ? pdk.layout.grid : 5;
   const snap = (v: number) => Math.round(v / grid) * grid;

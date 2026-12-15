@@ -23,7 +23,7 @@ import {
   type LayoutConstraint,
 } from "../../../core/layout.ts";
 import { editShapeProps, type ShapeProps } from "../../../core/layout-edit.ts";
-import { layoutCoreOrSelf } from "../../../core/layout-core.ts";
+import { layoutCoreOrSelf, wrapsCore } from "../../../core/layout-core.ts";
 import { layoutCircuit } from "../../../core/model/circuit.ts";
 import type { Cell } from "../../../core/model/types.ts";
 import { actions, currentCell, derived, useApp } from "../store.ts";
@@ -55,7 +55,7 @@ let diffCache: { layout: LayoutCell; cell: Cell; diff: EcoDiff | null } | null =
 
 /** What differs between the open cell's schematic and its layout, or null when it cannot tell (no layout, a schematic that does not netlist). */
 export function sourceDiff(layout: LayoutCell | null = currentLayout(), cell: Cell | null | undefined = currentCell(useApp.getState())): EcoDiff | null {
-  if (!layout || !cell || layout.chip || layout.harness) return null;
+  if (!layout || !cell || wrapsCore(layout)) return null;
   if (diffCache && diffCache.layout === layout && diffCache.cell === cell) return diffCache.diff;
   let diff: EcoDiff | null = null;
   try {

@@ -16,6 +16,7 @@ import { couplingReach, disjointPieces, edgeFringe, edgeFringeModel, overlapCapa
 import { distributedNet, RESISTOR_HEAD_REACH, type RcNetResult } from "./pex-distributed.ts";
 import { buildRcMesh, solveMesh, type MeshCut, type MeshPiece } from "./rc-mesh.ts";
 import { extractLde, ldeValues, type LdeDevice } from "./pex-lde.ts";
+import { waveExprDeps } from "./wavemath.ts";
 
 export interface ParasiticTech {
   /**
@@ -1121,16 +1122,27 @@ export function blockLoads(circuit: Circuit): Circuit["instances"] {
   return out;
 }
 
-/** The nets a cell's measurements read (`signal`, `reference`; `v(out)` as `out`), for `backAnnotatePorts`'s `observe`. */
-export function observedNets(measurements: { signal?: string; reference?: string }[]): string[] {
+/**
+ * The nets a cell's measurements read, for `backAnnotatePorts`'s `observe`: a signal or reference
+ * (`out`, `v(out)`, both of `v(p, n)`), and every voltage an '=' signal or an expression spec reads
+ * (`=v(a)-v(b)`, `at(v(in), t_fall)`). A source's current is no net; a name that is no net of the
+ * circuit (a spec's, a noise curve's) is passed over by `backAnnotatePorts`.
+ */
+export function observedNets(measurements: { signal?: string; reference?: string; expr?: string }[]): string[] {
   const out = new Set<string>();
-  for (const m of measurements)
+  const voltage = (v: string) => {
+    const m = /^\s*v\(([^()]*)\)\s*$/i.exec(v);
+    if (m) for (const n of m[1].split(",")) if (n.trim()) out.add(n.trim());
+  };
+  for (const m of measurements) {
     for (const s of [m.signal, m.reference]) {
-      if (!s) continue;
-      const v = /^\s*v\(\s*([^,()]+?)\s*\)\s*$/i.exec(s);
-      if (v) out.add(v[1]);
+      if (!s?.trim()) continue;
+      if (s.trim().startsWith("=")) for (const d of waveExprDeps(s.trim().slice(1))) voltage(d);
+      else if (/^\s*v\(/i.test(s)) voltage(s);
       else if (!/[()]/.test(s)) out.add(s.trim());
     }
+    if (m.expr?.trim()) for (const d of waveExprDeps(m.expr)) voltage(d);
+  }
   return [...out];
 }
 
@@ -1528,8 +1540,10 @@ const HIGHER_BETTER = /gain|bandwidth|\bbw\b|gbw|ugf|unity|phase.?margin|\bpm\b|
 
 type Metrics = Record<string, number | { value: number; unit?: string; higherIsBetter?: boolean }>;
 
-const HIGHER_KINDS = new Set(["gain", "gain_at", "bandwidth", "ugf", "pm", "gm", "sp_k", "hb_fund", "hb_power", "hb_oip3", "hb_iip3", "hb_iip3_v", "hb_conv", "snr", "sndr", "sfdr", "enob", "slew"]);
-const LOWER_KINDS = new Set(["sp_nf", "sp_nfmin", "sp_nf50", "sp_rn", "noise", "noise_at", "thd", "hb_thd", "hb_imd3", "power", "current", "delay", "rise", "fall", "settle", "overshoot", "peaking"]);
+// Every spec kind is in one of these or deliberately in neither (a level, a frequency, a point on a
+// curve: judged by its limits alone); test/spec-kind-matrix.test.ts holds the list to the kinds.
+const HIGHER_KINDS = new Set(["gain", "gain_at", "bandwidth", "ugf", "pm", "gm", "sp_k", "sp_mu", "sp_gmax", "sp_u", "sp_fmax", "sp_ft", "sp_rl", "hb_fund", "hb_power", "hb_oip3", "hb_iip3", "hb_iip3_v", "hb_conv", "rf_ip1db", "rf_op1db", "rf_pae", "snr", "sndr", "sfdr", "enob", "slew"]);
+const LOWER_KINDS = new Set(["sp_nf", "sp_nfmin", "sp_nf50", "sp_rn", "sp_vswr", "noise", "noise_at", "thd", "hb_thd", "hb_imd3", "hb_pnoise", "power", "current", "delay", "rise", "fall", "settle", "overshoot", "peaking"]);
 
 /** Each spec's limits by name, for `comparePrePost`. */
 export function specLimits(specs: readonly { name: string; min?: number; max?: number }[] | undefined): Record<string, { min?: number; max?: number }> {

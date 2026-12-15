@@ -10,8 +10,9 @@
 //   the core in the area with its pin frame and wiring, Remove takes it out again.
 
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import { chipCore, chipFinishing, chipPadRequests, coreSupplies, PAD_SIDE_NAMES, PAD_SIDES, padRingSizing, pinApproaches, removeRfProbeFrame, suggestPads, type PadRequest, type PadSide } from "../../../core/pad-ring.ts";
-import { harnessCore, harnessesOf, suggestHarnessConnections } from "../../../core/harness.ts";
+import { chipFinishing, chipPadRequests, coreSupplies, PAD_SIDE_NAMES, PAD_SIDES, padRingSizing, pinApproaches, suggestPads, type PadRequest, type PadSide } from "../../../core/pad-ring.ts";
+import { harnessesOf, suggestHarnessConnections } from "../../../core/harness.ts";
+import { coreForWrapper } from "../../../core/layout-core.ts";
 import type { LayoutCell } from "../../../core/layout-types.ts";
 import type { Pdk } from "../../../core/pdk.ts";
 import { layoutActions, useLayout } from "../model/layout-store.ts";
@@ -62,7 +63,28 @@ export function PadRingDialog({ layout, pdk }: { layout: LayoutCell; pdk: Pdk })
       <button role="tab" aria-selected={mode === "rf"} className={`ghost small${mode === "rf" ? " on" : ""}`} data-padring-mode="rf" onClick={() => useLayout.setState({ padRingMode: "rf" })}>RF Probe Frame (GSG)</button>
     </div>
   );
+  // A pad ring and a harness exclude each other, and neither goes in a probe frame: the form says
+  // what to remove first (`coreForWrapper`, the rule the CLI and MCP tools share).
+  const next = mode === "rf" ? "RF probe frame" : mode === "harness" ? "harness" : "pad ring";
+  if (!coreForWrapper(layout, next)) return <WrapperRefusal layout={layout} next={next} bar={bar} />;
   return mode === "rf" ? <RfProbeFrameForm layout={layout} bar={bar} /> : mode === "harness" ? <HarnessForm layout={layout} pdk={pdk} bar={bar} /> : <IoPadRingForm layout={layout} pdk={pdk} bar={bar} />;
+}
+
+/** The form a layout cannot take as it is wrapped now, with what to remove first. */
+function WrapperRefusal({ layout, next, bar }: { layout: LayoutCell; next: "pad ring" | "harness" | "RF probe frame"; bar: ReactNode }) {
+  const drag = useDialogDrag();
+  const close = () => layoutActions.setPadRingOpen(false);
+  const text = layout.chip
+    ? `This layout has a pad ring${next === "harness" ? ", and the shuttle provides the pads" : ""}. Remove the pad ring (I/O Pad Ring, Remove), then ${next === "harness" ? "place the core here" : "put the RF probe frame around the core"}.`
+    : `This layout is placed in the ${layout.harness?.label ?? "harness"}${next === "pad ring" ? ", whose shuttle provides the pads" : ""}. Take the core out (Shuttle Harness, Remove), then put the ${next} around it.`;
+  return (
+    <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <ChipHead drag={drag} sub={next === "pad ring" ? "I/O pad ring" : next === "harness" ? "Shuttle harness" : "RF probe frame"} />
+      {bar}
+      <p className="small" data-harness={layout.chip ? "has-ring" : "in-harness"}>{text}</p>
+      <div className="si-bar"><button className="ghost small" onClick={close}>Close</button></div>
+    </div>
+  );
 }
 
 /** The dialog's title bar: "Chip finishing" and what the open form works with (the pad library, the harness). */
@@ -80,7 +102,7 @@ const PIN_PAGE = 60;
 
 function HarnessForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: ReactNode }) {
   const list = useMemo(() => harnessesOf(pdk), [pdk]);
-  const core = useMemo(() => harnessCore(layout.rfProbe ? removeRfProbeFrame(layout) : layout), [layout]);
+  const core = useMemo(() => coreForWrapper(layout, "harness")!, [layout]);
   const error = useLayout((s) => s.error);
   const [id, setId] = useState(layout.harness?.id ?? list[0].id);
   const info = list.find((h) => h.id === id) ?? list[0];
@@ -119,16 +141,6 @@ function HarnessForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: 
   };
   const place = () => layoutActions.placeInHarness({ harness: info.id, connections: pins, power });
   const w = (info.die.x2 - info.die.x1) / 1000, h = (info.die.y2 - info.die.y1) / 1000;
-  if (layout.chip) {
-    return (
-      <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <ChipHead drag={drag} sub="Shuttle harness" />
-        {bar}
-        <p className="small" data-harness="has-ring">This layout has a pad ring, and the shuttle provides the pads. Remove the pad ring (I/O Pad Ring, Remove), then place the core here.</p>
-        <div className="si-bar"><button className="ghost small" onClick={close}>Close</button></div>
-      </div>
-    );
-  }
   return (
     <div className="si-dialog si-padring" style={drag.style} data-layout="padring-dialog" data-harness="form" onKeyDown={(e) => e.key === "Escape" && close()}>
       <ChipHead drag={drag} sub={`${info.label} · ${w} × ${h} µm`} title={`${info.source.file} · ${info.source.url}`} />
@@ -232,7 +244,7 @@ function RingPreviewSvg({ preview, hot, onHot, onPick }: { preview: RingPreview;
 
 function IoPadRingForm({ layout, pdk, bar }: { layout: LayoutCell; pdk: Pdk; bar: ReactNode }) {
   const info = useMemo(() => chipFinishing(pdk), [pdk]);
-  const core = useMemo(() => (layout.rfProbe ? removeRfProbeFrame(layout) : chipCore(layout)), [layout]);
+  const core = useMemo(() => coreForWrapper(layout, "pad ring")!, [layout]);
   const error = useLayout((s) => s.error);
   const initial = (): PadRequest[] => {
     if (!info.padRing) return [];
@@ -409,7 +421,7 @@ function cleanPad(p: PadRequest, role: (k: string) => string | undefined): PadRe
 
 /** The RF probe frame's form: pattern, pitch, pad size, the nets on the probe and DC pads, the ground. */
 function RfProbeFrameForm({ layout, bar }: { layout: LayoutCell; bar: ReactNode }) {
-  const core = useMemo(() => (layout.rfProbe ? removeRfProbeFrame(layout) : layout), [layout]);
+  const core = useMemo(() => coreForWrapper(layout, "RF probe frame")!, [layout]);
   const error = useLayout((s) => s.error);
   const now = layout.rfProbe;
   const nets = core.ports;

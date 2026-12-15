@@ -14,6 +14,7 @@ import {
   fingerprint,
   finishRun,
   fromViewer,
+  keepsSweepPlots,
   kindOf,
   loadResults,
   measureAll,
@@ -22,6 +23,7 @@ import {
   resultsFile,
   saveResults,
   suggestName,
+  sweepWideSpecs,
   type MatrixRun,
   type RunResult,
 } from "./model/specs.ts";
@@ -201,7 +203,11 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   set({ cellId, status: "running", runs: runs.map(pendingRun), at: new Date().toISOString(), print, error: null });
   if (!quiet) useApp.setState({ bottomTab: "specs", bottomOpen: true });
 
+  // A power-sweep spec (P1dB, PAE) reads every step of a condition's sweep at once: those steps' plots
+  // are kept until every run is in (`sweepWideSpecs`).
+  const kept = new Map<string, PlotData[]>();
   const measure = (r: MatrixRun, plots: PlotData[], seconds: number) => {
+    if (keepsSweepPlots(measurements, r)) kept.set(r.key, plots);
     const measured = measureAll(measurements, contextOf(plots, r.sim, r.sources));
     marks.set(r.key, Object.fromEntries(Object.entries(measured).filter(([, v]) => v.marks).map(([id, v]) => [id, v.marks!])));
     patchRun(r.key, (x) => finishRun(x, measured, seconds));
@@ -264,6 +270,7 @@ export async function runAll(quiet = false, planned?: MatrixRun[]) {
   // Another table replaced this one before every condition ran: what is left never will.
   for (const id of jobIds) if (useJobs.getState().jobs.some((j) => j.id === id && (j.status === "queued" || j.status === "running"))) finishJob(id, "cancelled", { message: "Dropped: another schematic was opened or the specs were run again before it ran." });
   if (mine !== generation) return;
+  if (kept.size) set((s) => ({ runs: sweepWideSpecs(measurements, runs, s.runs, (k) => kept.get(k)) }));
   set({ status: "idle" });
   if (!tuned) void persist(cellId);
 }

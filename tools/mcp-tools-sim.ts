@@ -11,7 +11,7 @@ import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
 import { chipScope } from "../core/chip-parts.ts";
 import type { PdkParam } from "../core/pdk.ts";
 import { passiveSizeProblem, passiveText, passiveValue } from "../core/passive-size.ts";
-import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, measurementNote, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
+import { atSupply, supplyVolts, contextOf, finishRun, keepsSweepPlots, measureAll, passes, pendingRun, measurementNote, planMatrix, summarise, sweepWideSpecs, SWEEP_WIDE_KINDS, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
 import type { Cell, Measurement, Part, Project, SupplyLevel } from "../core/model/types.ts";
@@ -21,7 +21,7 @@ import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/
 import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
 
 /** Spec kinds read over every run of a power sweep at once, not run by run. */
-const SWEEP_WIDE = new Set(["rf_ip1db", "rf_op1db", "rf_pae"]);
+const SWEEP_WIDE = SWEEP_WIDE_KINDS;
 /** At most this many runs are listed one by one in run_sim's reply. */
 const PER_RUN_MAX = 25;
 
@@ -67,7 +67,7 @@ function specRows(cell: Cell, runs: RunResult[]) {
   const ms = cell.specs!.measurements;
   const s = summarise(ms, runs);
   const limited = ms.filter((m) => m.min !== undefined || m.max !== undefined);
-  const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => passes(m, r.values[m.id] ?? null))).length;
+  const ok = runs.filter((r) => r.status === "ok" && limited.every((m) => !(m.id in r.values) || passes(m, r.values[m.id] ?? null))).length;
   const rows = s.rows.map((row) => {
     const m = ms.find((x) => x.id === row.id)!;
     return { name: m.name, unit: unitOf(m), min: sig(row.min), typ: sig(row.typ), max: sig(row.max), limits: { min: m.min, max: m.max }, status: row.status, passed: row.passed, failed: row.failed, worst: row.worst ? (row.worst.value === null ? `${row.worst.label} (no value: ${row.worst.why ?? "the measurement could not be read from this run"})` : `${row.worst.label} (${sig(row.worst.value)})`) : null, cpk: sig(row.cpk, 3), ...(row.note ? { note: `${row.note.label}: ${row.note.text}` } : {}) };
@@ -424,18 +424,21 @@ export const simTools: ToolDef[] = [
     const max = optNum(a.maxRuns, "maxRuns") ?? 300;
     if (matrix.length > max) throw new ToolError(`The matrix has ${matrix.length} runs (limit ${max}); narrow corners/temperatures/mc or raise maxRuns.`);
     const ms = cell.specs!.measurements;
-    const runs: RunResult[] = [];
+    let runs: RunResult[] = [];
+    const kept = new Map<string, PlotData[]>();
     let seconds = 0;
     for (const r of matrix) {
       if (signal?.aborted) throw new ToolError("Cancelled.");
       try {
         const out = await runPlannedHeadless(r, t.pdk, r.sim.engine ?? cell.sim.engine);
         seconds += out.seconds;
+        if (keepsSweepPlots(ms, r)) kept.set(r.key, out.plots);
         runs.push(finishRun(pendingRun(r), measureAll(ms, contextOf(out.plots, r.sim, r.sources)), out.seconds));
       } catch (e) {
         runs.push({ ...pendingRun(r), status: "failed", message: (e as Error).message });
       }
     }
+    runs = sweepWideSpecs(ms, matrix, runs, (k) => kept.get(k));
     const s = specRows(cell, runs);
     runtimeOf(server, t.key(cell.name)).specs = s.rows.map((r) => ({ name: r.name, unit: r.unit, min: r.limits.min ?? null, max: r.limits.max ?? null, typ: r.typ, worst: null, cpk: r.cpk, status: r.status }));
     const failed = runs.filter((r) => r.status === "failed");

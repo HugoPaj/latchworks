@@ -252,7 +252,16 @@ voltage by the supply ratio, as the sources (a crossing's level, not its time; a
 unit `V`, a threshold or hysteresis read off other specs, too; not a current, `@dev[i]` or a source or
 supply by name), and a DC spec's x axis (a crossing's value, a value's point, its window) when the
 sweep is of a voltage source, each listed in the report as info; any other expression's limits (an
-`=` signal, an `expr` without unit V) are kept with a warning to review them.
+`=` signal, an `expr` without unit V) are kept with a warning to review them, as are a swing's (`slew`,
+`hb_fund`, `hb_iip3_v`: `SWING_KINDS`). Every testbench of a cell is migrated, not only the active one.
+An extracted view taken from the layout migration clears is removed (and every choice of it in the
+project, read against the cell it names: each cell's and testbench's view configuration by `cell:` or
+`inst:`, a block's `view`; `withoutRemovedViews`), a SPICE view or imported library naming the
+old package's models is flagged, the DRC waivers go (they name the old rules), and each hardened macro is flagged
+to harden again. What happens to each field of a cell and a project is `MIGRATED_CELL_FIELDS` /
+`MIGRATED_PROJECT_FIELDS` in `core/pdk-migrate.ts` (typed over every key, so a new field fails the
+typecheck until it is decided there; `test/project-field-matrix.test.ts` fills every field and holds each
+to it).
 
 `pdk check` checks a PDK package before use: the loader's own validation (`validateCustomPdk`),
 then the references between its parts in `core/pdk-check.ts` (pure: device templates against their
@@ -546,7 +555,13 @@ cell's layout, with `LayoutCell.chip` (die, core placement, pads, rails); `remov
 the core back. `layoutCore` (`core/layout-core.ts`, no imports; `layoutCoreOrSelf` when the
 core placement is lost) is the core of a chip, harnessed layout or RF frame, on which layout
 constraints (MCP, the app's Inspector, the digest, layout diffs) and MCP `rank_parasitic_nets` are
-checked; `rewrapCore` (`core/chip-rewrap.ts`) puts a regenerated core back in the
+checked, and which `cli sim --post-layout`, an extracted view (`extractView`), MCP `useSavedBlocks`,
+the supply pins added on load and "Update from schematic" work on (`wrapsCore`, `wrapperName`). Wrapping
+again has one rule, `coreForWrapper`, which the CLI (`padring`, `harness`, `rf --probe-frame`), the MCP
+tools and the app's chip actions share: the same wrapper is made again around the core, an RF probe frame
+is replaced by any wrapper, and a pad ring and a harness refuse each other and a probe frame, saying
+what to remove first (the Pad Ring dialog's forms show that instead of the form, `WrapperRefusal`; the
+generators themselves refuse a layout in another wrapper; `test/layout-wrappers.test.ts`); `rewrapCore` (`core/chip-rewrap.ts`) puts a regenerated core back in the
 cell's previous ring (same pads, smallest die; when a new floorplan brings a pin out on another edge
 or swaps two pins along one, the same pads each on the side `suggestPads` gives its pin now, in the
 planner's order, a supply pad kept on its side when it can be and a pad of the user's own kind
@@ -766,7 +781,8 @@ the schematic has on its other side to a port of their own (of a device extracte
 round, a mirrored resistor, the pin on the probe's net; `PexResult.loopBreaks` lists the pins
 moved), so the probe and its analysis run after layout; a laid-out block's ideal R, C and L on its ports and rails, in no layout, stay on the
 parent's nets, so a block is loaded after layout as before; with `observe`, from `observedNets` of
-the cell's measurements, a net the specs read is brought out even when nothing on the bench loads
+the cell's measurements (a signal's nets, `v(p, n)`'s two, an `=` signal's and an `expr`'s through
+`waveExprDeps`), a net the specs read is brought out even when nothing on the bench loads
 it, and so is a net of the run's `.ic` or `.nodeset` (MCP `set_analyses` `ic`, `nodeset`); an
 extraction that keeps a schematic net inside (Magic's brings out the layout's pins only) has
 `backAnnotate` add that node to its ports, on the net of that name (`innerNodes`: a net Magic's
@@ -1592,7 +1608,15 @@ back to the non-inverting input): its gain carries the note and its UGF and marg
 of "no unity-gain crossing" (`test/dogfood-sky130-mirror-ota.test.ts` and `-engine.test.ts`, a
 current-mirror OTA driven through MCP: gm/ID with a mirror copy built from its diode's finger,
 `size_with_gmid` `wFinger`, `fingerSplit`'s unit). A matrix's typical value
-is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). Tests:
+is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). A
+power-sweep spec (`rf_ip1db`, `rf_op1db`, `rf_pae`: `SWEEP_WIDE_KINDS`) reads a whole sweep, which the
+matrix runs a step at a time: `cli verify`, MCP `run_specs_matrix` and the app's spec table keep those
+runs' plots (`keepsSweepPlots`) and `sweepWideSpecs` measures it once per corner, temperature and
+supply over its steps, on the condition's nominal step (else its first), and a run's pass reads only
+the specs it has (the yield, the CSV and HTML reports). `test/spec-kind-matrix.test.ts` holds every spec kind,
+each with every field it takes, to every consumer: `measurementProblem`, the text (`describe` names an
+occurrence, `nth`), the CACE round trip (edges, `nth`, every analysis), a direction for the pre/post
+comparison (`HIGHER_KINDS` / `LOWER_KINDS` in `core/pex.ts`), `observedNets`, migration and the matrix. Tests:
 `test/dogfood-bandgap.test.ts`, `test/dogfood-bandgap-engine.test.ts` (a GF180MCU bandgap powering
 up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and
 `test/dogfood-beta-multiplier-engine.test.ts` (a SKY130 beta multiplier powering up with its load

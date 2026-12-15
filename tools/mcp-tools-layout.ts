@@ -3,6 +3,7 @@
 // the pad ring, and reading a GDS or OASIS file in.
 
 import { layoutCore, rewrapCore } from "../core/chip-rewrap.ts";
+import { coreForWrapper, wrapperName } from "../core/layout-core.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { harnessDeviceProblems, harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
@@ -15,7 +16,7 @@ import { runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { buildSignoffJob, buildSignoffJobs, readSignoffRun, signoffChecks, signoffGdsShare, signoffCoverageNote, signoffFindingLine, signoffRemarks, type SignoffCheck, type SignoffReport } from "../core/signoff.ts";
 import { densityReport, densityScopeNote, dieAround, type DensityReport } from "../core/density.ts";
 import { addFill, removeFill } from "../core/fill.ts";
-import { chipCore, chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
+import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt, rankParasiticNets, specDirections, specScales, specLimits } from "../core/pex.ts";
 import type { PlotData } from "../app/src/bridge.ts";
 import { baseSubcktName, cellSpicePorts, layoutCircuit } from "../core/model/circuit.ts";
@@ -100,7 +101,8 @@ function blockRowOptions(a: Record<string, any>, project?: Project): Partial<Gen
     if (!Array.isArray(a.blockRows) || !a.blockRows.every((r: unknown) => Array.isArray(r) && r.every((x) => typeof x === "string"))) throw new ToolError("blockRows is a list of rows, each a list of block instance names, top row first.");
     out.blockRows = a.blockRows;
   }
-  if (a.useSavedBlocks && project) out.blockLayouts = Object.fromEntries(project.cells.filter((c) => c.layout && !c.layout.chip && !c.layout.harness).map((c) => [baseSubcktName(c), c.layout!]));
+  // A block's saved layout in a pad ring, a harness or an RF probe frame is placed as its core.
+  if (a.useSavedBlocks && project) out.blockLayouts = Object.fromEntries(project.cells.filter((c) => c.layout).map((c) => [baseSubcktName(c), layoutCore(c.layout!)]));
   return out;
 }
 
@@ -471,7 +473,9 @@ export const layoutTools: ToolDef[] = [
     }
     if (!info.padRing) throw new ToolError(info.padRingNote!);
     // A core saved before layouts carried supply pins gets them on its rails (nothing redrawn).
-    const core = addSupplyPins(chipCore(current), supplyNets(circuit)).layout;
+    const inner = coreForWrapper(current, "pad ring");
+    if (!inner) throw new ToolError(`${cell.name} is placed in a ${wrapperName(current)}. Take the core out first (harness op=remove), then put the pad ring around it.`);
+    const core = addSupplyPins(inner, supplyNets(circuit)).layout;
     const supplies = { ...(typeof a.supply === "string" ? { supply: a.supply } : {}), ...(typeof a.ground === "string" ? { ground: a.ground } : {}) };
     if (op === "plan") {
       return { json: { cell: cell.name, library: info.library, kinds: info.kinds, required: info.required, suggested: suggestPads(core, t.pdk, supplies), corePorts: core.ports, sealRing: info.sealRing, ...(info.sealRingNote ? { sealRingNote: info.sealRingNote } : {}) } };
@@ -522,8 +526,9 @@ export const layoutTools: ToolDef[] = [
     }
     const list = harnessesOf(t.pdk);
     if (!list.length) throw new ToolError(harnessNote(t.pdk)!);
-    if (current.chip) throw new ToolError(`${cell.name} has a pad ring; the shuttle provides the pads. Remove it first (pad_ring op=remove), then place the core in the harness.`);
-    const core = addSupplyPins(harnessCore(current), supplyNets(circuit)).layout;
+    const inner = coreForWrapper(current, "harness");
+    if (!inner) throw new ToolError(`${cell.name} has a pad ring; the shuttle provides the pads. Remove it first (pad_ring op=remove), then place the core in the harness.`);
+    const core = addSupplyPins(inner, supplyNets(circuit)).layout;
     const id = typeof a.harness === "string" ? a.harness : list[0].id;
     if (!list.some((h) => h.id === id)) throw new ToolError(`The ${t.pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
     const suggested = suggestHarnessConnections(core, t.pdk, id, supplyNets(circuit));

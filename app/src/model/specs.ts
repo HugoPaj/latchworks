@@ -211,6 +211,12 @@ export function formatValue(v: number | null | undefined, unit: string, digits =
 }
 
 const arrow = (e: Measurement["edge"]) => (e === "rise" ? "↑" : e === "fall" ? "↓" : "");
+/** " (2nd)" for an occurrence other than the first, which is part of what a crossing or a delay measures. */
+const nthText = (n: number | undefined) => {
+  if (!n || n <= 1) return "";
+  const tens = n % 100, last = n % 10;
+  return ` (${n}${tens >= 11 && tens <= 13 ? "th" : last === 1 ? "st" : last === 2 ? "nd" : last === 3 ? "rd" : "th"})`;
+};
 const sig = (s: string | undefined) => (s ? variableLabel(traceVariable(s)) : "?");
 const src = (s: string | undefined) => (s ? s.replace(/^supply_(.*)$/, "$1 supply").toUpperCase().replace(" SUPPLY", " supply") : "?");
 
@@ -220,7 +226,7 @@ export function describe(m: Measurement): string {
   const where = RESULT_LABEL[m.analysis];
   if (!k) return `Unknown measurement · ${where}`;
   if (m.kind === "expr") return `${m.expr || "(empty expression)"} · ${where}`;
-  if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)} · ${where}`;
+  if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)}${nthText(m.nth)} · ${where}`;
   // A loop-gain measurement with no signal reads the loop gain (as `measure` does), not a missing net.
   // "supply" alone is the drawing's one supply (`sourceId`), not a source called SUPPLY.
   const srcOf = (s: string | undefined) => (s?.toLowerCase() === "supply" ? "the supply" : src(s));
@@ -232,6 +238,7 @@ export function describe(m: Measurement): string {
   if (k.signal === null) return `${k.label}${extra} · ${where}`.replace(/\s+/g, " ");
   if (m.kind === "settle") extra = ` to ${m.at ?? 1} %`;
   if (m.kind === "cross" || m.kind === "slew") extra += arrow(m.edge) ? ` ${arrow(m.edge)}` : "";
+  if (k.nth) extra += nthText(m.nth);
   return `${k.label}${k.at && m.kind !== "settle" && m.kind !== "cross" ? "" : ""} ${k.signal === "noise" ? `(${of})` : `of ${of}`}${extra} · ${where}`.replace(/\s+/g, " ");
 }
 
@@ -1280,6 +1287,56 @@ export function finishRun(run: RunResult, measured: Record<string, Measured>, se
   return { ...run, status: "ok", seconds, values, ...(Object.keys(why).length ? { why } : {}), ...(Object.keys(notes).length ? { notes } : {}) };
 }
 
+/** Kinds read over every step of a power sweep at once (P1dB, PAE), not step by step. */
+export const SWEEP_WIDE_KINDS: ReadonlySet<string> = new Set(["rf_ip1db", "rf_op1db", "rf_pae"]);
+
+/** Whether a matrix run's plots must be kept for `sweepWideSpecs`: a step of a sweep, with a power-sweep spec to measure over it. */
+export const keepsSweepPlots = (measurements: readonly Measurement[], run: MatrixRun) => run.sub?.kind === "sweep" && measurements.some((m) => SWEEP_WIDE_KINDS.has(m.kind));
+
+/**
+ * The finished runs of a spec matrix with its power-sweep specs (`SWEEP_WIDE_KINDS`) put in: each is
+ * measured once per condition (corner, temperature, supply) over the plots of every step of that
+ * condition's sweep, each plot given its step (`MatrixRun.sub`) as the family it is, as one
+ * simulation's sweep gives them. The value goes on the condition's nominal step (the matrix's typical
+ * run), else its first, and the other steps leave the spec out, so a spec row counts each condition
+ * once and its typical value is the nominal condition's. A run's pass or fail reads only the specs it has. `plotsOf` gives a run's plots (kept
+ * where `keepsSweepPlots`); runs without them are left as measured.
+ */
+export function sweepWideSpecs(measurements: readonly Measurement[], matrix: readonly MatrixRun[], runs: readonly RunResult[], plotsOf: (key: string) => PlotData[] | undefined): RunResult[] {
+  const wide = measurements.filter((m) => SWEEP_WIDE_KINDS.has(m.kind));
+  if (!wide.length) return [...runs];
+  const out = new Map(runs.map((r) => [r.key, r]));
+  const groups = new Map<string, MatrixRun[]>();
+  for (const r of matrix) {
+    if (r.sub?.kind !== "sweep") continue;
+    const g = `${r.corner}|${r.temperature}|${r.supply}`;
+    groups.set(g, [...(groups.get(g) ?? []), r]);
+  }
+  for (const steps of groups.values()) {
+    const done = steps.filter((r) => out.get(r.key)?.status === "ok" && plotsOf(r.key));
+    if (!done.length) continue;
+    const plots = done.flatMap((r, index) => plotsOf(r.key)!.map((p) => ({ ...p, run: { index, label: r.sub!.label, value: r.sub!.value } })));
+    const measured = measureAll(wide, contextOf(plots, done[0].sim, done[0].sources));
+    const host = done.find((r) => r.nominal) ?? done[0];
+    done.forEach((r) => {
+      const run = out.get(r.key)!;
+      const values = { ...run.values }, why = { ...run.why }, notes = { ...run.notes };
+      for (const m of wide) {
+        delete values[m.id];
+        delete why[m.id];
+        delete notes[m.id];
+        if (r !== host) continue;
+        values[m.id] = measured[m.id].value;
+        if (measured[m.id].value === null && measured[m.id].why) why[m.id] = measured[m.id].why!;
+        if (measured[m.id].note) notes[m.id] = measured[m.id].note!;
+      }
+      const { why: _w, notes: _n, ...rest } = run;
+      out.set(r.key, { ...rest, values, ...(Object.keys(why).length ? { why } : {}), ...(Object.keys(notes).length ? { notes } : {}) });
+    });
+  }
+  return runs.map((r) => out.get(r.key)!);
+}
+
 export interface Summary {
   id: string;
   /** Runs with a value. */
@@ -1463,7 +1520,7 @@ export function toCsv(measurements: Measurement[], runs: RunResult[], cornerLabe
         r.sub?.label ?? "",
         ok ? "ok" : r.status === "failed" ? `failed: ${r.message ?? ""}` : r.status,
         ...measurements.map((m) => (ok && r.values[m.id] != null ? String(r.values[m.id]) : "")),
-        ok ? (measurements.every((m) => passes(m, r.values[m.id] ?? null)) ? "yes" : "no") : "",
+        ok ? (measurements.every((m) => !(m.id in r.values) || passes(m, r.values[m.id] ?? null)) ? "yes" : "no") : "",
       ]
         .map(csvCell)
         .join(","),
@@ -1503,7 +1560,7 @@ export function toHtml(measurements: Measurement[], runs: RunResult[], info: Rep
   const all = done
     .map((r) => {
       if (r.status !== "ok") return `<tr><td>${esc(r.label)}</td><td class="fail" colspan="${measurements.length}">Did not simulate: ${esc(r.message ?? "")}</td></tr>`;
-      return `<tr><td>${esc(r.label)}</td>${measurements.map((m) => `<td${cls(hasLimits(m) ? passes(m, r.values[m.id] ?? null) : null)}>${esc(formatValue(r.values[m.id], unitOf(m)))}</td>`).join("")}</tr>`;
+      return `<tr><td>${esc(r.label)}</td>${measurements.map((m) => `<td${cls(hasLimits(m) && m.id in r.values ? passes(m, r.values[m.id] ?? null) : null)}>${esc(formatValue(r.values[m.id], unitOf(m)))}</td>`).join("")}</tr>`;
     })
     .join("\n");
   return `<!doctype html>
@@ -1687,6 +1744,9 @@ export function toCaceYaml(cell: Cell, pdk: Pdk, runs?: RunResult[]): string {
       if (m.signal) lines.push(`      signal: ${yamlStr(m.signal)}`);
       if (m.reference) lines.push(`      reference: ${yamlStr(m.reference)}`);
       if (m.at !== undefined) lines.push(`      at: ${m.at}`);
+      if (m.edge) lines.push(`      edge: ${m.edge}`);
+      if (m.refEdge) lines.push(`      refEdge: ${m.refEdge}`);
+      if (m.nth !== undefined) lines.push(`      nth: ${m.nth}`);
       if (m.from !== undefined) lines.push(`      from: ${m.from}`);
       if (m.to !== undefined) lines.push(`      to: ${m.to}`);
       if (m.expr) lines.push(`      expr: ${yamlStr(m.expr)}`);
@@ -1752,6 +1812,9 @@ export function fromCaceYaml(text: string): { measurements: Measurement[]; matri
       ...(cur.signal ? { signal: cur.signal } : {}),
       ...(cur.reference ? { reference: cur.reference } : {}),
       ...(cur.at !== undefined ? { at: cur.at } : {}),
+      ...(cur.edge ? { edge: cur.edge } : {}),
+      ...(cur.refEdge ? { refEdge: cur.refEdge } : {}),
+      ...(cur.nth !== undefined ? { nth: cur.nth } : {}),
       ...(cur.from !== undefined ? { from: cur.from } : {}),
       ...(cur.to !== undefined ? { to: cur.to } : {}),
       ...(cur.expr ? { expr: cur.expr } : {}),
@@ -1829,12 +1892,14 @@ export function fromCaceYaml(text: string): { measurements: Measurement[]; matri
         } else if (sub === "latchworks") {
           const s = unquoteYaml(val);
           if (k === "testbench" && s) cur._tb = s;
-          else if (k === "analysis" && ["tran", "dc", "ac", "noise", "op", "stb", "sp"].includes(s)) cur.analysis = s as Measurement["analysis"];
+          else if (k === "analysis" && Object.hasOwn(RESULT_LABEL, s)) cur.analysis = s as Measurement["analysis"];
           else if (k === "kind") cur.kind = s;
           else if (k === "signal") cur.signal = s;
           else if (k === "reference") cur.reference = s;
           else if (k === "expr") cur.expr = s;
           else if (k === "at" && Number.isFinite(Number(s))) cur.at = Number(s);
+          else if ((k === "edge" || k === "refEdge") && (s === "rise" || s === "fall" || s === "either")) cur[k] = s;
+          else if (k === "nth" && Number.isInteger(Number(s)) && Number(s) >= 1) cur.nth = Number(s);
           else if (k === "from" && Number.isFinite(Number(s))) cur.from = Number(s);
           else if (k === "to" && Number.isFinite(Number(s))) cur.to = Number(s);
         }

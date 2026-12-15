@@ -66,6 +66,8 @@ function pinOf(core: LayoutCell, ref: LayoutRef, net: string): LayoutPin | undef
  */
 export function generateRfProbeFrame(core: LayoutCell, pdk: Pdk, opts: RfProbeFrameOptions = {}): RfProbeFrameResult {
   if (core.rfProbe) throw new Error(`${core.name} already has an RF probe frame. Remove it first (Pad Ring → Remove RF frame), then generate again.`);
+  if (core.chip) throw new Error(`${core.name} has an I/O pad ring. Remove it first (Pad Ring → Remove), then put the RF probe frame around the core.`);
+  if (core.harness) throw new Error(`${core.name} is placed in the ${core.harness.label}. Take the core out first (Shuttle Harness → Remove), then put the RF probe frame around it.`);
   if (core.pdk !== pdk.id) throw new Error(`${core.name} is drawn for ${core.pdk}, not ${pdk.id}. Open it with its own PDK.`);
   const metals = rfMetalsTopDown(pdk);
   if (metals.length < 2) throw new Error(`An RF probe frame needs two metals and ${pdk.id} declares ${metals.length}. Add the metals to the package's layout.layers.`);

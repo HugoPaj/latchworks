@@ -3,8 +3,10 @@
 //
 // Pure: works on the saved document shape (core/model/types.ts) and runs anywhere.
 
-import type { Cell, Measurement, Part, Project, Volt, Wave } from "./model/types.ts";
+import type { Cell, Measurement, Part, Project, SimSettings, SpecSettings, Volt, Wave } from "./model/types.ts";
 import { clampParam } from "./gmid.ts";
+import { hasSchematic } from "./model/cell-views.ts";
+import { viewFor } from "./model/view-config.ts";
 import type { DeviceKind, Pdk, PdkDevice, PdkParam, PinRole } from "./pdk.ts";
 
 // ---------- migration ----------
@@ -21,7 +23,7 @@ export interface MigrationEntry {
   cell: string;
   /** Part name (M1, V1, ...) or "project". */
   part: string;
-  kind: "device" | "supply" | "source" | "corner" | "analysis" | "spec" | "layout";
+  kind: "device" | "supply" | "source" | "corner" | "analysis" | "spec" | "layout" | "view" | "library" | "macro";
   from: string;
   to: string;
   /** What changed, in plain language, e.g. "L 0.15 → 0.13 µm". */
@@ -373,79 +375,112 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
     return part;
   });
 
-  // Analyses that name sources or step voltages.
-  const sim = { ...cell.sim };
-  const scaleRange = <T extends { source: string; start: number; stop: number; step: number }>(r: T): T => {
-    const isVolt = sources.has(r.source) || r.source.startsWith("supply_");
-    const s = isVolt ? scale : 1;
-    return { ...r, source: mapSupplySource(from, to, r.source)!, start: Number((r.start * s).toPrecision(6)), stop: Number((r.stop * s).toPrecision(6)), step: Number((r.step * s).toPrecision(6)) };
-  };
-  if (sim.dc) {
-    sim.dc = { ...scaleRange(sim.dc), ...(sim.dc.second ? { second: scaleRange(sim.dc.second) } : {}) };
-    if (scale !== 1) report.push({ cell: cell.name, part: "DC sweep", kind: "analysis", from: `${cell.sim.dc!.start}..${cell.sim.dc!.stop}`, to: `${sim.dc.start}..${sim.dc.stop}`, changes: [], severity: "info" });
-  }
-  if (sim.ac) sim.ac = { ...sim.ac, input: mapSupplySource(from, to, sim.ac.input)! };
-  if (sim.noise) sim.noise = { ...sim.noise, input: mapSupplySource(from, to, sim.noise.input)! };
-  if (sim.ic) sim.ic = sim.ic.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
-  if (sim.nodeset) sim.nodeset = sim.nodeset.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
-  if (sim.temperature !== undefined) {
-    const t = to.simulator.ngspice.temperature;
-    const clamped = Math.min(t.max, Math.max(t.min, sim.temperature));
-    if (clamped !== sim.temperature) warnings.push(`${cell.name}: temperature ${sim.temperature} °C is outside ${to.manifest.name}'s range; set to ${clamped} °C.`);
-    sim.temperature = clamped;
-  }
-  if (sim.sweep?.target.startsWith("supply_")) sim.sweep = { ...sim.sweep, target: mapSupplySource(from, to, sim.sweep.target)! };
-
-  let specs = cell.specs;
-  if (specs) {
-    // A DC sweep of a voltage source was scaled above: its x axis (a crossing's value, a value's point,
-    // a window) is in volts and moves with it.
-    const dcVolt = !!cell.sim.dc && (sources.has(cell.sim.dc.source) || cell.sim.dc.source.startsWith("supply_"));
-    const measurements = specs.measurements.map((m): Measurement => {
-      const next: Measurement = { ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) };
-      // An expression spec given in volts (a threshold read off another spec, a hysteresis) is a level too.
-      const yVolt = voltageOfNet(m, named) || (m.kind === "expr" && m.unit?.trim() === "V"), xVolt = m.analysis === "dc" && dcVolt;
-      // A crossing's voltage is its level (its limits are a time or the swept value); any other kind's, its limits.
-      const cross = m.kind === "cross";
-      const kept = cross ? m.at !== undefined : m.min !== undefined || m.max !== undefined || m.target !== undefined;
-      if (scale !== 1 && !yVolt && kept && (m.kind === "expr" || (LEVEL_KINDS.has(m.kind) && m.signal?.trim().startsWith("="))))
-        report.push({ cell: cell.name, part: m.name, kind: "spec", from: cross ? "level" : "limits", to: "kept", changes: [`an expression's ${cross ? "crossing level is" : "limits are"} kept${m.kind === "expr" ? " (give it unit V to scale them as a voltage)" : ""}: review ${cross ? "it" : "them"} against the ${Number(scale.toPrecision(4))}× supply`], severity: "warning" });
-      if (scale === 1 || (!yVolt && !xVolt)) return next;
-      const sc = (v: number | undefined) => (v === undefined ? undefined : Number((v * scale).toPrecision(6)));
-      // A crossing's value is where it crosses (a time, or the swept value) and its level is the signal's;
-      // a value's point is on the x axis and its limits the signal's; a level kind's limits the signal's.
-      const point = m.kind === "value";
-      const limits = cross ? xVolt : yVolt, at = cross ? yVolt : point ? xVolt : false;
-      const was: string[] = [], now: string[] = [];
-      const move = (k: "min" | "max" | "target" | "at" | "from" | "to", label: string = k) => {
-        if (m[k] === undefined) return;
-        next[k] = sc(m[k]);
-        was.push(`${label} ${m[k]}`);
-        now.push(`${label} ${next[k]}`);
-      };
-      if (limits) for (const k of ["min", "max", "target"] as const) move(k);
-      if (at) move("at", cross ? "level" : "at");
-      if (xVolt) for (const k of ["from", "to"] as const) move(k);
-      if (was.length) report.push({ cell: cell.name, part: m.name, kind: "spec", from: `${was.join(", ")} V`, to: `${now.join(", ")} V`, changes: [`voltage limits × ${Number(scale.toPrecision(4))}, as the sources; review a limit that should not follow the supply (an offset, a rating)`], severity: "info" });
-      return next;
-    });
-    const corners = specs.matrix.corners?.map((c) => mapCorner(from, to, c)).filter((c): c is string => !!c);
-    const tRange = to.simulator.ngspice.temperature;
-    const temperatures = specs.matrix.temperatures?.map((t) => Math.min(tRange.max, Math.max(tRange.min, t)));
-    if (specs.matrix.corners && corners && corners.length !== specs.matrix.corners.length) {
-      report.push({ cell: cell.name, part: "specs", kind: "spec", from: specs.matrix.corners.join(", "), to: corners.join(", ") || "(all)", changes: ["corners without a counterpart were dropped"], severity: "warning" });
-    }
-    specs = {
-      measurements,
-      matrix: {
-        ...specs.matrix,
-        ...(corners ? { corners: corners.length ? [...new Set(corners)] : undefined } : {}),
-        ...(temperatures ? { temperatures: [...new Set(temperatures)] } : {}),
-        ...(specs.matrix.mc && !to.simulator.ngspice.monteCarlo ? { mc: 0 } : {}),
-      },
+  // Each testbench's analyses (which name sources or step voltages) and specs: the one being worked on
+  // (`cell.sim`, `cell.specs`) and every other one the cell keeps (`cell.testbenches`).
+  const several = (cell.testbenches?.length ?? 0) > 1;
+  const bench = (simIn: SimSettings, specsIn: SpecSettings | undefined, tb: string | undefined): { sim: SimSettings; specs: SpecSettings | undefined } => {
+    const where = several && tb ? `${cell.name} [${tb}]` : cell.name;
+    const sim = { ...simIn };
+    const scaleRange = <T extends { source: string; start: number; stop: number; step: number }>(r: T): T => {
+      const isVolt = sources.has(r.source) || r.source.startsWith("supply_");
+      const s = isVolt ? scale : 1;
+      return { ...r, source: mapSupplySource(from, to, r.source)!, start: Number((r.start * s).toPrecision(6)), stop: Number((r.stop * s).toPrecision(6)), step: Number((r.step * s).toPrecision(6)) };
     };
-  }
-  const { layout: staleLayout, ...restCell } = cell as Cell & { layout?: unknown };
+    if (sim.dc) {
+      sim.dc = { ...scaleRange(sim.dc), ...(sim.dc.second ? { second: scaleRange(sim.dc.second) } : {}) };
+      if (scale !== 1) report.push({ cell: where, part: "DC sweep", kind: "analysis", from: `${simIn.dc!.start}..${simIn.dc!.stop}`, to: `${sim.dc.start}..${sim.dc.stop}`, changes: [], severity: "info" });
+    }
+    if (sim.ac) sim.ac = { ...sim.ac, input: mapSupplySource(from, to, sim.ac.input)! };
+    if (sim.noise) sim.noise = { ...sim.noise, input: mapSupplySource(from, to, sim.noise.input)! };
+    if (sim.ic) sim.ic = sim.ic.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
+    if (sim.nodeset) sim.nodeset = sim.nodeset.map((x) => ({ ...x, value: Number((x.value * scale).toPrecision(6)) }));
+    if (sim.temperature !== undefined) {
+      const t = to.simulator.ngspice.temperature;
+      const clamped = Math.min(t.max, Math.max(t.min, sim.temperature));
+      if (clamped !== sim.temperature) warnings.push(`${where}: temperature ${sim.temperature} °C is outside ${to.manifest.name}'s range; set to ${clamped} °C.`);
+      sim.temperature = clamped;
+    }
+    if (sim.sweep?.target.startsWith("supply_")) sim.sweep = { ...sim.sweep, target: mapSupplySource(from, to, sim.sweep.target)! };
+
+    let specs = specsIn;
+    if (specs) {
+      // A DC sweep of a voltage source was scaled above: its x axis (a crossing's value, a value's point,
+      // a window) is in volts and moves with it.
+      const dcVolt = !!simIn.dc && (sources.has(simIn.dc.source) || simIn.dc.source.startsWith("supply_"));
+      const measurements = specs.measurements.map((m): Measurement => {
+        const next: Measurement = { ...m, signal: mapSupplySource(from, to, m.signal), reference: mapSupplySource(from, to, m.reference) };
+        // An expression spec given in volts (a threshold read off another spec, a hysteresis) is a level too.
+        const yVolt = voltageOfNet(m, named) || (m.kind === "expr" && m.unit?.trim() === "V"), xVolt = m.analysis === "dc" && dcVolt;
+        // A crossing's voltage is its level (its limits are a time or the swept value); any other kind's, its limits.
+        const cross = m.kind === "cross";
+        const kept = cross ? m.at !== undefined : m.min !== undefined || m.max !== undefined || m.target !== undefined;
+        // A swing on a net (a slew rate, a tone's amplitude) may follow the supply or be a requirement of
+        // its own: kept, and flagged to review.
+        if (scale !== 1 && kept && SWING_KINDS.has(m.kind) && (netSignal(m, named) || !!m.signal?.trim().startsWith("=")))
+          report.push({ cell: where, part: m.name, kind: "spec", from: "limits", to: "kept", changes: [`a swing's limits are kept: review them against the ${Number(scale.toPrecision(4))}× supply`], severity: "warning" });
+        else if (scale !== 1 && !yVolt && kept && (m.kind === "expr" || (LEVEL_KINDS.has(m.kind) && m.signal?.trim().startsWith("="))))
+          report.push({ cell: where, part: m.name, kind: "spec", from: cross ? "level" : "limits", to: "kept", changes: [`an expression's ${cross ? "crossing level is" : "limits are"} kept${m.kind === "expr" ? " (give it unit V to scale them as a voltage)" : ""}: review ${cross ? "it" : "them"} against the ${Number(scale.toPrecision(4))}× supply`], severity: "warning" });
+        if (scale === 1 || (!yVolt && !xVolt)) return next;
+        const sc = (v: number | undefined) => (v === undefined ? undefined : Number((v * scale).toPrecision(6)));
+        // A crossing's value is where it crosses (a time, or the swept value) and its level is the signal's;
+        // a value's point is on the x axis and its limits the signal's; a level kind's limits the signal's.
+        const point = m.kind === "value";
+        const limits = cross ? xVolt : yVolt, at = cross ? yVolt : point ? xVolt : false;
+        const was: string[] = [], now: string[] = [];
+        const move = (k: "min" | "max" | "target" | "at" | "from" | "to", label: string = k) => {
+          if (m[k] === undefined) return;
+          next[k] = sc(m[k]);
+          was.push(`${label} ${m[k]}`);
+          now.push(`${label} ${next[k]}`);
+        };
+        if (limits) for (const k of ["min", "max", "target"] as const) move(k);
+        if (at) move("at", cross ? "level" : "at");
+        if (xVolt) for (const k of ["from", "to"] as const) move(k);
+        if (was.length) report.push({ cell: where, part: m.name, kind: "spec", from: `${was.join(", ")} V`, to: `${now.join(", ")} V`, changes: [`voltage limits × ${Number(scale.toPrecision(4))}, as the sources; review a limit that should not follow the supply (an offset, a rating)`], severity: "info" });
+        return next;
+      });
+      const corners = specs.matrix.corners?.map((c) => mapCorner(from, to, c)).filter((c): c is string => !!c);
+      const tRange = to.simulator.ngspice.temperature;
+      const temperatures = specs.matrix.temperatures?.map((t) => Math.min(tRange.max, Math.max(tRange.min, t)));
+      if (specs.matrix.corners && corners && corners.length !== specs.matrix.corners.length) {
+        report.push({ cell: where, part: "specs", kind: "spec", from: specs.matrix.corners.join(", "), to: corners.join(", ") || "(all)", changes: ["corners without a counterpart were dropped"], severity: "warning" });
+      }
+      specs = {
+        measurements,
+        matrix: {
+          ...specs.matrix,
+          ...(corners ? { corners: corners.length ? [...new Set(corners)] : undefined } : {}),
+          ...(temperatures ? { temperatures: [...new Set(temperatures)] } : {}),
+          ...(specs.matrix.mc && !to.simulator.ngspice.monteCarlo ? { mc: 0 } : {}),
+        },
+      };
+    }
+    return { sim, specs };
+  };
+  // The testbench being worked on (`activeTestbench` in the app; "default" when the cell names none).
+  const active = cell.testbench ?? "default";
+  const { sim, specs } = bench(cell.sim, cell.specs, active);
+  const testbenches = cell.testbenches?.map((t) => {
+    const b = t.name === active ? { sim, specs } : bench(t.sim, t.specs, t.name);
+    const { specs: _s, ...rest } = t;
+    return { ...rest, sim: b.sim, ...(b.specs ? { specs: b.specs } : {}) };
+  });
+  const { layout: staleLayout, drcWaivers, ...restCell } = cell as Cell & { layout?: unknown };
+  // An extraction of that layout goes with it (a cell with a schematic falls back to it; every choice
+  // of it is dropped in `migrateProjectPdk`); any other SPICE view stays, flagged when it names the
+  // old package's models.
+  const views = cell.views?.filter((v) => {
+    if (v.kind === "extracted" && v.layoutHash && staleLayout && hasSchematic(cell)) {
+      report.push({ cell: cell.name, part: v.name, kind: "view", from: "extracted view", to: "(removed)", changes: [`taken from the ${from.manifest.name} layout: lay the cell out on ${to.manifest.name} and extract it again`], severity: "warning" });
+      return false;
+    }
+    const old = v.kind === "behavioral" ? [] : oldModels(v.code, from, to);
+    if (old.length) report.push({ cell: cell.name, part: v.name, kind: "view", from: old.join(", "), to: "(kept)", changes: [`names ${from.manifest.name} models: replace them with ${to.manifest.name}'s, or make the view again`], severity: "warning" });
+    return true;
+  });
+  // Waivers name the old package's rules and findings: they go, with or without the layout.
+  if (drcWaivers?.length)
+    report.push({ cell: cell.name, part: "DRC waivers", kind: "layout", from: `${drcWaivers.length}`, to: "(removed)", changes: [`they waived findings of ${from.manifest.name}'s rules: waive again on the new layout where it still applies`], severity: "warning" });
   if (staleLayout) {
     report.push({
       cell: cell.name,
@@ -458,7 +493,59 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
     });
     warnings.push(`${cell.name}: stale layout from ${from.manifest.name} was cleared because mask layers and design rules differ; regenerate the layout on ${to.manifest.name}.`);
   }
-  return { ...restCell, parts, sim, ...(specs ? { specs } : {}) };
+  const { views: _v, ...kept } = restCell;
+  return { ...kept, parts, sim, ...(specs ? { specs } : {}), ...(testbenches ? { testbenches } : {}), ...(views?.length ? { views } : {}) };
+}
+
+/**
+ * The cells with no choice left of a view migration removed: a block's `view`, and each view
+ * configuration's entry (the cell's and every testbench's) whose cell, by `cell:<id>` or by the
+ * block `inst:<name>` places, chose a removed view and now has nothing for that choice. A view's id
+ * is the cell's own (two cells may each have an "extracted"), so each choice is read against its cell.
+ */
+function withoutRemovedViews(before: readonly Cell[], after: Cell[]): Cell[] {
+  const was = new Map(before.map((c) => [c.id, c])), now = new Map(after.map((c) => [c.id, c]));
+  const removed = new Map(before.map((c) => [c.id, new Set((c.views ?? []).filter((v) => !now.get(c.id)?.views?.some((w) => w.id === v.id)).map((v) => v.id))]));
+  if (![...removed.values()].some((s) => s.size)) return after;
+  const lost = (cellId: string | undefined, choice: string) => {
+    const old = cellId ? was.get(cellId) : undefined, cur = cellId ? now.get(cellId) : undefined;
+    if (!old || !cur) return false;
+    const v = viewFor(old, choice);
+    return v !== null && v !== "schematic" && removed.get(cellId!)!.has(v.id) && viewFor(cur, choice) === null;
+  };
+  return after.map((c) => {
+    const placed = (name: string) => c.parts.find((p) => p.kind === "block" && p.name === name)?.cell;
+    const clean = (vc: Record<string, string> | undefined) => {
+      if (!vc) return vc;
+      const kept = Object.entries(vc).filter(([k, v]) => !lost(k.startsWith("cell:") ? k.slice(5) : k.startsWith("inst:") ? placed(k.slice(5)) : undefined, v));
+      return kept.length === Object.keys(vc).length ? vc : Object.fromEntries(kept);
+    };
+    const parts = c.parts.map((p) => (p.kind === "block" && p.view && p.cell && removed.get(p.cell)?.has(p.view) ? ((({ view: _v, ...rest }) => rest)(p) as Part) : p));
+    const viewConfig = clean(c.viewConfig);
+    const testbenches = c.testbenches?.map((t) => { const vc = clean(t.viewConfig); return vc === t.viewConfig ? t : { ...t, viewConfig: vc }; });
+    const same = viewConfig === c.viewConfig && parts.every((p, i) => p === c.parts[i]) && (testbenches ?? []).every((t, i) => t === c.testbenches![i]);
+    return same ? c : { ...c, parts, ...(c.viewConfig ? { viewConfig } : {}), ...(testbenches ? { testbenches } : {}) };
+  });
+}
+
+/** The model names a device template writes (the tokens that are neither the instance, a pin, nor a parameter). */
+function modelNames(pdk: Pdk): Set<string> {
+  const out = new Set<string>();
+  for (const d of pdk.devices) for (const t of d.spice.split(/\s+/).slice(1)) if (t && !/[{}=()]/.test(t)) out.add(t.toLowerCase());
+  return out;
+}
+
+/** The models of `from` (that `to` lacks) a SPICE text's elements name: a view or library written for the old package. */
+function oldModels(text: string, from: Pdk, to: Pdk): string[] {
+  const mine = modelNames(to);
+  const theirs = [...modelNames(from)].filter((m) => !mine.has(m));
+  const found = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!/^[a-z]/i.test(t)) continue; // a comment, a continuation, a dot command
+    for (const w of t.split(/\s+/).slice(1)) if (theirs.includes(w.toLowerCase())) found.add(w);
+  }
+  return [...found].sort();
 }
 
 /**
@@ -469,23 +556,73 @@ function migrateCell(cell: Cell, from: Pdk, to: Pdk, opts: Required<MigrateOptio
  */
 /** Kinds whose value (and limits) is the signal's own level, in volts when the signal is a node. */
 const LEVEL_KINDS = new Set(["min", "max", "pkpk", "mean", "rms", "value", "op", "cross"]);
+/** Kinds in volts (or per second, or dBV) on a node that are not its level: kept and flagged on migration. */
+const SWING_KINDS = new Set(["slew", "hb_fund", "hb_iip3_v"]);
 
 /**
  * A measurement of a node's voltage: a level kind on a net (not a current `i(…)` or `@dev[i]`, a source
  * by its name, a supply's, or an '=' expression, whose offsets and ratios need not follow the supply).
  */
 function voltageOfNet(m: Measurement, named: Set<string>): boolean {
-  const sig = m.signal?.trim().toLowerCase();
-  // `@r1[i]` is a device's current; `i(…)` a source's; a supply's name its current or power.
-  return LEVEL_KINDS.has(m.kind) && !!sig && !sig.startsWith("=") && !sig.startsWith("@") && !/^i\(/.test(sig) && !named.has(sig) && !sig.startsWith("supply");
+  return LEVEL_KINDS.has(m.kind) && netSignal(m, named);
 }
+
+/** The signal is a node's voltage (not an '=' expression, a device's `@r1[i]` or a source's `i(…)` current, nor a source or supply by name). */
+function netSignal(m: Measurement, named: Set<string>): boolean {
+  const sig = m.signal?.trim().toLowerCase();
+  return !!sig && !sig.startsWith("=") && !sig.startsWith("@") && !/^i\(/.test(sig) && !named.has(sig) && !sig.startsWith("supply");
+}
+
+/**
+ * What migration does with each field of a cell and of a project. Typed over every key, so a field
+ * added to either fails the typecheck until it is decided here; test/project-field-matrix.test.ts
+ * holds each to what it says.
+ */
+export const MIGRATED_CELL_FIELDS: Record<keyof Cell, "kept" | "migrated" | "cleared" | "checked"> = {
+  id: "kept",
+  name: "kept",
+  parts: "migrated", // devices matched, supplies mapped, sources scaled; a block's choice of a removed view dropped
+  wires: "kept",
+  sim: "migrated", // supplies, sweeps, .ic and .nodeset, the temperature
+  specs: "migrated", // voltage limits scaled, corners mapped
+  params: "kept", // a variable in volts is the user's (a source's DC expression is flagged)
+  symbol: "kept",
+  views: "checked", // an extraction of the old layout removed; a SPICE view naming old models flagged
+  testbench: "kept",
+  testbenches: "migrated", // each as the one being worked on
+  viewConfig: "migrated", // a choice of a removed view dropped
+  layout: "cleared",
+  layoutConstraints: "kept",
+  drcWaivers: "cleared", // with the layout they waived findings of
+};
+export const MIGRATED_PROJECT_FIELDS: Record<keyof Project, "kept" | "migrated" | "cleared" | "checked"> = {
+  format: "kept",
+  name: "kept",
+  pdk: "migrated",
+  corner: "migrated",
+  annotate: "kept",
+  params: "kept",
+  libraries: "checked", // flagged when they name old models
+  cells: "migrated",
+  comments: "kept",
+  digital: "kept", // RTL and constraints are the package's to map
+  macros: "checked", // flagged: harden again with the new standard cells
+};
 
 export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, opts: MigrateOptions = {}): MigrationResult {
   const o: Required<MigrateOptions> = { scaleVoltages: opts.scaleVoltages ?? true, preserveAspectRatio: opts.preserveAspectRatio ?? true };
   const report: MigrationEntry[] = [];
   const warnings: string[] = [];
   if (project.pdk.id !== fromPdk.id) warnings.push(`The project says it uses "${project.pdk.id}", not "${fromPdk.id}".`);
-  const cells = project.cells.map((c) => migrateCell(c, fromPdk, toPdk, o, report, warnings));
+  // A block or a view configuration that chose a view migration removed (an extraction of the old
+  // layout) falls back to the cell's schematic.
+  const cells = withoutRemovedViews(project.cells, project.cells.map((c) => migrateCell(c, fromPdk, toPdk, o, report, warnings)));
+  for (const lib of project.libraries ?? []) {
+    const old = oldModels(lib.raw, fromPdk, toPdk);
+    if (old.length) report.push({ cell: "", part: lib.name, kind: "library", from: old.join(", "), to: "(kept)", changes: [`names ${fromPdk.manifest.name} models: import the subcircuit again for ${toPdk.manifest.name}`], severity: "warning" });
+  }
+  for (const name of Object.keys(project.macros ?? {}))
+    report.push({ cell: "", part: name, kind: "macro", from: fromPdk.id, to: "(kept)", changes: [`hardened with ${fromPdk.manifest.name}'s standard cells: harden it again on ${toPdk.manifest.name} before placing it`], severity: "warning" });
   const corner = mapCorner(fromPdk, toPdk, project.corner) ?? toPdk.simulator.ngspice.defaultCorner;
   report.push({ cell: "", part: "project", kind: "corner", from: project.corner, to: corner, changes: [], severity: "info" });
   const vf = fromPdk.supplies[fromPdk.defaultSupply].nominal;

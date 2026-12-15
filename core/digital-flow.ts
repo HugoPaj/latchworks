@@ -1161,7 +1161,7 @@ export function runTapeoutPrecheck(opts: PrecheckOptions): PrecheckResult {
   const drc = opts.drc ?? runDrc(L);
   items.push({ id: "drc", label: "DRC clean (built-in rules)", status: drc.length ? "fail" : "pass", detail: drc.length ? `${drc.length} violation${drc.length > 1 ? "s" : ""}, first: ${drc[0].message}` : "No violations" });
   if (!opts.lvs) {
-    const needLvs = L.devices.length > 0 || !!L.chip || !!L.harness || opts.requireLvs === true;
+    const needLvs = L.devices.length > 0 || !!L.chip || !!L.harness || !!L.rfProbe || opts.requireLvs === true;
     items.push({
       id: "lvs",
       label: "LVS clean",

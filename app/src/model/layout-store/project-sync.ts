@@ -12,6 +12,7 @@ import { backend } from "../../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../../core/foundry-cells.ts";
 import { derived, pdkOf, useApp } from "../../store.ts";
 import { layoutCircuit } from "../../../../core/model/circuit.ts";
+import { wrapsCore } from "../../../../core/layout-core.ts";
 import type { Cell, Project } from "../../../../core/model/types.ts";
 import { type LayoutState, get, initialLayoutState, set } from "./state.ts";
 import { resetWorkerState } from "./worker-sync.ts";
@@ -30,8 +31,8 @@ const upgraded = new WeakMap<LayoutCell, LayoutCell>();
  * hand edits stay). The project takes the pins with the cell's next layout edit.
  */
 export function withSupplyPins(project: Project, cell: Cell, layout: LayoutCell): LayoutCell {
-  // A chip or a harness is drawn around its core, whose own pins are what the decks see.
-  if (layout.chip || layout.harness) return layout;
+  // A chip, a harness or an RF probe frame is drawn around its core, whose own pins are what the decks see.
+  if (wrapsCore(layout)) return layout;
   const hit = upgraded.get(layout);
   if (hit) return hit;
   const pdk = pdkOf(project);

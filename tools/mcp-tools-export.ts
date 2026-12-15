@@ -129,7 +129,7 @@ export const exportTools: ToolDef[] = [
     const cell = cellArg(t.project, a.cell);
     const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
-    const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+    const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
     withMacroFiles(server, layout, t.pdk);
     const drc = runDrc(layout);
@@ -214,7 +214,7 @@ export const exportTools: ToolDef[] = [
         }
       }
     } else {
-      const layout = rt.layout ?? (cell.layout?.chip || cell.layout?.harness ? cell.layout : undefined) ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
+      const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
       rt.layout = layout;
       if (format === "gds" || format === "oasis") withMacroFiles(server, layout, t.pdk);
       if (format === "gds") binaryFiles[`${safe}.gds`] = exportGds(layout, { pdk: t.pdk });
