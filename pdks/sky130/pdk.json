@@ -4579,6 +4579,22 @@
       "fringeHalo": 8,
       "junctionCap": 1040
     },
+    "em": {
+      "source": "the sky130_fd_sc_hd tech LEF (DCCURRENTDENSITY AVERAGE, Iavg_max at Tj 90 °C); SkyWater publishes none for li1, licon or poly, which keep the generic estimates",
+      "temperature": 90,
+      "layers": {
+        "MET2": { "jmax": 2.8 },
+        "MET3": { "jmax": 2.8 },
+        "MET4": { "jmax": 6.8 },
+        "MET5": { "jmax": 6.8 },
+        "TOPMETAL1": { "jmax": 10.17 },
+        "VIA1": { "cutMax": 0.36 },
+        "VIA2": { "cutMax": 0.29 },
+        "VIA3": { "cutMax": 0.48 },
+        "VIA4": { "cutMax": 0.48 },
+        "TOPVIA1": { "cutMax": 2.49 }
+      }
+    },
     "stdCells": {
       "libraryName": "sky130_fd_sc_hd",
       "site": {

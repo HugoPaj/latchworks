@@ -4007,6 +4007,24 @@
       "fringeHalo": 8,
       "junctionCap": 955
     },
+    "em": {
+      "source": "GF180MCU design manual 14.2, unidirectional (DC) limits at 110 °C: Metal1 to Metal4 1 mA/µm, the 9 kÅ top metal 1.8 mA/µm, a via 0.28 mA, a contact 0.21 mA (the poly contact's; a COMP contact takes 0.28)",
+      "temperature": 110,
+      "activationEv": 0.7,
+      "currentExponent": 2,
+      "layers": {
+        "MET1": { "jmax": 1 },
+        "MET2": { "jmax": 1 },
+        "MET3": { "jmax": 1 },
+        "MET4": { "jmax": 1 },
+        "MET5": { "jmax": 1.8 },
+        "CONT": { "cutMax": 0.21 },
+        "VIA1": { "cutMax": 0.28 },
+        "VIA2": { "cutMax": 0.28 },
+        "VIA3": { "cutMax": 0.28 },
+        "VIA4": { "cutMax": 0.28 }
+      }
+    },
     "stdCells": {
       "libraryName": "gf180mcu_fd_sc_mcu7t5v0",
       "site": {

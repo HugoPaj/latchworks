@@ -1015,7 +1015,8 @@ export interface PdkLayout {
    * (`cutMax`, mA per cut). Layers left out use conservative generic limits.
    */
   em?: {
-    layers: Record<string, { jmax?: number; cutMax?: number }>;
+    /** `imax`: mA a narrow line may carry whatever its width (the limit is the larger of jmax·w and it). */
+    layers: Record<string, { jmax?: number; imax?: number; cutMax?: number }>;
     /** Temperature the limits hold at (°C); a check at another temperature derates them (Black's equation). Default 110. */
     temperature?: number;
     /** Activation energy of the metal's electromigration (eV) for the derating. Default 0.9 (Al-Cu). */

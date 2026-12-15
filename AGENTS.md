@@ -816,7 +816,14 @@ foundry decks.
 `test/oasis-engine.test.ts` has KLayout read each file next to the GDSII and compare them
 (LayoutDiff), with a negative control. `core/ir-drop.ts` solves the static IR drop of the
 supply nets on a resistor mesh of the drawn conductors (the PEX's sheet and cut resistances)
-with the operating-point currents; the analog lint runs it when it has a layout.
+with the operating-point currents (each transistor's current enters on the diffusion beside each of
+its channels, an equal share per finger and never on its gate poly, so it reaches the rail through
+that terminal's own contacts); the analog lint runs it when
+it has a layout. `core/em-check.ts` holds each branch's current to the package's `layout.em`, the
+foundry's limits (SKY130's tech LEF at 90 °C, GF180MCU's design manual at 110 °C, IHP's process
+specification at 105 °C with IMAX for narrow lines, `imax`), and generic ones moved to that
+temperature where the foundry gives none (SKY130's li1 and licon); `test/em-check.test.ts` holds
+each package to its table.
 Back-annotation is in `core/pex.ts`: `backAnnotate` swaps the laid-out devices and blocks for
 the extraction (`backAnnotatePorts` lists the nets it must bring out; a loop probe is a wire in the
 layout, so its two nets are one and a probe left on one net is dropped, except a probe of the cell

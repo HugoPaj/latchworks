@@ -5,9 +5,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GENERIC_EM_LIMITS, emCheck, emFromIrDrop, emLimits } from "../core/em-check.ts";
+import { GENERIC_EM_LIMITS, emCheck, emDerating, emFromIrDrop, emLimits } from "../core/em-check.ts";
 import { solveDrop, type IrDropMeshInput, type IrDropReport } from "../core/ir-drop.ts";
-import { flatDeviceInstances, generateLayoutFromCell } from "../core/layout.ts";
+import { extractLayout, flatDeviceInstances, flattenLayout, generateLayoutFromCell } from "../core/layout.ts";
+import { circuitOf, mos } from "./layout-fixtures.ts";
 import { listPdkIds, loadPdk } from "../core/pdk-node.ts";
 import type { Pdk } from "../core/pdk.ts";
 import { buildRcMesh, MESH_CUTS, MESH_LAYERS } from "../core/rc-mesh.ts";
@@ -141,8 +142,96 @@ test("the package's own limits are used where it declares them", () => {
   assert.equal(l.from.MET1, "pdk");
   assert.equal(l.from.MET2, "generic");
   assert.match(l.source, /test deck at 105 °C/);
-  assert.equal(emLimits(pdk).from.MET1, pdk.layout?.em ? "pdk" : "generic");
+  // The generic limits hold at 110 °C: a package whose own hold at 105 °C gets them moved there.
+  close(l.limits.MET2!.jmax!, emLimits({ ...pdk, layout: { ...pdk.layout!, em: undefined } }).limits.MET2!.jmax! * emDerating(105), 1e-12);
 });
+
+test("each package carries its foundry's published limits, at the foundry's temperature", () => {
+  // SKY130: the sky130_fd_sc_hd tech LEF's DCCURRENTDENSITY AVERAGE at Tj 90 °C (met1 to met5 are
+  // the package's MET2 to TOPMETAL1; mcon to via4 its VIA1 to TOPVIA1). li1 and licon have none.
+  // GF180MCU: design manual 14.2, unidirectional at 110 °C. IHP SG13G2: process specification 2.15,
+  // 105 °C, with IMAX for minimum-width lines.
+  const table: Record<string, { t: number; jmax: Record<string, number>; imax?: Record<string, number>; cut: Record<string, number>; generic: string[] }> = {
+    sky130: { t: 90, jmax: { MET2: 2.8, MET3: 2.8, MET4: 6.8, MET5: 6.8, TOPMETAL1: 10.17 }, cut: { VIA1: 0.36, VIA2: 0.29, VIA3: 0.48, VIA4: 0.48, TOPVIA1: 2.49 }, generic: ["MET1", "CONT"] },
+    gf180mcu: { t: 110, jmax: { MET1: 1, MET2: 1, MET3: 1, MET4: 1, MET5: 1.8 }, cut: { CONT: 0.21, VIA1: 0.28, VIA2: 0.28, VIA3: 0.28, VIA4: 0.28 }, generic: [] },
+    "ihp-sg13g2": { t: 105, jmax: { MET1: 1, MET2: 2, MET3: 2, MET4: 2, MET5: 2, TOPMETAL1: 15, TOPMETAL2: 16 }, imax: { MET1: 0.36, MET2: 0.6, MET3: 0.6, MET4: 0.6, MET5: 0.6 }, cut: { CONT: 0.3, VIA1: 0.4, VIA2: 0.4, VIA3: 0.4, VIA4: 0.4, TOPVIA1: 1.4, TOPVIA2: 10 }, generic: [] },
+  };
+  for (const [id, want] of Object.entries(table)) {
+    const l = emLimits(loadPdk(id));
+    assert.equal(l.temperature, want.t, id);
+    for (const [layer, j] of Object.entries(want.jmax)) assert.deepEqual([l.limits[layer as "MET1"]!.jmax, l.from[layer as "MET1"]], [j, "pdk"], `${id} ${layer}`);
+    for (const [layer, i] of Object.entries(want.imax ?? {})) assert.equal(l.limits[layer as "MET1"]!.imax, i, `${id} ${layer} imax`);
+    for (const [layer, c] of Object.entries(want.cut)) assert.deepEqual([l.limits[layer as "VIA1"]!.cutMax, l.from[layer as "VIA1"]], [c, "pdk"], `${id} ${layer}`);
+    for (const layer of want.generic) assert.equal(l.from[layer as "MET1"], "generic", `${id} ${layer}`);
+    assert.doesNotMatch(l.source, /declares no layout\.em/, id);
+  }
+});
+
+test("a narrow line carries the package's imax whatever its width; a wide one its jmax per µm", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const strip = (widthNm: number, current: number) => {
+    const input: IrDropMeshInput = {
+      pieces: [{ shape: "s", layer: "MET1", box: { x1: 0, y1: 0, x2: 10000, y2: widthNm } }],
+      cuts: [],
+      holds: [{ layer: "MET1", x: 0, y: widthNm / 2 }],
+      loads: [{ device: "M1", role: "drain", box: { x1: 9900, y1: 0, x2: 10000, y2: widthNm }, current }],
+      tech: { layers: { MET1: { sheetRes: 0.1 } } },
+      branches: true,
+    };
+    const ir = { nets: [{ net: "vdd", mesh: solveDrop(input).mesh }], skipped: [] } as unknown as IrDropReport;
+    return emFromIrDrop(ir, pdk).shapes.s;
+  };
+  // 0.2 µm of Metal1: IMAX 0.36 mA, so 0.3 mA passes though it is 1.5 mA/µm against jmax 1.
+  const narrow = strip(200, 0.3e-3);
+  close(narrow.density, 1.5, 1e-6);
+  close(narrow.limit!, 0.36 / 0.2, 1e-9);
+  assert.ok(narrow.utilization < 1);
+  assert.ok(strip(200, 0.4e-3).utilization > 1, "past IMAX it fails");
+  // 1 µm: jmax·w = 1 mA is above IMAX, so the limit per µm is jmax.
+  close(strip(1000, 0.5e-3).limit!, 1, 1e-9);
+  // A stricter density given for the layer replaces the narrow-line floor as well.
+  const ir = (widthNm: number, current: number) => ({ nets: [{ net: "vdd", mesh: solveDrop({ pieces: [{ shape: "s", layer: "MET1", box: { x1: 0, y1: 0, x2: 10000, y2: widthNm } }], cuts: [], holds: [{ layer: "MET1", x: 0, y: widthNm / 2 }], loads: [{ device: "M1", role: "drain", box: { x1: 9900, y1: 0, x2: 10000, y2: widthNm }, current }], tech: { layers: { MET1: { sheetRes: 0.1 } } }, branches: true }).mesh }], skipped: [] }) as unknown as IrDropReport;
+  const strict = emFromIrDrop(ir(200, 0.3e-3), pdk, { limits: { MET1: { jmax: 0.5 } } }).shapes.s;
+  close(strict.limit!, 0.5, 1e-9);
+  assert.ok(strict.utilization > 1);
+  // The width asked for carries the current at jmax (the floor is left behind once wider).
+  const over = emFromIrDrop(ir(200, 0.5e-3), pdk);
+  assert.match(over.fix ?? "", /at least 0\.5 µm/);
+});
+
+for (const id of listPdkIds()) {
+  test(`[${id}] a transistor's current leaves through every source and drain diffusion of its fingers, never its gate`, () => {
+    const pdk = loadPdk(id);
+    // M1: four fingers, sources at both ends and between; M2: diode-connected on vdd, its gate poly on vdd too.
+    const circuit = circuitOf(pdk, "fingers", [
+      mos(pdk, "M1", "nmos", { d: "out", g: "in", s: "0", b: "0" }, 4, undefined, 4),
+      mos(pdk, "M2", "nmos", { d: "vdd", g: "vdd", s: "0", b: "0" }, 2),
+    ], ["in", "out", "vdd", "0"]);
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    const r = emCheck(circuit, layout, { pdk }, { deviceCurrents: { M1: 1e-3, M2: 1e-3 } });
+    const ex = extractLayout(flattenLayout(layout));
+    const perCut = (net: string) => {
+      const m = r.ir.nets.find((n) => n.net === net)!.mesh!;
+      const i = new Map<number, number>();
+      for (const b of m.branches) if (b.kind === "cut" && b.cut !== undefined) i.set(b.cut, (i.get(b.cut) ?? 0) + Math.abs(b.current));
+      return (box: { x1: number; y1: number; x2: number; y2: number }) => m.cuts.reduce((a, c, k) => a + (c.layer === "CONT" && c.box.x1 < box.x2 && c.box.x2 > box.x1 && c.box.y1 < box.y2 && c.box.y2 > box.y1 ? (i.get(k) ?? 0) : 0), 0);
+    };
+    const m1 = ex.devices.find((d) => d.tag === "M1")!;
+    assert.equal(m1.gates?.length, 4, "four channels");
+    const ground = r.ir.nets.find((n) => n.net === m1.terms.source)!.net;
+    const touches = (a: { x1: number; y1: number; x2: number; y2: number }, b: typeof a) => Math.min(a.x2, b.x2) >= Math.max(a.x1, b.x1) && Math.min(a.y2, b.y2) >= Math.max(a.y1, b.y1);
+    const sources = ex.pieces.filter((p) => p.layer === "DIFF" && p.net === ground && m1.gates!.some((g) => touches(p.box, g)));
+    assert.ok(sources.length >= 3, `${sources.length} source diffusions`);
+    const onGround = perCut(ground);
+    for (const s of sources) assert.ok(onGround(s.box) > 0.1e-3, `${id}: source diffusion at ${s.box.x1} carries ${onGround(s.box)} A`);
+    // M2's drain current comes in through its drain diffusion's contacts; its gate draws none.
+    const onVdd = perCut("vdd");
+    const vddDiff = ex.pieces.filter((p) => p.layer === "DIFF" && p.net === "vdd");
+    const vddPoly = ex.pieces.filter((p) => p.layer === "POLY" && p.net === "vdd");
+    close(vddDiff.reduce((a, p) => a + onVdd(p.box), 0), 1e-3, 1e-3);
+    assert.ok(vddPoly.reduce((a, p) => a + onVdd(p.box), 0) < 1e-9, "no current through the gate's contact");
+  });
+}
 
 for (const id of listPdkIds()) {
   test(`[${id}] EM on the generated inverter's rails: hotspots found, larger for more current`, () => {
@@ -155,6 +244,13 @@ for (const id of listPdkIds()) {
     assert.ok(r.ir.nets.every((n) => n.mesh), "the IR drop keeps its meshes for the check");
     assert.ok(r.worst && r.worst.utilization > 0, r.summary);
     assert.ok(Object.keys(r.shapes).length > 0);
+    // A transistor's current leaves its channel into its source or drain diffusion and reaches the
+    // rail through that terminal's contacts: on every rail the contacts carry the whole current
+    // (it entered on the metal over the channel before, and the contacts read a few µA).
+    for (const n of r.ir.nets) {
+      const through = r.vias.filter((v) => v.net === n.net && v.layer === "CONT").reduce((a, v) => a + v.current, 0);
+      close(through, n.current, 1e-3);
+    }
     const big = at(1e-3);
     close(big.worst!.utilization, 10 * r.worst!.utilization, 1e-3);
     // Every rail's current passes through its own meshes (KCL across the whole net).

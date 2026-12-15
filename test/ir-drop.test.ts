@@ -205,3 +205,50 @@ test("vias connect all overlapping lower and upper segments and report CG non-co
   assert.equal(unconverged.converged, false);
   assert.match(unconverged.warning ?? "", /did not converge/);
 });
+
+test("a terminal beside the channel takes its load within its own width of the edge, along the channel's span only", () => {
+  // Channel 1 µm wide (x 0–1 µm), 4 µm tall. Left: a wide source piece (3 × 4 µm). Right: a 0.4 µm
+  // strip of drain running 10 µm away from the channel, and a piece above the channel's span.
+  const ch = { x1: 0, y1: 0, x2: 1000, y2: 4000 };
+  const input: IrDropMeshInput = {
+    pieces: [
+      { shape: "wide", layer: "DIFF", box: { x1: -3000, y1: 0, x2: 0, y2: 4000 } },
+      { shape: "strip", layer: "DIFF", box: { x1: 1000, y1: 1800, x2: 11000, y2: 2200 } },
+      { shape: "met", layer: "MET1", box: { x1: -3000, y1: -500, x2: 11000, y2: 0 } },
+    ],
+    cuts: [],
+    holds: [{ layer: "MET1", x: -3000, y: -250 }],
+    loads: [{ device: "M1", role: "drain", box: ch, channels: [ch], current: 1e-3 }],
+    tech: { layers: { MET1: { sheetRes: 0.1 }, DIFF: { sheetRes: 100 } } },
+    branches: true,
+  };
+  const m = solveDrop(input).mesh!;
+  const loaded = Array.from({ length: m.nodes }, (_, k) => k).filter((k) => m.load[k] > 0);
+  assert.ok(loaded.length > 0);
+  for (const k of loaded) {
+    assert.ok(m.x[k] >= -3000 && m.x[k] <= 1000 + 400, `load at x ${m.x[k]} is past the strip's own width from the edge`);
+    assert.ok(m.y[k] >= 0 && m.y[k] <= 4000, `load at y ${m.y[k]} is outside the channel's span`);
+  }
+  assert.ok(loaded.some((k) => m.x[k] > 1000), "the strip beside the channel takes some");
+});
+
+test("each finger carries its share of the current, however finely its diffusion is meshed", () => {
+  // Two fingers: a narrow source on the left of the first (many nodes), a wide one on the right of the second (few).
+  const g1 = { x1: 500, y1: 0, x2: 1000, y2: 4000 }, g2 = { x1: 2000, y1: 0, x2: 2500, y2: 4000 };
+  const input: IrDropMeshInput = {
+    pieces: [
+      { shape: "s0", layer: "DIFF", box: { x1: 0, y1: 0, x2: 500, y2: 4000 } },
+      { shape: "s1", layer: "DIFF", box: { x1: 2500, y1: 0, x2: 6500, y2: 4000 } },
+      { shape: "met", layer: "MET1", box: { x1: 0, y1: -500, x2: 6500, y2: 0 } },
+    ],
+    cuts: [],
+    holds: [{ layer: "MET1", x: 0, y: -250 }],
+    loads: [{ device: "M1", role: "source", box: { x1: 500, y1: 0, x2: 2500, y2: 4000 }, channels: [g1, g2], current: 1e-3 }],
+    tech: { layers: { MET1: { sheetRes: 0.1 }, DIFF: { sheetRes: 100 } } },
+    branches: true,
+  };
+  const m = solveDrop(input).mesh!;
+  const on = (x1: number, x2: number) => Array.from({ length: m.nodes }, (_, k) => k).filter((k) => m.x[k] >= x1 && m.x[k] <= x2).reduce((a, k) => a + m.load[k], 0);
+  close(on(0, 500), 0.5e-3, 1e-9);
+  close(on(2500, 6500), 0.5e-3, 1e-9);
+});

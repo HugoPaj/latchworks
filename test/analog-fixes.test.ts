@@ -188,6 +188,8 @@ test("analog-lint: KCL signal-net current, BJT terminal currents, and resistor s
       { path: "R1", kind: "resistor", values: [["i", 5e-3]] },
     ],
     layout,
+    // At 110 °C, where the generic li1 limit is 0.25 mA/µm (the package's own limits hold at 90 °C).
+    options: { temperature: 110 },
   });
   const sumEm = r.findings.find((f) => f.rule === "em-width" && f.net === "sum");
   assert.ok(sumEm, "signal net sum must flag EM at KCL sum/2 = 4 mA (above 2.5 mA width limit, even though max_i = 2 mA)");

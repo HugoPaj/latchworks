@@ -432,22 +432,26 @@ test("lint EM: an under-sized metal trace on a current-carrying net is an error;
   near(lim.MET1!, 1.0, 1e-12, "sky130 λ = 75 nm keeps the 1 mA/µm M1 default");
   near(lim.MET3!, 2.0, 1e-12, "M3 2 mA/µm");
   for (const l of ["MET4", "MET5", "TOPMETAL1", "TOPMETAL2"] as const) assert.ok(lim[l]! >= 2, `${l} has a limit`);
-  // With the package: from each metal's stackup thickness (sky130's MET1 is the 0.1 µm local interconnect).
+  // With the package: its own limits (sky130's tech LEF at 90 °C: met1, SKY130's MET2, 2.8 mA/µm),
+  // and for the layers it gives none, the generic ones from each metal's stackup thickness moved
+  // from 110 °C to the package's 90 °C (sky130's MET1 is the 0.1 µm local interconnect).
   const pk = emLimitsFor(fakeLayout(200), undefined, { pdk: sky });
-  near(pk.MET1!, 0.25, 1e-9, "0.1 µm li × 2.5 mA/µm²");
-  near(pk.MET2!, 0.9, 1e-9, "0.36 µm metal × 2.5 mA/µm²");
+  near(pk.MET1!, 0.25 * emDerating(90), 1e-12, "0.1 µm li × 2.5 mA/µm², at 90 °C");
+  near(pk.MET2!, 2.8, 1e-9, "met1's DCCURRENTDENSITY");
+  near(emLimitsFor(fakeLayout(200), undefined, { pdk: sky, temperature: 110 }).MET1!, 0.25, 1e-12, "the generic li1 limit at its own 110 °C");
   assert.ok(pk.TOPMETAL1! > pk.MET4! && pk.MET4! > pk.MET2!, "thicker metal carries more");
   const cuts = emCutLimitsFor(sky);
   for (const l of ["CONT", "VIA1", "VIA2", "VIA3", "VIA4", "TOPVIA1"] as const) assert.ok(cuts[l]! > 0, `${l} has a per-cut limit`);
   // Hotter wires carry less (Black's equation, Ea 0.9 eV, n = 2), colder ones more.
   const hot = emLimitsFor(fakeLayout(200), undefined, { pdk: sky, temperature: 125 });
   const cold = emLimitsFor(fakeLayout(200), undefined, { pdk: sky, temperature: 85 });
-  near(hot.MET2! / pk.MET2!, emDerating(125), 1e-12, "derated to 125 °C");
+  near(hot.MET2! / pk.MET2!, emDerating(125, 90), 1e-12, "derated from the package's 90 °C to 125 °C");
   assert.ok(hot.MET2! < pk.MET2! && cold.MET2! > pk.MET2!);
   near(emDerating(110), 1, 1e-12, "no derating at the reference");
   near(emDerating(125), Math.exp((0.9 / (2 * 8.617333262e-5)) * (1 / 398.15 - 1 / 383.15)), 1e-12, "Black's equation");
 
-  const bad = runAnalogLint({ circuit: c, pdk: sky, op, layout: fakeLayout(200) });
+  // At 110 °C, where the li1 limit is the generic 0.25 mA/µm.
+  const bad = runAnalogLint({ circuit: c, pdk: sky, op, layout: fakeLayout(200), options: { temperature: 110 } });
   const f = bad.findings.find((x) => x.rule === "em-width" && x.net === "out");
   assert.ok(f, rules(bad).join(", "));
   assert.equal(f!.severity, "error");

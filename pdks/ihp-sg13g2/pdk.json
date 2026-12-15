@@ -2946,6 +2946,26 @@
       "fringeHalo": 8,
       "junctionCap": 976
     },
+    "em": {
+      "source": "SG13G2 process specification Rev. 1.2, 2.15 Maximum Current Densities (under 0.01 % failures in 11 years at 105 °C; IMAX for lines up to 0.36 µm on Metal1, 0.3 µm on Metal2 to Metal5)",
+      "temperature": 105,
+      "layers": {
+        "MET1": { "jmax": 1, "imax": 0.36 },
+        "MET2": { "jmax": 2, "imax": 0.6 },
+        "MET3": { "jmax": 2, "imax": 0.6 },
+        "MET4": { "jmax": 2, "imax": 0.6 },
+        "MET5": { "jmax": 2, "imax": 0.6 },
+        "TOPMETAL1": { "jmax": 15 },
+        "TOPMETAL2": { "jmax": 16 },
+        "CONT": { "cutMax": 0.3 },
+        "VIA1": { "cutMax": 0.4 },
+        "VIA2": { "cutMax": 0.4 },
+        "VIA3": { "cutMax": 0.4 },
+        "VIA4": { "cutMax": 0.4 },
+        "TOPVIA1": { "cutMax": 1.4 },
+        "TOPVIA2": { "cutMax": 10 }
+      }
+    },
     "cells": {
       "npn13G2": {"label":"SiGe HBT, 1 emitter 0.07 x 0.9 um (sg13g2_pr npn13G2, Nx=1)","file":"cells/sg13g2_pr_devices.gds","structure":"npn13G2","upright":"IHP's KLayout LVS deck measures the emitter's length along the cell's own vertical axis, so turned a quarter it reads length and width swapped and finds no matching device.","device":"npn13G2","params":{"nx":1},"bbox":[-3350,-3330,3350,3780],"pins":[{"name":"e","layer":"MET2","box":[-745,-780,745,770]},{"name":"b","layer":"MET1","box":[-965,-1260,-675,-1020]},{"name":"c","layer":"MET1","box":[635,1010,925,1250]}],"keepout":{"NWELL":620,"DIFF":210,"POLY":180,"PIMP":310,"CONT":180,"MET1":180,"VIA1":{"clearance":220,"box":[-745,-780,745,770]},"MET2":{"clearance":210,"box":[-745,-780,745,770]}}},
       "npn13G2L": {"label":"SiGe HBT, long emitter, 1 emitter 0.07 x 1 um (sg13g2_pr npn13G2L, Nx=1, le=1)","file":"cells/sg13g2_pr_devices.gds","structure":"npn13G2L","upright":"IHP's KLayout LVS deck measures the emitter's length along the cell's own vertical axis, so turned a quarter it reads length and width swapped and finds no matching device.","device":"npn13G2l","params":{"nx":1,"le":1},"bbox":[0,0,7800,7200],"pins":[{"name":"e","layer":"MET2","box":[2500,3455,2790,3745]},{"name":"b","layer":"MET1","box":[4125,1450,4415,2100]},{"name":"c","layer":"MET1","box":[5010,5100,5300,5750]}],"keepout":{"NWELL":620,"DIFF":210,"POLY":180,"PIMP":310,"CONT":180,"MET1":180,"VIA1":{"clearance":220,"box":[2500,2900,5300,4300]},"MET2":{"clearance":210,"box":[2500,2900,5300,4300]}}},

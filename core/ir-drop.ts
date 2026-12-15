@@ -135,6 +135,8 @@ export interface IrDropLoad {
   role: string;
   /** The device's outline: the net's diffusion or poly inside it is where the current leaves. */
   box: Box;
+  /** A transistor's channels (its gate fingers): its source and drain diffusion lies beside each. */
+  channels?: Box[];
   current: number;
 }
 
@@ -225,25 +227,54 @@ export function solveDrop(input: IrDropMeshInput): IrDropSolution {
     fixed.add(nodeIn(s, h.x, h.y));
     entries.push({ x: Math.round(h.x), y: Math.round(h.y) });
   }
-  // Loads: the net's diffusion or poly inside the device, else any of its shapes there, else the nearest point.
+  // Loads: a transistor's source or drain is the net's diffusion beside each of its channels
+  // (never its gate poly, which may be on the same net); any other device's terminal is the net's
+  // diffusion or poly inside its outline, or beside it; else any of the net's shapes there, else
+  // the nearest point. On the diffusion the current reaches the metal through the terminal's own
+  // contacts, so they carry it in the check as on the chip.
   const load = new Float64Array(nodes);
   const termNodes: number[][] = [];
+  const sharesEdge = (a: Box, b: Box) => {
+    const ox = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1), oy = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+    return ox >= 0 && oy >= 0 && (ox > 0 || oy > 0);
+  };
+  const nodesOf = (s: (typeof segs)[number], near: Box, at: Box) => {
+    const inside = Array.from({ length: s.n }, (_, k) => s.first + k).filter((k) => inBox(near, cx[k], cy[k]));
+    return inside.length ? inside : [nodeIn(s, (Math.max(s.box.x1, at.x1) + Math.min(s.box.x2, at.x2)) / 2, (Math.max(s.box.y1, at.y1) + Math.min(s.box.y2, at.y2)) / 2)];
+  };
   for (const l of input.loads) {
-    let at = segs.filter((s) => (s.layer === "DIFF" || s.layer === "POLY") && overlapsOpen(s.box, l.box));
-    if (!at.length) at = segs.filter((s) => overlapsOpen(s.box, l.box));
-    // Spread along the terminal: every node of those shapes inside the device.
-    let tn = at.flatMap((s) => {
-      const inside = Array.from({ length: s.n }, (_, k) => s.first + k).filter((k) => inBox(l.box, cx[k], cy[k]));
-      return inside.length ? inside : [nodeIn(s, (Math.max(s.box.x1, l.box.x1) + Math.min(s.box.x2, l.box.x2)) / 2, (Math.max(s.box.y1, l.box.y1) + Math.min(s.box.y2, l.box.y2)) / 2)];
-    });
-    if (!tn.length && nodes) {
+    const sd = l.role === "source" || l.role === "drain";
+    const terminal = (s: (typeof segs)[number]) => s.layer === "DIFF" || (!sd && s.layer === "POLY");
+    // Each channel (or the outline) with the pieces inside it, else beside it: a piece beside it
+    // takes the nodes within its own width of the shared edge, along the edge's span alone. Each
+    // channel carries an equal share of the current, however finely its diffusion is meshed.
+    const groups: number[][] = [];
+    for (const g of sd && l.channels?.length ? l.channels : [l.box]) {
+      const tn: number[] = [];
+      groups.push(tn);
+      const inside = segs.filter((s) => terminal(s) && overlapsOpen(s.box, g));
+      if (inside.length) {
+        tn.push(...inside.flatMap((s) => nodesOf(s, g, g)));
+        continue;
+      }
+      for (const s of segs) {
+        if (!terminal(s) || !sharesEdge(s.box, g)) continue;
+        const reach = Math.min(s.box.x2 - s.box.x1, s.box.y2 - s.box.y1);
+        const acrossX = Math.min(s.box.y2, g.y2) - Math.max(s.box.y1, g.y1) > 0; // they meet on a vertical edge
+        const near: Box = acrossX ? { x1: g.x1 - reach, y1: g.y1, x2: g.x2 + reach, y2: g.y2 } : { x1: g.x1, y1: g.y1 - reach, x2: g.x2, y2: g.y2 + reach };
+        tn.push(...nodesOf(s, near, g));
+      }
+    }
+    let shares = groups.filter((g) => g.length);
+    if (!shares.length) shares = [segs.filter((s) => overlapsOpen(s.box, l.box)).flatMap((s) => nodesOf(s, l.box, l.box))].filter((g) => g.length);
+    if (!shares.length && nodes) {
       const mx = (l.box.x1 + l.box.x2) / 2, my = (l.box.y1 + l.box.y2) / 2;
       let best = 0;
       for (let k = 1; k < nodes; k++) if (Math.hypot(cx[k] - mx, cy[k] - my) < Math.hypot(cx[best] - mx, cy[best] - my)) best = k;
-      tn = [best];
+      shares = [[best]];
     }
-    for (const k of tn) load[k] += l.current / tn.length;
-    termNodes.push(tn);
+    for (const g of shares) for (const k of g) load[k] += l.current / shares.length / g.length;
+    termNodes.push(shares.flat());
   }
   const solved = fixed.size ? solveMesh(nodes, mesh.edges, load, fixed, input.maxIter) : { x: new Float64Array(nodes), converged: nodes === 0, iterations: 0 };
   const v = solved.x;
@@ -343,7 +374,7 @@ export function irDrop(circuit: Circuit, layout: LayoutCell, env: LayoutEnv, opt
       const sch = schOf.get(d.id) ?? d.tag;
       const i = sch !== undefined ? currents.get(normPath(sch)) : undefined;
       if (!i) continue;
-      for (const [role] of roles) loads.push({ device: sch!, role: sdRole(sch, role, names), box: d.bbox, current: i / roles.length });
+      for (const [role] of roles) loads.push({ device: sch!, role: sdRole(sch, role, names), box: d.bbox, ...(d.gates?.length ? { channels: d.gates } : {}), current: i / roles.length });
     }
     // Every conductor of the net (a transistor's source and drain are pieces of its split diffusion).
     const pieces = ex.pieces.filter((p) => p.net === net && MESH_LAYERS.includes(p.layer)).map((p) => ({ shape: p.shape, layer: p.layer, box: p.box }));

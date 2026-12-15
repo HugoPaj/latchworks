@@ -164,6 +164,14 @@ export function emLimitsFor(layout: LayoutCell | null | undefined, overrides?: P
   return { ...out, ...(overrides ?? {}) };
 }
 
+/** The current (mA) a narrow line of each metal may carry whatever its width (`imax`, IHP's IMAX), derated to `temperature`. */
+export function emNarrowFor(pdk: Pdk | undefined, temperature?: number): Partial<Record<LayerName, number>> {
+  const { limits } = emLimits(pdk, undefined, temperature !== undefined ? { temperature } : {});
+  const out: Partial<Record<LayerName, number>> = {};
+  for (const [layer, l] of Object.entries(limits) as [LayerName, { imax?: number }][]) if (l.imax !== undefined && LAYER[layer]?.kind === "metal") out[layer] = l.imax;
+  return out;
+}
+
 /** Contact and via EM limits, mA per cut: the package's, else generic (core/em-check.ts), derated to `temperature`. */
 export function emCutLimitsFor(pdk: Pdk | undefined, overrides?: Partial<Record<LayerName, number>>, temperature?: number): Partial<Record<LayerName, number>> {
   const { limits } = emLimits(pdk, undefined, temperature !== undefined ? { temperature } : {});
@@ -973,6 +981,8 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     const temperature = o.temperature;
     const limits = emLimitsFor(input.layout, o.emLimits, { pdk, ...(temperature !== undefined ? { temperature } : {}) });
     const cutLimits = emCutLimitsFor(pdk, o.emCutLimits, temperature);
+    // An override of a layer's limit per µm replaces its narrow-line allowance too.
+    const narrow = Object.fromEntries(Object.entries(emNarrowFor(pdk, temperature)).filter(([l]) => o.emLimits?.[l as LayerName] === undefined)) as Partial<Record<LayerName, number>>;
     const worst = new Map<string, { shape: string; layer: LayerName; width: number; cap: number; i: number }>();
     for (const s of input.layout.shapes) {
       if (!s.net) continue;
@@ -983,7 +993,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       if (i === undefined || i <= 0) continue;
       layoutChecked = true;
       const widthUm = Math.min(Math.abs(s.x2 - s.x1), Math.abs(s.y2 - s.y1)) / 1000;
-      const cap = widthUm * j * 1e-3; // A
+      const cap = Math.max(widthUm * j, narrow[s.layer] ?? 0) * 1e-3; // A
       const prev = worst.get(lc(s.net));
       if (!prev || cap / i < prev.cap / prev.i) worst.set(lc(s.net), { shape: s.id, layer: s.layer, width: widthUm, cap, i });
     }

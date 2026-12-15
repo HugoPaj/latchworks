@@ -13,6 +13,11 @@ import { irDrop, type IrDropMesh, type IrDropOptions, type IrDropReport } from "
 export interface EmLimit {
   /** mA per µm of wire width. */
   jmax?: number;
+  /**
+   * mA a narrow wire may carry whatever its width (IHP's IMAX for lines up to 0.36 µm): the wire's
+   * limit is the larger of jmax·w and this, so a minimum-width line is not held to jmax alone.
+   */
+  imax?: number;
   /** mA per cut. */
   cutMax?: number;
 }
@@ -79,27 +84,37 @@ export function emLimits(pdk: Pdk | undefined, override?: Partial<Record<LayerNa
   const limits: Partial<Record<LayerName, EmLimit>> = {};
   const from: EmLimits["from"] = {};
   const stack = pdk?.layout?.stackup?.layers ?? {};
+  const refC = declared?.temperature ?? EM_REFERENCE_C;
+  // The generic limits hold at EM_REFERENCE_C; a package whose own limits hold at another
+  // temperature gets them moved there, so every layer's limit is for the same temperature.
+  const toRef = emDerating(refC, EM_REFERENCE_C, declared?.activationEv, declared?.currentExponent);
   for (const [layer, l] of Object.entries(GENERIC_EM_LIMITS) as [LayerName, EmLimit][]) {
     const t = stack[layer]?.thicknessUm;
-    limits[layer] = l.jmax !== undefined && t !== undefined && t > 0 ? { ...l, jmax: Number((GENERIC_EM_DENSITY * t).toPrecision(3)) } : { ...l };
+    const g: EmLimit = l.jmax !== undefined && t !== undefined && t > 0 ? { ...l, jmax: Number((GENERIC_EM_DENSITY * t).toPrecision(3)) } : { ...l };
+    if (g.jmax !== undefined) g.jmax *= toRef;
+    if (g.cutMax !== undefined) g.cutMax *= toRef;
+    limits[layer] = g;
     from[layer] = "generic";
   }
   for (const [layer, l] of Object.entries(declared?.layers ?? {}) as [LayerName, EmLimit][]) {
     limits[layer] = { ...limits[layer], ...l };
     from[layer] = "pdk";
   }
-  const refC = declared?.temperature ?? EM_REFERENCE_C;
   const temperature = opts.temperature ?? refC;
   const derating = emDerating(temperature, refC, declared?.activationEv, declared?.currentExponent);
   if (derating !== 1) {
     for (const l of Object.values(limits)) {
       if (!l) continue;
       if (l.jmax !== undefined) l.jmax *= derating;
+      if (l.imax !== undefined) l.imax *= derating;
       if (l.cutMax !== undefined) l.cutMax *= derating;
     }
   }
   for (const [layer, l] of Object.entries(override ?? {}) as [LayerName, EmLimit][]) {
-    limits[layer] = { ...limits[layer], ...l };
+    // A width rule given alone replaces the package's narrow-line floor too, so a stricter
+    // density is not loosened again on narrow wires.
+    const { imax: _floor, ...kept } = limits[layer] ?? {};
+    limits[layer] = { ...(l.jmax !== undefined && l.imax === undefined ? kept : limits[layer]), ...l };
     from[layer] = "pdk";
   }
   const at = derating !== 1 ? `, derated ×${Number(derating.toPrecision(3))} to ${temperature} °C` : "";
@@ -222,7 +237,7 @@ export function emFromIrDrop(report: IrDropReport, pdk: Pdk | undefined, opts: E
         : "Electromigration: no current flows in the checked wiring.";
   const fix = violations.length
     ? violations[0].kind === "wire"
-      ? `Widen ${violations[0].id} on ${violations[0].layer} to at least ${fmt((violations[0].value / (violations[0].limit ?? 1)) * (shapes[violations[0].id]?.width ?? 0))} µm, or share the current with a parallel strap on another metal.`
+      ? `Widen ${violations[0].id} on ${violations[0].layer} to at least ${fmt(widthFor(shapes[violations[0].id], violations[0], limits[violations[0].layer]?.jmax))} µm, or share the current with a parallel strap on another metal.`
       : `Add cuts to the ${violations[0].layer} cluster at ${fmt(violations[0].x / 1000)}, ${fmt(violations[0].y / 1000)} µm (an array that spreads the current, at least ${Math.ceil(violations[0].utilization * (vias.find((v) => v.id === violations[0].id)?.cuts ?? 1))} cuts).`
     : undefined;
   return {
@@ -239,6 +254,15 @@ export function emFromIrDrop(report: IrDropReport, pdk: Pdk | undefined, opts: E
   };
 }
 
+/**
+ * The width a wire needs for its current: the current over the layer's density limit (a wire over
+ * the limit carries more than a narrow-line `imax` floor, which a wider wire leaves behind).
+ */
+function widthFor(shape: EmShape | undefined, h: EmHotspot, jmax: number | undefined): number {
+  const width = shape?.width ?? 0;
+  return jmax ? (h.value * width) / jmax : (h.value / (h.limit ?? 1)) * width;
+}
+
 function wireDensities(mesh: IrDropMesh, net: string, limits: EmLimits["limits"], from: EmLimits["from"], out: Record<string, EmShape>, generic: Set<LayerName>) {
   // Each node: the largest current in a branch that touches it (what flows through the shape there).
   const through = new Float64Array(mesh.nodes);
@@ -252,7 +276,9 @@ function wireDensities(mesh: IrDropMesh, net: string, limits: EmLimits["limits"]
     const density = mA(current) / width;
     const cur = out[shape];
     if (cur && cur.density >= density) return;
-    const lim = limits[layer]?.jmax;
+    const j = limits[layer]?.jmax, floor = limits[layer]?.imax;
+    // A narrow line may carry imax whatever its width: its limit per µm is the larger of the two.
+    const lim = j !== undefined && floor !== undefined ? Math.max(j, floor / width) : j;
     if (lim !== undefined && from[layer] === "generic") generic.add(layer);
     out[shape] = { shape, layer, net, current: Math.abs(current), width, density, ...(lim !== undefined ? { limit: lim, limitFrom: from[layer] } : {}), utilization: lim ? density / lim : 0, x: Math.round(x), y: Math.round(y) };
   };
