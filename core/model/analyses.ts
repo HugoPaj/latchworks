@@ -6,7 +6,7 @@ import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCa
 import { ENGINE_CAPABILITIES, type SimulatorEngine } from "../simulators.ts";
 import type { Cell, SimSettings, SweepAxis } from "./types.ts";
 import { supplyNetName } from "./symbols.ts";
-import { loadPullProblems } from "../rf-loadpull.ts";
+import { defaultLoadPull, loadPullProblems } from "../rf-loadpull.ts";
 
 export type SimulatorId = SimulatorEngine;
 
@@ -79,7 +79,44 @@ export const defaultMc = (): NonNullable<SimSettings["mc"]> => ({ on: true, runs
 export const defaultPz = (input: string, output: string): NonNullable<SimSettings["pz"]> => ({ on: true, input, output, transfer: "vol" });
 export const defaultTranNoise = (source: string): NonNullable<SimSettings["tranNoise"]> => ({ on: true, source, density: 10e-9, fmax: 1e9 });
 export const defaultPnoise = (output: string, ref?: string): NonNullable<SimSettings["pnoise"]> => ({ on: true, output, ...(ref ? { ref } : {}), scale: 1, offsets: [1e5, 1e6, 1e7] });
-export { defaultLoadPull } from "../rf-loadpull.ts";
+export { defaultLoadPull };
+
+/**
+ * What each analysis starts at on a cell: the one source of defaults for the app's settings
+ * (SimSetup) and MCP set_analyses, so an agent and a person get the same run. `nets` are the cell's
+ * net names other than ground (its connectivity), for an output or input when no pin says.
+ */
+export function analysisDefaults(cell: Cell, pdk: Pdk, nets: string[] = [], sim: Partial<SimSettings> = cell.sim) {
+  const sources = sourceChoices(cell, pdk);
+  const firstSource = cell.parts.find((p) => p.kind === "vsource" && p.name)?.name || sources[0]?.value || "";
+  const acSource = defaultAcInput(cell) || firstSource;
+  const output = cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? nets.find((n) => /^v?out$/i.test(n)) ?? nets[0] ?? "";
+  const input = cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? nets.find((n) => /^v?in$/i.test(n)) ?? nets[0] ?? "";
+  const probe = probeChoices(cell)[0]?.value ?? "";
+  const dcSource = cell.parts.find((p) => (p.kind === "vsource" || p.kind === "isource") && p.name && (!p.wave || p.wave.type === "dc"))?.name ?? "";
+  const ports = cell.parts.filter((p) => p.kind === "port" && p.name);
+  const lpPort = [...ports].sort((a, b) => (b.portNum ?? 0) - (a.portNum ?? 0))[0]?.name ?? "";
+  const vdd = pdk.supplies[pdk.defaultSupply].nominal;
+  return {
+    firstSource,
+    acSource,
+    output,
+    input,
+    probe,
+    dcSource,
+    vdd,
+    dc: () => defaultDc(firstSource, vdd),
+    ac: () => defaultAc(acSource),
+    noise: () => defaultNoise(output, sim.ac?.input || acSource),
+    stb: () => defaultStb(probe),
+    sp: () => defaultSp(),
+    hb: () => defaultHb(),
+    pz: () => defaultPz(input, output),
+    tranNoise: () => defaultTranNoise(dcSource),
+    pnoise: () => defaultPnoise(sim.hb?.oscNode ?? output),
+    loadPull: () => defaultLoadPull(lpPort, ports.find((p) => p.powerDbm !== undefined)?.freq ?? sim.hb?.f1 ?? 1e9),
+  };
+}
 
 /** Most runs one press of Simulate may start. */
 export const MAX_RUNS = 500;

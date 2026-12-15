@@ -50,6 +50,12 @@ export type PinDir = "in" | "out" | "inout" | "power" | "ground";
 /** Parts that end up in the netlist (everything except ground, supply, pins, labels and no-connects). */
 export const isElectrical = (kind: PartKind): boolean =>
   kind !== "gnd" && kind !== "vdd" && kind !== "pin" && kind !== "label" && kind !== "noconn";
+/**
+ * Parts that may be marked off chip (testbench only: layout, LVS and tapeout leave them out): any
+ * electrical part but a PDK device (it is the chip) and a mutual coupling (no instance of its own).
+ * A block or a SPICE subcircuit may be a testbench's driver or a package model.
+ */
+export const canBeOffChip = (kind: PartKind): boolean => isElectrical(kind) && kind !== "device" && kind !== "mutual";
 export const isSource = (kind: PartKind): boolean => kind === "vsource" || kind === "isource";
 export const isPassive = (kind: PartKind): boolean => kind === "res" || kind === "cap" || kind === "ind";
 export const isControlled = (kind: PartKind): boolean => kind === "vcvs" || kind === "vccs" || kind === "ccvs" || kind === "cccs";

@@ -230,11 +230,11 @@ test("batch editing shows shared values, marks mixed ones and edits every part i
   assert.equal(selectionTitle([part("r1", {}), part("c1", { kind: "cap" })], 0, label), "2 items selected");
   assert.equal(selectionTitle([n("m1"), n("m2")], 2, label), "4 items selected");
 
-  const isElectrical = (k: Part["kind"]) => !["label", "noconn"].includes(k);
-  assert.ok(supportsOffChip({ kind: "res" }, isElectrical));
-  assert.ok(!supportsOffChip({ kind: "device" }, isElectrical));
-  assert.ok(!supportsOffChip({ kind: "mutual" }, isElectrical));
-  assert.ok(!supportsOffChip({ kind: "label" }, isElectrical));
+  assert.ok(supportsOffChip({ kind: "res" }));
+  assert.ok(supportsOffChip({ kind: "block" }), "a block may be a testbench's driver");
+  assert.ok(!supportsOffChip({ kind: "device" }));
+  assert.ok(!supportsOffChip({ kind: "mutual" }));
+  assert.ok(!supportsOffChip({ kind: "label" }));
 
   const cell = { id: "c", name: "top", parts: [n("m1"), { ...n("m2"), paramExprs: { w: "2*wn", l: "lmin" } }, n("m3")], wires: [], sim: {} } as unknown as Cell;
   const next = patchParts(cell, ["m1", "m2"], (p) => withParam(p, "w", 4));

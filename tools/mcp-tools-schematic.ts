@@ -10,7 +10,7 @@ import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
 import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../core/pdk.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
-import { defaultAc, defaultAcInput, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
+import { analysisDefaults, defaultMc, defaultSweep, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { cleanNetName, uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
 import { connectivity } from "../core/model/connectivity.ts";
@@ -179,9 +179,9 @@ export const schematicTools: ToolDef[] = [
     const base = cellArg(t.project, a.cell);
     const cell = cellOnTestbench(base, a.testbench, true);
     const sim: SimSettings = structuredClone(cell.sim);
-    const vdd = t.pdk.supplies[t.pdk.defaultSupply].nominal;
-    const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name ?? "V1";
-    const acSource = defaultAcInput(cell) ?? firstSource;
+    // The app's own defaults (analysisDefaults), on the cell's nets.
+    const nets = connectivity(cell, { pdk: t.pdk, project: t.project }).nets.filter((n) => !n.isGround).map((n) => n.name);
+    const defs = analysisDefaults(cell, t.pdk, nets, sim);
     const isOff = (v: unknown) => v === false || v === null || (typeof v === "object" && (v as Record<string, unknown>).on === false);
     const merge = <K extends keyof SimSettings>(key: K, v: unknown, def: () => NonNullable<SimSettings[K]>, numeric: string[]) => {
       if (v === undefined) return;
@@ -219,27 +219,26 @@ export const schematicTools: ToolDef[] = [
       }
     }
     if (a.op !== undefined) sim.op = !!a.op;
-    merge("dc", a.dc, () => defaultDc(firstSource, vdd), ["start", "stop", "step"]);
-    merge("ac", a.ac, () => defaultAc(acSource), ["start", "stop", "points"]);
-    merge("noise", a.noise, () => defaultNoise("out", sim.ac?.input ?? acSource), ["start", "stop", "points"]);
-    merge("stb", a.stb, () => defaultStb(cell.parts.find((p) => p.kind === "iprobe")?.name ?? "IP1"), ["start", "stop", "points"]);
-    merge("sp", a.sp, () => defaultSp(), ["start", "stop", "points"]);
-    merge("hb", a.hb, () => defaultHb(), ["f1", "f2", "harmonics"]);
-    merge("pz", a.pz, () => defaultPz(cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? "in", cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? "out"), []);
-    merge("tranNoise", a.tranNoise, () => defaultTranNoise(firstSource), ["density", "fmax"]);
-    merge("pnoise", a.pnoise, () => defaultPnoise(sim.hb?.oscNode ?? "out"), ["settle", "scale", "fmax", "extraDensity"]);
-    const rfPorts = cell.parts.filter((p) => p.kind === "port");
-    merge("loadPull", a.loadPull, () => defaultLoadPull([...rfPorts].sort((x, y) => (y.portNum ?? 0) - (x.portNum ?? 0))[0]?.name ?? "P2", rfPorts.find((p) => p.powerDbm !== undefined)?.freq ?? 1e9), ["f0", "magMax", "rings", "spokes"]);
+    merge("dc", a.dc, defs.dc, ["start", "stop", "step"]);
+    merge("ac", a.ac, defs.ac, ["start", "stop", "points"]);
+    merge("noise", a.noise, defs.noise, ["start", "stop", "points"]);
+    merge("stb", a.stb, defs.stb, ["start", "stop", "points"]);
+    merge("sp", a.sp, defs.sp, ["start", "stop", "points"]);
+    merge("hb", a.hb, defs.hb, ["f1", "f2", "harmonics"]);
+    merge("pz", a.pz, defs.pz, []);
+    merge("tranNoise", a.tranNoise, defs.tranNoise, ["density", "fmax"]);
+    merge("pnoise", a.pnoise, defs.pnoise, ["settle", "scale", "fmax", "extraDensity"]);
+    merge("loadPull", a.loadPull, defs.loadPull, ["f0", "magMax", "rings", "spokes"]);
     if (a.pnoise && typeof a.pnoise === "object" && !isOff(a.pnoise) && !a.tran) sim.tran = true;
     if (a.loadPull && typeof a.loadPull === "object" && !isOff(a.loadPull) && !a.tran) sim.tran = true;
-    merge("sweep", a.sweep, () => ({ on: true, target: "temp", start: -40, stop: 125, count: 5, scale: "lin" as const }), ["start", "stop", "count"]);
+    merge("sweep", a.sweep, () => defaultSweep(t.pdk), ["start", "stop", "count"]);
     // The outer sweep of a nested sweep: on unless it says otherwise, its numbers read as numbers.
     if (sim.sweep?.second && typeof a.sweep === "object" && a.sweep && "second" in (a.sweep as object)) {
       const o = sim.sweep.second as unknown as Record<string, unknown>;
       if (isOff(o)) sim.sweep.second = { ...sim.sweep.second, on: false };
       else {
         for (const k of ["start", "stop", "count"]) if (o[k] !== undefined) o[k] = num(o[k], `sweep.second.${k}`);
-        sim.sweep.second = { target: "temp", start: -40, stop: 125, count: 3, scale: "lin", ...(o as object), on: o.on !== false } as NonNullable<NonNullable<SimSettings["sweep"]>["second"]>;
+        sim.sweep.second = { target: "temp", start: defaultSweep(t.pdk).start, stop: defaultSweep(t.pdk).stop, count: 3, scale: "lin", ...(o as object), on: o.on !== false } as NonNullable<NonNullable<SimSettings["sweep"]>["second"]>;
       }
     }
     if (a.mc && typeof a.mc === "object" && (a.mc as { mode?: unknown }).mode !== undefined) {

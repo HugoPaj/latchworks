@@ -4,7 +4,7 @@
 //
 // Pure: no store, no DOM. The palette (ui/Modals.tsx) gathers the sources and runs the entries.
 
-import type { Cell, Part } from "../../../core/model/types.ts";
+import { canBeOffChip, type Cell, type Part } from "../../../core/model/types.ts";
 
 export type PaletteKind = "command" | "cell" | "part" | "net" | "testbench" | "recent";
 
@@ -190,9 +190,9 @@ export function selectionTitle(parts: readonly Part[], wires: number, deviceLabe
   return `${n} items selected`;
 }
 
-/** Whether the part may be marked as testbench only (an ideal part, not a device, block or coupling). */
-export function supportsOffChip(part: Pick<Part, "kind">, isElectrical: (kind: Part["kind"]) => boolean): boolean {
-  return isElectrical(part.kind) && part.kind !== "device" && part.kind !== "block" && part.kind !== "extsubckt" && part.kind !== "mutual";
+/** Whether the part may be marked as testbench only: any electrical part but a PDK device or a coupling (canBeOffChip). */
+export function supportsOffChip(part: Pick<Part, "kind">): boolean {
+  return canBeOffChip(part.kind);
 }
 
 /** The parameter keys every one of the devices defines, in the first device's order. */

@@ -1405,23 +1405,38 @@ VGD, checked apart (`inverted` in `core/analog-lint.ts`; without a Vth every ins
 bootstrapped switch's gate a supply above its input is no error. A PMOS well on the device's own source
 or drain is a separate well (`bulk-pmos-source`, info) either way round, and the checks accept it on an
 inner node (a bootstrapped plate; on a pin they still ask for a power pin: `ownWell` in
-`core/model/checks.ts`). A spec on an '=' signal that is a sum or difference of node voltages alone is
-in V, of currents alone in A, also scaled by a plain factor between 0.01 and 100 (a mean, `(v(a)+v(b))/2`;
-`*1e3` converts to another unit and gives none), unless it gives a unit (`expressionSignalUnit` in
-`app/src/model/specs.ts`); a signal missing from the results names the curve meant when it differs only
+`core/model/checks.ts`). A spec on an '=' signal takes the unit the waveform evaluator's algebra gives
+it (`combineUnits` / `finalUnit` in `core/wavemath.ts`, each signal standing in with `variableUnit`):
+sums of one unit keep it, V·A is W, V/A Ω, A/V S, a mix none, and the product of every number that
+scales it (in any order or grouping) keeps the unit between 0.01 and 100 (a mean, `(v(a)+v(b))/2`;
+`*1e3` converts to another unit and gives none), unless the spec gives a unit (`expressionSignalUnit` in
+`app/src/model/specs.ts`; `test/spec-units.test.ts`, with properties over random expressions); a signal missing from the results names the curve meant when it differs only
 by case or separators (`loopgain` for `loop_gain`), else lists a result's few curves (`resultHint`).
 Current sources in triode with |VDS| under 1 % of VDSAT, two or more of them, are one lint finding
 (rule `starved`: the circuit rests dead or latched, the nets at a rail and the devices cut off named)
-instead of a resize each. AC and noise default to the first source that carries an AC value
-(`defaultAcInput` in `core/model/analyses.ts`, the app's and MCP `set_analyses`' default), and the
+instead of a resize each. Where each analysis starts is `analysisDefaults` in `core/model/analyses.ts`
+(the output pin or `out` net, the input, the probe, the first DC source, the PDK's temperature sweep),
+the one source for the app's settings dialog and MCP `set_analyses` (`test/analysis-defaults.test.ts`
+compares them on every template of every PDK). AC and noise default to the first source that carries an
+AC value (`defaultAcInput`), and the
 check `ac-input-mixed` warns when the AC input carries none while other sources do (its unit stimulus
-adds to theirs; an input no longer drawn is left to the missing-input check). MCP `add_part` refuses a
-prop the part never reads (`acPhase` or `phase` on a source: an AC phase is `ac: {mag, phase}`; a name
-of three letters or more one slip from a real one is suggested); the numeric fields beyond those it reads
-by name are the kind's own (`KIND_NUMERIC_FIELDS`: a switch's `ron`, a port's `powerDbm`), a `bsource`
-takes `expr` and `behavKind`, a value given under two names is refused, and it takes `r`/`c`/`l` (or
-`resistance`, `capacitance`, `inductance`) for a value, `offChip` on any part, and a `vdd`'s supply by
-its key or net as `supply` or `value`, refusing one the package lacks. The `starved` finding needs a
+adds to theirs; an input no longer drawn is left to the missing-input check). The props each part kind
+takes are one table, `PART_PROPS` in `core/agent-ops.ts`, read by one reader, `kindFields`, for both
+`add_part`'s `props` and `set_params`' `params` (the MCP schema's descriptions are generated from it);
+the props are read through a proxy, and one the kind never read is refused by both (`refuseUnread`:
+`acPhase` or `phase` on a source, an AC phase being `ac: {mag, phase}`; a name one slip from a real one
+suggested), as is a value that does not parse (a pulse's `rise: "quick"`, a PWL out of time order, a
+`wave` of no known type), a kind not in the table, and a device parameter the PDK device lacks (by
+`add_device` and `set_params` alike). A value given under two names is refused (`r` and `value`); a
+port's load is `z0` + j·`x0` or `gamma`, setting one drops the other. `offChip` is taken where
+`canBeOffChip` (`core/model/types.ts`, also the Properties panel's switch) allows it: any electrical
+part but a PDK device and a mutual coupling, so a block (a testbench's driver, a package model) may be
+off chip. Optimizer and sensitivity knobs are checked the same way (`checkKnob` in
+`tools/mcp-tools-sim.ts`: a device's parameters, a block's cell variables, else `tunablePartKeys`).
+`test/part-props.test.ts` checks every prop of every kind through both ops, the refusals, and, watching
+the part while the netlist builder and the checks run, that every field they read is settable;
+`test/patch-fuzz.test.ts` runs random add/connect/rename/remove/set_params sequences (with bad ops
+mixed in, refused whole) on every PDK against a model of each pin's net. The `starved` finding needs a
 sign of the dead state (a node at a rail or a device cut off) and leaves out MOS capacitors.
 The sensitivity sweep reuses the nominal run for a step its bound holds there (a minimum length), and
 the optimizer says it settled, with the simulations it had left, when its steps only came back to

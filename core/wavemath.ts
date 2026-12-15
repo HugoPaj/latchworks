@@ -98,24 +98,54 @@ interface Val {
   re: Float64Array;
   im?: Float64Array;
   unit: string;
+  /** A plain number written in the expression (2, pi, 2*pi): its value. */
+  k?: number;
+  /** The factor numbers applied to a signal of `unit` (combineUnits); `finalUnit` reads the two. */
+  s?: number;
 }
 
-function inferBinaryUnit(op: string, a: string, b: string): string {
-  if (op === "+" || op === "-") return a || b;
+/** A unit with the plain factor applied to it: none when the factor converts (a thousand: mV) or is lost (NaN). */
+const plainFactor = (k: number) => Math.abs(k) > 0.01 && Math.abs(k) < 100;
+export function finalUnit(v: { unit: string; s?: number }): string {
+  return v.s === undefined || plainFactor(v.s) ? v.unit : "";
+}
+
+/**
+ * The unit of `a op b` as a base unit and the plain factor it carries (`s`, product of every
+ * number that scaled it), so the order of the factors does not matter: `1000*v(a)/1000` is in V,
+ * `10*10*v(a)` and `10*(10*v(a))` alike in none. A sum of two different units has none (V + A);
+ * a factor between 0.01 and 100 keeps the unit (a mean, `(v(a)+v(b))/2`), any other converts to
+ * another unit (mV), so `finalUnit` says none rather than a wrong one. The spec table takes an
+ * expression's unit from here (expressionSignalUnit).
+ */
+export function combineUnits(op: string, a: { unit: string; k?: number; s?: number }, b: { unit: string; k?: number; s?: number }): { unit: string; s: number } {
+  const sa = a.s ?? 1;
+  const sb = b.s ?? 1;
+  if (a.k !== undefined && b.k !== undefined) return { unit: "", s: 1 };
+  if (op === "+" || op === "-") {
+    if (a.k !== undefined) return { unit: b.unit, s: sb };
+    if (b.k !== undefined) return { unit: a.unit, s: sa };
+    if (a.unit && b.unit && a.unit !== b.unit) return { unit: "", s: 1 };
+    return { unit: a.unit || b.unit, s: sa === sb ? sa : plainFactor(sa) && plainFactor(sb) ? 1 : NaN };
+  }
   if (op === "*") {
-    if ((a === "V" && b === "A") || (a === "A" && b === "V")) return "W";
-    if (!a) return b;
-    if (!b) return a;
-    return "";
+    if (a.k !== undefined) return { unit: b.unit, s: sb * a.k };
+    if (b.k !== undefined) return { unit: a.unit, s: sa * b.k };
+    const u = (a.unit === "V" && b.unit === "A") || (a.unit === "A" && b.unit === "V") ? "W" : !a.unit ? b.unit : !b.unit ? a.unit : "";
+    return { unit: u, s: sa * sb };
   }
   if (op === "/") {
-    if (a === "V" && b === "A") return "Ω";
-    if (a === "A" && b === "V") return "S";
-    if (a === b && a) return "";
-    if (!b) return a;
-    return "";
+    if (b.k !== undefined) return { unit: a.unit, s: sa / b.k };
+    if (a.k !== undefined) return { unit: "", s: 1 };
+    const u = a.unit === "V" && b.unit === "A" ? "Ω" : a.unit === "A" && b.unit === "V" ? "S" : !b.unit ? a.unit : "";
+    return { unit: u, s: sa / sb };
   }
-  return "";
+  return { unit: "", s: 1 };
+}
+
+/** The unit of `a op b` for plain units and numbers (`ka`, `kb` when a side is a number). */
+export function inferBinaryUnit(op: string, a: string, b: string, ka?: number, kb?: number): string {
+  return finalUnit(combineUnits(op, { unit: a, k: ka }, { unit: b, k: kb }));
 }
 
 function derivUnit(yUnit: string, xUnit: string): string {
@@ -189,7 +219,7 @@ export function evalWaveExpr(
   const constant = (v: number): Val => {
     const re = new Float64Array(n);
     re.fill(v);
-    return { re, unit: "" };
+    return { re, unit: "", k: v };
   };
 
   function binary(op: string, a: Val, b: Val): Val {
@@ -220,28 +250,31 @@ export function evalWaveExpr(
         re[k] = ar ** br;
       }
     }
-    return { re, ...(im ? { im } : {}), unit: inferBinaryUnit(op, a.unit, b.unit) };
+    // Two plain numbers make a plain number (2*pi).
+    const k = a.k !== undefined && b.k !== undefined && !im ? re[0] : undefined;
+    const u = combineUnits(op, a, b);
+    return { re, ...(im ? { im } : {}), unit: u.unit, ...(u.s !== 1 ? { s: u.s } : {}), ...(k !== undefined && n ? { k } : {}) };
   }
 
   function applyFunc(fn: string, args: Val[]): Val {
     const a = args[0];
     if (!a) throw new Error(`${fn}() needs an argument.`);
     if (fn === "deriv") {
-      return { re: differentiate(x, a.re), ...(a.im ? { im: differentiate(x, a.im) } : {}), unit: derivUnit(a.unit, xUnit) };
+      return { re: differentiate(x, a.re), ...(a.im ? { im: differentiate(x, a.im) } : {}), unit: derivUnit(finalUnit(a), xUnit) };
     }
     if (fn === "integ") {
       return { re: integrate(x, a.re), ...(a.im ? { im: integrate(x, a.im) } : {}), unit: "" };
     }
     if (fn === "smooth") {
       const win = args[1] ? args[1].re[0] : 5;
-      return { re: smooth(a.re, win), unit: a.unit };
+      return { re: smooth(a.re, win), unit: a.unit, s: a.s };
     }
-    if (fn === "re") return { re: Float64Array.from(a.re), unit: a.unit };
-    if (fn === "im") return { re: a.im ? Float64Array.from(a.im) : new Float64Array(n), unit: a.unit };
+    if (fn === "re") return { re: Float64Array.from(a.re), unit: a.unit, s: a.s, k: a.k };
+    if (fn === "im") return { re: a.im ? Float64Array.from(a.im) : new Float64Array(n), unit: a.unit, s: a.s, ...(a.k !== undefined ? { k: 0 } : {}) };
     const re = new Float64Array(n);
     if (fn === "mag" || fn === "abs") {
       for (let k = 0; k < n; k++) re[k] = a.im ? Math.hypot(a.re[k], a.im[k]) : Math.abs(a.re[k]);
-      return { re, unit: a.unit };
+      return { re, unit: a.unit, s: a.s === undefined ? undefined : Math.abs(a.s), ...(a.k !== undefined ? { k: Math.abs(a.k) } : {}) };
     }
     if (fn === "phase") {
       let prev = 0;
@@ -266,7 +299,9 @@ export function evalWaveExpr(
       if (args.length < 2) throw new Error(`${fn}() needs two arguments.`);
       const b = args[1];
       for (let k = 0; k < n; k++) re[k] = fn === "min" ? Math.min(a.re[k], b.re[k]) : Math.max(a.re[k], b.re[k]);
-      return { re, unit: a.unit || b.unit };
+      // Of one unit as a sum is (max(v(a), 0) is in V; max(v(a), i(VL)) has none).
+      const u = combineUnits("+", a, b);
+      return { re, unit: u.unit, ...(u.s !== 1 ? { s: u.s } : {}), ...(a.k !== undefined && b.k !== undefined && n ? { k: re[0] } : {}) };
     }
     const map1: Record<string, (v: number) => number> = {
       sqrt: Math.sqrt,
@@ -316,7 +351,7 @@ export function evalWaveExpr(
         re[k] = -v.re[k];
         if (im) im[k] = -v.im![k];
       }
-      return { re, ...(im ? { im } : {}), unit: v.unit };
+      return { re, ...(im ? { im } : {}), unit: v.unit, ...(v.s !== undefined ? { s: v.s } : {}), ...(v.k !== undefined ? { k: -v.k } : {}) };
     }
     if (peek()?.kind === "op" && peek()!.text === "+") {
       i++;
@@ -366,7 +401,7 @@ export function evalWaveExpr(
 
   const res = parseSum();
   if (i !== tokens.length) throw new Error(`Unexpected "${tokens[i].text}"`);
-  return { re: res.re, ...(res.im ? { im: res.im } : {}), unit: res.unit };
+  return { re: res.re, ...(res.im ? { im: res.im } : {}), unit: finalUnit(res) };
 }
 
 // ---------- FFT & Spectral Metrics ----------

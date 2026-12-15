@@ -1,7 +1,7 @@
 // MCP tools for simulation and verification: running a simulation and the spec matrix, gm/ID
 // sizing, the optimizer, sensitivity and noise analysis, and the analog lint.
 
-import { parseQuantity, patchProject, resolveDevice, type PatchOp } from "../core/agent-ops.ts";
+import { parseQuantity, patchProject, resolveDevice, tunablePartKeys, type PatchOp } from "../core/agent-ops.ts";
 import { lintInputFromPlots, runAnalogLint } from "../core/analog-lint.ts";
 import { sizeFromGmidNgspice, inversionRegion } from "../core/gmid.ts";
 import { optimizeCircuit, worstCaseMetrics, type OptObjective, type OptParam, type OptSpecConstraint } from "../core/optimizer.ts";
@@ -92,6 +92,31 @@ function partOfTarget(project: Project, cell: Cell, targetName: string): { owner
   const part = owner.parts.find((x) => x.name.toLowerCase() === name.toLowerCase());
   if (!part) return `${owner.name} has no part "${name}" (it has ${owner.parts.filter((x) => x.kind === "device" || x.kind === "res" || x.kind === "cap" || x.kind === "vsource" || x.kind === "isource" || x.kind === "block").map((x) => x.name).join(", ")}).`;
   return { owner, part, key: targetName.slice(dot + 1) };
+}
+
+/** Refuses a knob ("M1.w", "M1+M2.w") whose part is missing or has no such number to move; a variable is checked by its caller. */
+function checkKnob(project: Project, cell: Cell, pdk: Env["pdk"], target: string) {
+  if (target.startsWith("var:") || target.indexOf(".") < 0) return;
+  for (const one of expandTarget(target)) {
+    const found = partOfTarget(project, cell, one);
+    if (typeof found === "string") throw new ToolError(`${target}: ${found}`);
+    const bad = targetKeyProblem(project, pdk, found);
+    if (bad) throw new ToolError(`${target}: ${bad}`);
+  }
+}
+
+/** Why a knob's key names nothing on its part (a device parameter it lacks, a field it has no number in), else null. */
+function targetKeyProblem(project: Project, pdk: Env["pdk"], found: { owner: Cell; part: Part; key: string }): string | null {
+  const { part, key } = found;
+  let keys: string[];
+  if (part.kind === "device") keys = Object.keys(pdk.devices.find((d) => d.id === part.device)?.params ?? {});
+  else if (part.kind === "block") {
+    const child = project.cells.find((c) => c.id === part.cell);
+    keys = [...Object.keys(child?.params ?? {}), ...Object.keys(project.params ?? {})];
+  } else keys = tunablePartKeys(part.kind);
+  if (keys.includes(key)) return null;
+  const near = keys.find((k) => k.toLowerCase() === key.toLowerCase());
+  return `${part.name} (${part.kind === "device" ? part.device : part.kind}) has no "${key}" to tune${near ? ` (did you mean ${near}?)` : ""}${keys.length ? `: it has ${keys.join(", ")}` : ""}.`;
 }
 
 /** "M1+M2.w" names one knob that moves M1.w and M2.w together (a matched pair stays matched); "M1.w" names one. */
@@ -210,6 +235,8 @@ export function deviceParamTargets(cell: Cell, env: Env, values: Record<string, 
             delete exprs[key];
             return { ...x, params: { ...(x.params ?? {}), [key]: v }, paramExprs: Object.keys(exprs).length ? exprs : undefined };
           }
+          // A block's knob is its cell's variable, overridden on this instance.
+          if (x.kind === "block") return { ...x, blockParams: { ...(x.blockParams ?? {}), [key]: String(v) } };
           if (key === "value") return { ...x, value: v, valueExpr: undefined };
           if (key === "dc") {
             // The optimizer's number replaces a DC expression ("vcm"); tune the variable (var:vcm) to keep it.
@@ -252,6 +279,10 @@ function currentValue(cell: Cell, env: Env, target: string): number | undefined 
   if (typeof found === "string") return undefined;
   const { part, key } = found;
   if (part.kind === "device") return part.params?.[key] ?? env.pdk.devices.find((d) => d.id === part.device)?.params[key]?.default;
+  if (part.kind === "block") {
+    const raw = part.blockParams?.[key] ?? env.project.cells.find((c) => c.id === part.cell)?.params?.[key] ?? env.project.params?.[key];
+    return raw === undefined ? undefined : (parseQuantity(raw) ?? undefined);
+  }
   if (key === "value") return part.value;
   if (key === "dc" && part.wave?.type === "dc" && typeof part.wave.v === "number") return part.wave.v;
   const v = (part as unknown as Record<string, unknown>)[key];
@@ -414,10 +445,7 @@ export const simTools: ToolDef[] = [
         if (!Object.keys(known).some((k) => k.toLowerCase() === key.toLowerCase())) throw new ToolError(`${target_}: ${cell.name} has no design variable "${key}"${Object.keys(known).length ? ` (it has ${Object.keys(known).join(", ")})` : ""}. Tune a variable it has, or a device parameter as "M1.w".`);
         if (!designVarReferences(cell, t.env, key).length) throw new ToolError(`${target_}: no device, value or setting of ${cell.name} uses the variable "${key}", so tuning it changes nothing. Set a parameter to it first (patch_schematic set_params M1 {w: "${key}"}) or tune the device parameter itself ("M1.w").`);
       } else {
-        for (const one of expandTarget(target_)) {
-          const found = partOfTarget(t.project, cell, one);
-          if (typeof found === "string") throw new ToolError(`${target_}: ${found}`);
-        }
+        checkKnob(t.project, cell, t.pdk, target_);
       }
       // Sizes land on the package's step (its manufacturing grid), as the layout draws them.
       const def = pdkParamDefOf(cell, t.env, target_);
@@ -487,6 +515,7 @@ export const simTools: ToolDef[] = [
         notRanked = auto.left;
       }
       const sp = list.map((p) => {
+        checkKnob(t.project, cell, t.pdk, p.target);
         const nominal = currentValue(cell, t.env, p.target);
         if (nominal === undefined) throw new ToolError(`Cannot read the current value of ${p.target}.`);
         // Stay inside the PDK's limits (a -5 % step below the minimum length would not simulate).

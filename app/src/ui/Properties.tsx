@@ -11,7 +11,7 @@ import { inductorOffer } from "../../../core/layout-inductor.ts";
 import { updatePart } from "../../../core/model/edit.ts";
 import { fmtVolt, DEFAULT_VERILOG, PASSIVE_DEFAULT } from "../../../core/model/symbols.ts";
 import { defaultCellView } from "../../../core/model/cell-views.ts";
-import { isControlled, isElectrical, type Part, type Volt, type Wave } from "../../../core/model/types.ts";
+import { canBeOffChip, isControlled, isElectrical, type Part, type Volt, type Wave } from "../../../core/model/types.ts";
 import { actions, derived, useApp } from "../store.ts";
 import { panelActions, usePanels } from "./panels.ts";
 import { NumberField, SelectField, TextField } from "./Fields.tsx";
@@ -667,7 +667,7 @@ function PartProps({ part, pdk }: { part: Part; pdk: Pdk }) {
 
 /** For a part with no PDK device: whether it is part of the testbench (no layout asked for) or of the chip. */
 function OffChipField({ part }: { part: Part }) {
-  if (!isElectrical(part.kind) || part.kind === "device" || part.kind === "block" || part.kind === "extsubckt" || part.kind === "mutual") return null;
+  if (!canBeOffChip(part.kind)) return null;
   const tip = part.offChip
     ? "Layout, LVS and tapeout do not ask for this part."
     : "Ideal parts inside the cell have no layout: LVS reports them until they are PDK devices or marked off chip.";
@@ -768,7 +768,7 @@ function BatchProps({ parts, pdk }: { parts: Part[]; pdk: Pdk }) {
     );
   }
 
-  if (parts.every((p) => supportsOffChip(p, isElectrical))) {
+  if (parts.every((p) => supportsOffChip(p))) {
     const off = sharedValue(parts.map((p) => !!p.offChip));
     fields.push(
       <Switch

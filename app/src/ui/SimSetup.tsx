@@ -2,19 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  defaultAc,
-  defaultAcInput,
-  defaultDc,
-  defaultHb,
+  analysisDefaults,
   defaultMc,
-  defaultNoise,
-  defaultPz,
-  defaultSp,
-  defaultStb,
   defaultSweep,
-  defaultTranNoise,
-  defaultPnoise,
-  defaultLoadPull,
   enabledAnalyses,
   engineHasHb,
   engineHasHbOscillator,
@@ -230,11 +220,9 @@ export function SimSetupBody() {
     return was === now ? patch : { ...patch, ...spanFor(patch.source) };
   };
   const nets = d.conn.nets.filter((n) => !n.isGround).map((n) => ({ value: n.name, label: n.name.toUpperCase() }));
-  const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name || sources[0]?.value || "";
-  const acSource = defaultAcInput(cell) || firstSource;
-  const firstOutput = cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? nets[0]?.value ?? "";
-  const firstProbe = probes[0]?.value ?? "";
-  const vdd = pdk.supplies[pdk.defaultSupply].nominal;
+  // The defaults MCP set_analyses gives too (analysisDefaults in core/model/analyses.ts).
+  const defs = analysisDefaults(cell, pdk, nets.map((n) => n.value), sim);
+  const { firstSource, acSource, vdd } = defs;
   const temp = pdk.simulator.ngspice.temperature;
 
   const on: Record<Tab, boolean> = {
@@ -253,22 +241,19 @@ export function SimSetupBody() {
     options: false,
   };
   // What each pane shows; an analysis that is switched off shows its defaults, greyed out.
-  const dcV = sim.dc ?? defaultDc(firstSource, vdd);
-  const acV = sim.ac ?? defaultAc(acSource);
-  const noiseV = sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || acSource);
-  const stbV = sim.stb ?? defaultStb(firstProbe);
-  const spV = sim.sp ?? defaultSp();
-  const hbV = sim.hb ?? defaultHb();
-  const firstInput = cell.parts.find((p) => p.kind === "pin" && p.dir === "in")?.name ?? nets[0]?.value ?? "";
-  const pzV = sim.pz ?? defaultPz(firstInput, firstOutput);
+  const dcV = sim.dc ?? defs.dc();
+  const acV = sim.ac ?? defs.ac();
+  const noiseV = sim.noise ?? defs.noise();
+  const stbV = sim.stb ?? defs.stb();
+  const spV = sim.sp ?? defs.sp();
+  const hbV = sim.hb ?? defs.hb();
+  const pzV = sim.pz ?? defs.pz();
   const dcSources = cell.parts.filter((p) => (p.kind === "vsource" || p.kind === "isource") && p.name && (!p.wave || p.wave.type === "dc")).map((p) => ({ value: p.name, label: p.kind === "isource" ? `${p.name} (current)` : p.name, unit: p.kind === "isource" ? "A" : "V" }));
-  const tnV = sim.tranNoise ?? defaultTranNoise(dcSources[0]?.value ?? "");
+  const tnV = sim.tranNoise ?? defs.tranNoise();
   const tnUnit = dcSources.find((x) => x.value === tnV.source)?.unit ?? "V";
-  const pnV = sim.pnoise ?? defaultPnoise(sim.hb?.oscNode ?? firstOutput);
+  const pnV = sim.pnoise ?? defs.pnoise();
   const ports = cell.parts.filter((p) => p.kind === "port" && p.name).map((p) => ({ value: p.name, label: `${p.name}${p.powerDbm !== undefined ? ` (${p.powerDbm} dBm)` : ""}` }));
-  const lpPort = cell.parts.filter((p) => p.kind === "port" && p.name).sort((a, b) => (b.portNum ?? 0) - (a.portNum ?? 0))[0];
-  const lpDrive = cell.parts.find((p) => p.kind === "port" && p.powerDbm !== undefined);
-  const lpV = sim.loadPull ?? defaultLoadPull(lpPort?.name ?? "", lpDrive?.freq ?? sim.hb?.f1 ?? 1e9);
+  const lpV = sim.loadPull ?? defs.loadPull();
   const engine = simEngine(sim);
   const engineChoices = [
     ...(engines ?? []).filter((e) => e.available || e.id === engine).map((e) => ({ value: e.id, label: `${e.label}${e.available ? "" : " (not installed)"}${e.capabilities.harmonicBalance ? " · harmonic balance" : ""}` })),
@@ -279,13 +264,13 @@ export function SimSetupBody() {
   const toggle = (id: Tab, value: boolean) => {
     if (id === "tran") setSim({ tran: value });
     else if (id === "op") setSim({ op: value });
-    else if (id === "dc") setSim({ dc: { ...(sim.dc ?? defaultDc(firstSource, vdd)), on: value } });
-    else if (id === "ac") setSim({ ac: { ...(sim.ac ?? defaultAc(acSource)), on: value } });
-    else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || acSource)), on: value } });
-    else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defaultStb(firstProbe)), on: value } });
-    else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defaultSp()), on: value } });
-    else if (id === "hb") setSim({ hb: { ...(sim.hb ?? defaultHb()), on: value } });
-    else if (id === "pz") setSim({ pz: { ...(sim.pz ?? defaultPz(firstInput, firstOutput)), on: value } });
+    else if (id === "dc") setSim({ dc: { ...(sim.dc ?? defs.dc()), on: value } });
+    else if (id === "ac") setSim({ ac: { ...(sim.ac ?? defs.ac()), on: value } });
+    else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defs.noise()), on: value } });
+    else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defs.stb()), on: value } });
+    else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defs.sp()), on: value } });
+    else if (id === "hb") setSim({ hb: { ...(sim.hb ?? defs.hb()), on: value } });
+    else if (id === "pz") setSim({ pz: { ...(sim.pz ?? defs.pz()), on: value } });
     else if (id === "sweep") setSim({ sweep: { ...(sim.sweep ?? defaultSweep(pdk)), on: value } });
     else if (id === "mc") setSim({ mc: { ...(sim.mc ?? defaultMc()), on: value } });
   };
@@ -432,7 +417,7 @@ export function SimSetupBody() {
                 <OptionalNumber label="Second tone" unit="Hz" value={hbV.f2} placeholder="none (one tone)" note="For a mixer: the LO or RF tone" onChange={(f2) => setSim({ hb: { ...hbV, f2 } })} />
                 <NumberField label="Harmonics" value={hbV.harmonics} integer min={1} max={64} onChange={(harmonics) => setSim({ hb: { ...hbV, harmonics } })} />
               </div>
-              <CheckRow label="Oscillator" text="Autonomous (experimental)" about="The fundamental is only a guess; the oscillation frequency is solved for. Xyce's HBOSC option (in its source and nightly tests, not yet in its Reference Guide) starts the oscillator with an initial condition so the start-up transient leaves the DC point." checked={!!hbV.oscillator} onChange={(oscillator) => setSim({ hb: { ...hbV, oscillator, ...(oscillator ? { f2: undefined, oscNode: hbV.oscNode || firstOutput || undefined } : {}) } })} />
+              <CheckRow label="Oscillator" text="Autonomous (experimental)" about="The fundamental is only a guess; the oscillation frequency is solved for. Xyce's HBOSC option (in its source and nightly tests, not yet in its Reference Guide) starts the oscillator with an initial condition so the start-up transient leaves the DC point." checked={!!hbV.oscillator} onChange={(oscillator) => setSim({ hb: { ...hbV, oscillator, ...(oscillator ? { f2: undefined, oscNode: hbV.oscNode || defs.output || undefined } : {}) } })} />
               {hbV.oscillator && (
                 <>
                   {engineHasHb(engine) && !engineHasHbOscillator(engine) && <p className="notice" data-sim="hbosc-engine">{engine} has no oscillator harmonic balance. Choose Xyce under Advanced → Engine.</p>}

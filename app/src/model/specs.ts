@@ -154,29 +154,22 @@ export function noiseCurve(signal: string | undefined): string {
 }
 
 /**
- * The unit an '=' signal is in when the spec gives none and it is a sum or difference of node
- * voltages alone (=v(gate)-v(vin): V), or of currents alone (A); anything else has none.
+ * The unit an '=' signal is in when the spec gives none: what the expression evaluates to
+ * (=v(gate)-v(vin): V; =(i(a)+i(b))/2: A; =v(a)*i(b): W; =db20(v(o)): dB), none when unknown.
  */
 export function expressionSignalUnit(signal: string | undefined): string {
-  // A leading sign does not change the unit (-(v(a)+v(b))/2, -0.5*v(a)).
-  let body = (signal ?? "").trim().replace(/^=/, "").trim().replace(/^[-+]\s*(?=[\d.(viVI])/, "");
-  // Scaled by a plain number (a mean, `(v(a)+v(b))/2`; `0.5*(…)`): the same unit. A factor of a
-  // hundred or more either way (`*1e3`) converts to another unit (mV), so that one says nothing.
-  const num = String.raw`((?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)`;
-  const scaled =
-    new RegExp(String.raw`^${num}\s*\*\s*\((.*)\)$`, "i").exec(body)?.slice(1, 3) ??
-    new RegExp(String.raw`^\((.*)\)\s*([*/])\s*${num}$`, "i").exec(body)?.slice(1, 4).reverse() ??
-    new RegExp(String.raw`^${num}\s*\*\s*([vi]\([^()]+\))$`, "i").exec(body)?.slice(1, 3) ??
-    new RegExp(String.raw`^([vi]\([^()]+\))\s*([*/])\s*${num}$`, "i").exec(body)?.slice(1, 4).reverse();
-  if (scaled) {
-    const factor = Number(scaled[0]);
-    if (!(factor > 0.01 && factor < 100)) return "";
-    body = scaled[scaled.length - 1].trim();
-  } else body = /^\(([^()]*(?:\([^()]*\)[^()]*)*)\)$/.exec(body)?.[1] ?? body; // (v(a)+v(b)): the sum itself
-  const m = /^\s*[+-]?\s*([vi])\([^()]+\)(?:\s*[+-]\s*([vi])\([^()]+\))*\s*$/i.exec(body);
-  if (!m) return "";
-  const kinds = new Set([...body.matchAll(/([vi])\(/gi)].map((x) => x[1].toLowerCase()));
-  return kinds.size === 1 ? (kinds.has("v") ? "V" : "A") : "";
+  // The waveform evaluator's own unit algebra (inferBinaryUnit), on a stand-in for each signal, so
+  // a spec reads the unit the expression evaluates to: sums of one unit keep it, a plain scale
+  // factor keeps it (a mean), a factor of a hundred or more (`*1e3`) or a mix of units gives none
+  // (combineUnits in core/wavemath.ts).
+  const body = (signal ?? "").trim().replace(/^=/, "").trim();
+  if (!body) return "";
+  try {
+    // Each signal stands in with the unit the results give it (v(…) V, i(…) A, zre_… Ω, nf dB).
+    return evalWaveExpr(body, [0], (name) => ({ re: Float64Array.of(1), unit: variableUnit(name.toLowerCase()) })).unit;
+  } catch {
+    return "";
+  }
 }
 
 export function unitOf(m: Measurement): string {
