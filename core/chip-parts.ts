@@ -209,6 +209,25 @@ export function pinsJoinedByProbes(circuit: Circuit, pins: readonly string[] = c
   });
 }
 
+/**
+ * The cell's nets a loop probe joins (on the chip a probe is a wire): each net the layout keeps,
+ * with the nets merged into it and the probes that join them. Top level only.
+ */
+export function probeJoinedNets(circuit: Circuit): Map<string, { nets: string[]; probes: string[] }> {
+  const { find, joined } = probeUnion(circuit, circuit.instances);
+  const out = new Map<string, { nets: string[]; probes: string[] }>();
+  if (!joined) return out;
+  for (const i of circuit.instances) {
+    if (!("probe" in i) || i.conn.p === i.conn.n) continue;
+    const into = find(i.conn.p);
+    const e = out.get(into) ?? { nets: [], probes: [] };
+    for (const n of [i.conn.p, i.conn.n]) if (n !== into && !e.nets.includes(n)) e.nets.push(n);
+    e.probes.push(i.id);
+    if (e.nets.length) out.set(into, e);
+  }
+  return out;
+}
+
 function probesJoined(circuit: Circuit, list: readonly Instance[], keep?: ReadonlySet<string>): Instance[] {
   const { find, joined } = probeUnion(circuit, list, keep);
   if (!joined) return [...list];

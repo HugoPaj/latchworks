@@ -659,7 +659,12 @@ the frame's `clockPin` when the design wires it: `clockHz` (`cli export --clock 
 pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`, including a bench
 that places the cell, `benchSources` in `core/model/circuit.ts`) and lists, before writing,
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
-`harness` item and `buildTapeoutBundle` use). `cli export --format tapeout --unpack` and MCP
+`harness` item and `buildTapeoutBundle` use). A device drawn on a layer the area keeps
+(`forbiddenLayers`: the analog tile's Metal5, where every GF180MCU capacitor has its MIM top plate;
+`deviceDrawsOn` reads the device's `layout.devices` entry) is named with what to use instead: a
+device of its kind drawn clear of it, else for a capacitor a MOS capacitor at the default NMOS's
+measured `cox`, else off chip; MCP `harness` op=plan says so before placing (`harnessDeviceProblems`,
+over the cell's on-chip devices and its blocks'). `cli export --format tapeout --unpack` and MCP
 `build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
 default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
 `gpio_analog` pins are INOUT). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
@@ -1097,7 +1102,10 @@ Live spec budget (edit → live PEX → spec risk):
   the parent's names, `matchedNetPairs` source `block`, also behind the block's own diff-pair rule
   on the same nets: total C and R, and coupling to a net the
   symmetry maps onto itself, `selfMirroredNets`, so a clock wire by one output only is flagged;
-  MCP `generate_and_verify_layout` lists them as `pex.unbalanced`, no simulation);
+  MCP `generate_and_verify_layout` lists them as `pex.unbalanced`, no simulation; a pair one side
+  of which a loop probe joins to another net, a unity-gain buffer's input pair, is two different nets
+  on the chip and is listed in `notCompared` instead, `joined` from `probeJoinedNets` in
+  `core/chip-parts.ts`, in the tool and the app's strip);
   `estimateSupplyRisk` (IR drop / EM from cached operating-point currents).
 - App: the layout worker also answers `fast-pex` (`runInWorker`; it keeps the incremental state
   per cell); `app/src/model/pex-budget-store.ts` schedules it on layout edits, holds calibrations,
@@ -1493,6 +1501,10 @@ port's load is `z0` + j·`x0` or `gamma`, setting one drops the other. `offChip`
 part but a PDK device and a mutual coupling, so a block (a testbench's driver, a package model) may be
 off chip. Optimizer and sensitivity knobs are checked the same way (`checkKnob` in
 `tools/mcp-tools-sim.ts`: a device's parameters, a block's cell variables, else `tunablePartKeys`).
+A package resistor's or capacitor's `value` (as `add_device` took it) is a knob of both tools too:
+its length at its present width and multiplier, which R and C follow affinely, the value's bounds and
+start turned into lengths within l's limits, with a note (`passiveValueKnob`; none when a parameter
+is an expression).
 `test/part-props.test.ts` checks every prop of every kind through both ops, the refusals, and, watching
 the part while the netlist builder and the checks run, that every field they read is settable;
 `test/patch-fuzz.test.ts` runs random add/connect/rename/remove/set_params sequences (with bad ops
@@ -1536,7 +1548,10 @@ screened while on, the MCP argument shapes, the labels, the unit, sensitivity an
 `test/dogfood-ihp-fd-ota.test.ts` (an IHP fully differential OTA: the starved finding, `add_part`'s props,
 the AC input, the scaled unit and the hint), `test/dogfood-ihp-lc-vco.test.ts` and `-engine.test.ts`
 (an IHP LC VCO on a drawn spiral's EM model: the finger alias, the parallel copies, `em_extract`'s pins,
-density and fill on the coil, the `.ic` kick, the coil model's phase noise).
+density and fill on the coil, the `.ic` kick, the coil model's phase noise),
+`test/dogfood-gf180-miller-ota.test.ts` and `-engine.test.ts` (a GF180MCU two-stage Miller OTA to Tiny
+Tapeout's analog tile: the capacitor's value as a knob, its MIM top plate on the tile's Metal5, the
+input pair across the loop probe, a loop-gain spec's description in CACE).
 
 ## Interactive tuning
 

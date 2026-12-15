@@ -216,10 +216,13 @@ export function describe(m: Measurement): string {
   if (!k) return `Unknown measurement · ${where}`;
   if (m.kind === "expr") return `${m.expr || "(empty expression)"} · ${where}`;
   if (m.kind === "delay") return `Delay ${sig(m.reference)}${arrow(m.refEdge)} → ${sig(m.signal)}${arrow(m.edge)} · ${where}`;
-  const of = k.signal === "source" ? src(m.signal) : k.signal === "noise" ? (noiseCurve(m.signal) === "inoise_spectrum" ? "input-referred" : "output") : sig(m.signal);
+  // A loop-gain measurement with no signal reads the loop gain (as `measure` does), not a missing net.
+  // "supply" alone is the drawing's one supply (`sourceId`), not a source called SUPPLY.
+  const srcOf = (s: string | undefined) => (s?.toLowerCase() === "supply" ? "the supply" : src(s));
+  const of = k.signal === "source" ? srcOf(m.signal) : k.signal === "noise" ? (noiseCurve(m.signal) === "inoise_spectrum" ? "input-referred" : "output") : m.analysis === "stb" && !m.signal ? "the loop gain" : sig(m.signal);
   let extra = "";
   if (k.at && m.kind !== "settle" && !(k.at.optional && m.at === undefined)) extra = ` ${m.kind === "cross" ? "through" : "at"} ${formatValue(m.at ?? 0, atUnit(m))}`;
-  if (k.refSource) return `${k.label} of ${of} from ${src(m.reference)}${extra} · ${where}`.replace(/\s+/g, " ");
+  if (k.refSource) return `${k.label} of ${of} from ${srcOf(m.reference)}${extra} · ${where}`.replace(/\s+/g, " ");
   if (k.reference && m.analysis === "hb") return `${k.label} of ${of} from ${sig(m.reference)} · ${where}`;
   if (k.signal === null) return `${k.label}${extra} · ${where}`.replace(/\s+/g, " ");
   if (m.kind === "settle") extra = ` to ${m.at ?? 1} %`;

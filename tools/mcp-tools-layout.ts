@@ -4,7 +4,7 @@
 
 import { layoutCore, rewrapCore } from "../core/chip-rewrap.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
-import { harnessSubmissionProblems } from "../core/harness-submission.ts";
+import { harnessDeviceProblems, harnessSubmissionProblems } from "../core/harness-submission.ts";
 import { addRouteSegment, addSupplyPins, flattenLayout, layerLabel, type LayoutCell, checkLayoutConstraints, computeRatsnest, deleteNetRoutes, flipLayoutInstance, floorplanOf, generateLayoutFromCell, moveLayoutInstance, rotateLayoutInstance, runDrc, runLvs, supplyNets, type Floorplan, type GenerateOptions, type LayerName, type PinEdge } from "../core/layout.ts";
 import { emCheck, opDeviceCurrents } from "../core/em-check.ts";
 import { checkParasiticMismatch, couplingKey } from "../core/pex-budget.ts";
@@ -20,7 +20,7 @@ import { backAnnotate, backAnnotatePorts, comparePrePost, extractParasiticSubckt
 import type { PlotData } from "../app/src/bridge.ts";
 import { baseSubcktName, cellSpicePorts, layoutCircuit } from "../core/model/circuit.ts";
 import { planRuns } from "../app/src/model/run.ts";
-import { joinProbeNets } from "../core/chip-parts.ts";
+import { joinProbeNets, probeJoinedNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
@@ -193,8 +193,8 @@ export const layoutTools: ToolDef[] = [
         cc[k.b] = (cc[k.b] ?? 0) + k.c;
         coupling[couplingKey(k.a, k.b)] = (coupling[couplingKey(k.a, k.b)] ?? 0) + k.c;
       }
-      const balance = checkParasiticMismatch(core.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout: core, exclude: supplyNets(circuit) }).alerts;
-      out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}), ...(balance.length ? { unbalanced: balance.map((m) => ({ nets: [m.a, m.b], c_F: [sig(m.cA, 3), sig(m.cB, 3)], r_ohm: [sig(m.rA, 3), sig(m.rB, 3)], message: m.message, fix: m.fix })) } : {}) };
+      const balance = checkParasiticMismatch(core.layoutConstraints, { nets: Object.fromEntries(pex.nets.map((n) => [n.net, { r: n.r, c: n.c, cc: cc[n.net] ?? 0 }])), coupling }, { layout: core, exclude: supplyNets(circuit), joined: probeJoinedNets(circuit) });
+      out.pex = { subckt: pex.name, mode: pex.mode ?? "lumped", totalCap_F: sig(pex.stats.totalC), totalRes_ohm: sig(pex.stats.totalR), couplingCap_F: sig(pex.stats.totalCouplingC), nets: pex.nets.sort((x, y) => y.c - x.c).slice(0, 8).map((n) => ({ net: n.net, r_ohm: sig(n.r, 3), c_F: sig(n.c, 3) })), coupling: pex.coupling.length, ...(pex.network ? { network: pex.network.slice(0, 8) } : {}), ...(pex.lde?.length ? { lde: pex.lde.slice(0, 8).map((d) => ({ device: d.schematic ?? d.device, sa: sig(d.sa, 3), sb: sig(d.sb, 3), sd: sig(d.sd, 3), ...(d.wellEdge !== undefined ? { wellEdgeUm: sig(d.wellEdge, 3) } : {}) })) } : {}), ...(balance.alerts.length ? { unbalanced: balance.alerts.map((m) => ({ nets: [m.a, m.b], c_F: [sig(m.cA, 3), sig(m.cB, 3)], r_ohm: [sig(m.rA, 3), sig(m.rB, 3)], message: m.message, fix: m.fix })) } : {}), ...(balance.notCompared ? { notCompared: balance.notCompared } : {}) };
       if (a.simulate) {
         try {
           const engine = cell.sim.engine ?? "ngspice";
@@ -512,7 +512,9 @@ export const layoutTools: ToolDef[] = [
     if (!list.some((h) => h.id === id)) throw new ToolError(`The ${t.pdk.manifest.name} package has no harness "${id}". Its harnesses: ${list.map((h) => h.id).join(", ")}.`);
     const suggested = suggestHarnessConnections(core, t.pdk, id, supplyNets(circuit));
     if (op === "plan") {
-      return { json: { cell: cell.name, harnesses: list.map((h) => ({ id: h.id, label: h.label, shuttles: h.shuttles, dieUm: [(h.die.x2 - h.die.x1) / 1000, (h.die.y2 - h.die.y1) / 1000], analogPins: h.analogPins, otherPins: h.otherPins, power: h.power, requirements: h.requirements, source: h.source })), suggested: { harness: id, pins: suggested.connections, power: suggested.power }, corePorts: core.ports } };
+      // Devices the shuttle's precheck would refuse once drawn (a MIM capacitor on its power grid's metal), said before placing.
+      const early = harnessDeviceProblems(circuit, t.pdk, id).map((p) => p.message);
+      return { json: { cell: cell.name, harnesses: list.map((h) => ({ id: h.id, label: h.label, shuttles: h.shuttles, dieUm: [(h.die.x2 - h.die.x1) / 1000, (h.die.y2 - h.die.y1) / 1000], analogPins: h.analogPins, otherPins: h.otherPins, power: h.power, requirements: h.requirements, source: h.source })), suggested: { harness: id, pins: suggested.connections, power: suggested.power }, corePorts: core.ports, ...(early.length ? { problems: early } : {}) } };
     }
     if (op !== "place") throw new ToolError(`Unknown op "${op}". Use plan, place or remove.`);
     // The decks asked for, checked before anything is placed or saved.

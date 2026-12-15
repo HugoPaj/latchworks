@@ -10,6 +10,7 @@ import { enabledAnalyses } from "../core/model/analyses.ts";
 import { designVarReferences, toCircuit } from "../core/model/circuit.ts";
 import { chipScope } from "../core/chip-parts.ts";
 import type { PdkParam } from "../core/pdk.ts";
+import { passiveSizeProblem, passiveText, passiveValue } from "../core/passive-size.ts";
 import { atSupply, supplyVolts, contextOf, finishRun, measureAll, passes, pendingRun, measurementNote, planMatrix, summarise, unitOf, type RunResult } from "../app/src/model/specs.ts";
 import { cellPorts, type Env } from "../core/model/symbols.ts";
 import { activeTestbench, listTestbenches, switchTestbench } from "../app/src/model/testbenches.ts";
@@ -117,6 +118,47 @@ function targetKeyProblem(project: Project, pdk: Env["pdk"], found: { owner: Cel
   if (keys.includes(key)) return null;
   const near = keys.find((k) => k.toLowerCase() === key.toLowerCase());
   return `${part.name} (${part.kind === "device" ? part.device : part.kind}) has no "${key}" to tune${near ? ` (did you mean ${near}?)` : ""}${keys.length ? `: it has ${keys.join(", ")}` : ""}.`;
+}
+
+/**
+ * A package resistor's or capacitor's value as a knob ("CC.value", "RZ.value", as it was added by
+ * value): its length at its present width and multiplier, which the value follows (R and C are
+ * affine in l by the package's model), the value's bounds turned into lengths and kept within l's
+ * limits. Null for any other target.
+ */
+export function passiveValueKnob(project: Project, cell: Cell, pdk: Env["pdk"], target: string, bounds?: { min: number; max: number; initial?: number; step?: number }): { target: string; min?: number; max?: number; initial?: number; step?: number; problem?: string; note: string } | null {
+  const dot = target.lastIndexOf(".");
+  if (dot < 0 || target.slice(dot + 1).toLowerCase() !== "value" || target.startsWith("var:") || target.slice(0, dot).includes("+")) return null;
+  const found = partOfTarget(project, cell, target);
+  if (typeof found === "string" || found.part.kind !== "device") return null;
+  const part = found.part;
+  const dev = pdk.devices.find((d) => d.id === part.device);
+  if (!dev || (dev.kind !== "resistor" && dev.kind !== "capacitor") || !dev.params.l || passiveSizeProblem(pdk, dev.id)) return null;
+  // Every parameter a number (a width written as an expression is not known here: no mapping).
+  const params = Object.fromEntries(Object.entries(part.params ?? {}).map(([k, v]) => [k, typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN])) as Record<string, number>;
+  if (Object.values(params).some((v) => !Number.isFinite(v))) return null;
+  const lDef = dev.params.l;
+  const lo = lDef.min ?? 0.1, hi = lDef.max ?? 1000;
+  const v1 = passiveValue(pdk, dev.id, { ...params, l: lo }), v2 = passiveValue(pdk, dev.id, { ...params, l: hi });
+  if (v1 === null || v2 === null || !(v2 > v1)) return null;
+  const lOf = (v: number) => Math.min(hi, Math.max(lo, lo + ((v - v1) * (hi - lo)) / (v2 - v1)));
+  const at = `w = ${params.w ?? dev.params.w?.default} µm${(params.m ?? 1) > 1 ? ` and m = ${params.m}` : ""}`;
+  const lTarget = `${target.slice(0, dot)}.l`;
+  if (!bounds) return { target: lTarget, note: `${target} is tuned as ${lTarget} at ${at}: its value follows the length.` };
+  const min = Number(lOf(bounds.min).toPrecision(6)), max = Number(lOf(bounds.max).toPrecision(6));
+  // A range the length cannot span at this width (both bounds past one end, or written without its unit's power).
+  if (bounds.max > bounds.min && !(max > min)) {
+    return { target: lTarget, note: "", problem: `${target} cannot span ${passiveText(dev.kind, bounds.min)} to ${passiveText(dev.kind, bounds.max)} at ${at}: its length reaches ${passiveText(dev.kind, v1)} to ${passiveText(dev.kind, v2)}. Give bounds within that range, or change its width${dev.params.m ? " or m" : ""} first.` };
+  }
+  // A step in Ω or F is the same step in length (the value is affine in l), on the package's grid.
+  const lStep = lDef.step && lDef.step > 0 ? lDef.step : 0;
+  const stepRaw = bounds.step !== undefined && bounds.step > 0 ? (bounds.step * (hi - lo)) / (v2 - v1) : undefined;
+  const step = stepRaw === undefined ? undefined : lStep ? Math.max(1, Math.round(stepRaw / lStep)) * lStep : stepRaw;
+  const clipped = lOf(bounds.min) <= lo && bounds.min < v1 || lOf(bounds.max) >= hi && bounds.max > v2;
+  return {
+    target: lTarget, min, max, ...(bounds.initial !== undefined ? { initial: Number(lOf(bounds.initial).toPrecision(6)) } : {}), ...(step !== undefined ? { step: Number(step.toPrecision(6)) } : {}),
+    note: `${target} is tuned as ${lTarget} at ${at}: ${passiveText(dev.kind, bounds.min)} to ${passiveText(dev.kind, bounds.max)} is l = ${min} to ${max} µm${clipped ? `, kept within l's limits (${passiveText(dev.kind, v1)} to ${passiveText(dev.kind, v2)} at this width)` : ""}.`,
+  };
 }
 
 /** "M1+M2.w" names one knob that moves M1.w and M2.w together (a matched pair stays matched); "M1.w" names one. */
@@ -434,10 +476,19 @@ export const simTools: ToolDef[] = [
     if (!ms.length) throw new ToolError(`${cell.name} has no specs to optimize against; add them with set_specs.`);
     const targets = (a.params ?? []) as Record<string, unknown>[];
     if (!targets.length) throw new ToolError("Give at least one parameter to tune.");
+    const valueNotes: string[] = [];
     const params: (OptParam & { target: string })[] = targets.map((p) => {
-      const target_ = String(p.target ?? p.name);
+      let target_ = String(p.target ?? p.name);
       let min = num(p.min, `${target_}.min`);
       let max = num(p.max, `${target_}.max`);
+      const asLength = passiveValueKnob(t.project, cell, t.pdk, target_, { min, max, ...(p.initial !== undefined ? { initial: num(p.initial, `${target_}.initial`) } : {}), ...(p.step !== undefined ? { step: num(p.step, "step") } : {}) });
+      let initialL: number | undefined;
+      if (asLength?.problem) throw new ToolError(asLength.problem);
+      if (asLength) {
+        ({ target: target_, min, max } = asLength as { target: string; min: number; max: number });
+        initialL = asLength.initial;
+        valueNotes.push(asLength.note);
+      }
       const dot = target_.indexOf(".");
       const isVar = target_.startsWith("var:") || dot < 0;
       if (isVar) {
@@ -451,14 +502,19 @@ export const simTools: ToolDef[] = [
       }
       // Sizes land on the package's step (its manufacturing grid), as the layout draws them.
       const def = pdkParamDefOf(cell, t.env, target_);
-      const step = p.step !== undefined ? num(p.step, "step") : def?.step && !def.integer && !def.choices?.length ? def.step : undefined;
-      if (step && p.step === undefined) {
+      // A value knob's step is already a length on the grid (`passiveValueKnob`).
+      const grid = def?.step && !def.integer && !def.choices?.length ? def.step : undefined;
+      const given = asLength ? asLength.step : p.step !== undefined ? num(p.step, "step") : undefined;
+      const step = given ?? grid;
+      // The bounds land on the package's grid (the optimizer counts steps from min); a step given
+      // in a length leaves them as asked, as before.
+      if (grid && (asLength || p.step === undefined)) {
         const r = (v: number) => Number(v.toPrecision(12));
-        min = r(Math.ceil(min / step - 1e-9) * step);
-        max = r(Math.max(min, Math.floor(max / step + 1e-9) * step));
+        min = r(Math.ceil(min / grid - 1e-9) * grid);
+        max = r(Math.max(min, Math.floor(max / grid + 1e-9) * grid));
       }
       const cur = currentValue(cell, t.env, target_);
-      const initial = p.initial !== undefined ? num(p.initial, `${target_}.initial`) : Math.min(max, Math.max(min, cur ?? (min + max) / 2));
+      const initial = initialL ?? (p.initial !== undefined ? num(p.initial, `${target_}.initial`) : Math.min(max, Math.max(min, cur ?? (min + max) / 2)));
       return { name: target_, target: target_, min, max, initial, ...(step ? { step } : {}), scale: p.scale === "log" || (p.scale === undefined && min > 0 && max / min >= 20) ? "log" : "linear", ...(!isVar ? { kind: "deviceParam" as const, partRef: target_.slice(0, target_.lastIndexOf(".")), paramKey: target_.slice(target_.lastIndexOf(".") + 1) } : { kind: "var" as const }) };
     });
     const constraints: OptSpecConstraint[] = a.constraints?.length
@@ -500,7 +556,7 @@ export const simTools: ToolDef[] = [
     const fmtPoint = (p: typeof res.best) => ({ values: Object.fromEntries(Object.entries(p.values).map(([k, v]) => [k, sig(v)])), metrics: Object.fromEntries(Object.entries(p.metrics).map(([k, v]) => [k, sig(v)])), feasible: p.feasible, worstMargin: sig(p.worstMargin, 3) });
     // A part inside a block lives in that block's cell: every use of the cell changes with it.
     const shared = [...new Set(params.flatMap((p) => expandTarget(p.target)).filter((x) => x.slice(0, x.lastIndexOf(".")).includes("/")).map((x) => { const f = partOfTarget(t.project, cell, x); return typeof f === "string" ? "" : f.owner.name; }).filter(Boolean))];
-    const notes = shared.map((n) => `Tuned inside cell ${n}: every use of ${n} changes with it.`);
+    const notes = [...valueNotes, ...shared.map((n) => `Tuned inside cell ${n}: every use of ${n} changes with it.`)];
     return { json: { cell: cell.name, message: res.message, evaluations: res.evaluations, converged: res.converged, method: res.method, initial: fmtPoint(res.initial), best: fmtPoint(res.best), applied, corners, ...(atBound.length ? { atBound } : {}), ...(notes.length ? { notes } : {}) } };
   }),
   defTool("analyze_sensitivity_and_noise", async (server, a, signal) => {
@@ -516,6 +572,13 @@ export const simTools: ToolDef[] = [
         list = auto.targets.map((target) => ({ target }));
         notRanked = auto.left;
       }
+      const valueNotes: string[] = [];
+      list = list.map((p) => {
+        const asLength = passiveValueKnob(t.project, cell, t.pdk, p.target);
+        if (!asLength) return p;
+        valueNotes.push(asLength.note);
+        return { ...p, target: asLength.target };
+      });
       const sp = list.map((p) => {
         checkKnob(t.project, cell, t.pdk, p.target);
         const nominal = currentValue(cell, t.env, p.target);
@@ -546,6 +609,7 @@ export const simTools: ToolDef[] = [
       out.sensitivity = {
         evaluations: r.evaluations,
         ...(notRanked.length ? { notRanked, note: `${notRanked.length} more knobs were not ranked: pass params (such as ${notRanked.slice(0, 2).join(", ")}) to rank them.` } : {}),
+        ...(valueNotes.length ? { notes: valueNotes } : {}),
         nominal: Object.fromEntries(Object.entries(r.nominal).map(([k, v]) => [k, sig(v)])),
         // A spec with no value at the nominal point has nothing to rank: why, in place of a row of nulls.
         ...(unvalued.length ? { notMeasured: Object.fromEntries(unvalued.map((m) => [m, whyOf[m] ?? "No value at the nominal point: run_sim says why."])) } : {}),

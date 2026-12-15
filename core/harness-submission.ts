@@ -119,13 +119,13 @@ export function harnessSubmissionProblems(layout: LayoutCell, pdk: Pdk, top = la
     const used = new Set([...flat.shapes.map((s) => s.layer), ...flat.pins.map((p) => p.layer)]);
     for (const l of h.forbiddenLayers) {
       if (!used.has(l as never)) continue;
-      // A device drawn on the layer (a MIM capacitor's top plate) cannot be rerouted: name it.
-      const kinds = [...new Set(flat.shapes.filter((s) => s.layer === l && s.device).map((s) => flat.devices.find((d) => d.id === s.device)?.device).filter((x): x is string => !!x))];
+      // A device drawn on the layer (a MIM capacitor's top plate) cannot be rerouted: name it and what to use instead.
       const devs = [...new Set(flat.shapes.filter((s) => s.layer === l && s.device).map((s) => s.device!))];
+      const kinds = [...new Set(devs.map((id) => flat.devices.find((d) => d.id === id)?.device).filter((x): x is string => !!x))];
       out.push({
         id: "layers",
         message: devs.length
-          ? `${devs.slice(0, 3).join(", ")}${devs.length > 3 ? ` and ${devs.length - 3} more` : ""} (${kinds.join(", ")}) ${devs.length > 1 ? "are" : "is"} drawn on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Use a device without it, then place the core again.`
+          ? forbiddenDeviceMessage(devs, kinds, l, h, pdk, "then place the core again")
           : `The layout draws on ${layerLabel(l, pdk)}, which the shuttle keeps for its own power grid. Route that wiring on a lower layer (or generate the core with fewer metal layers), then place it again.`,
       });
     }
@@ -256,4 +256,76 @@ export function harnessSubmission(layout: LayoutCell, pdk: Pdk, opts: Submission
   if (paths.info && sub.info) files[paths.info] = fill(sub.info, vars, uses);
   if (paths.doc && sub.doc) files[paths.doc] = fill(sub.doc, { ...vars, description: opts.description ?? vars.description }, uses);
   return { top, files, paths };
+}
+
+/** Whether a package device's layout (its `layout.devices` entry: a MIM capacitor's plates, a coil's metals) is drawn on `layer`. */
+export function deviceDrawsOn(pdk: Pdk, device: string, layer: string): boolean {
+  const walk = (v: unknown): boolean => (typeof v === "string" ? v === layer : Array.isArray(v) ? v.some(walk) : !!v && typeof v === "object" && Object.values(v).some(walk));
+  const devices = pdk.layout?.devices;
+  return !!devices && Object.hasOwn(devices, device) && walk(devices[device]);
+}
+
+/**
+ * What to use instead of devices drawn on a layer the shuttle keeps: the package's devices of the
+ * same kind drawn clear of every forbidden layer, else for a capacitor a MOS capacitor (the default
+ * NMOS's gate, its density from the measured oxide capacitance), else keeping it off chip.
+ */
+function forbiddenDeviceMessage(ids: string[], kinds: string[], layer: string, h: PdkHarness, pdk: Pdk, then: string): string {
+  const named = `${ids.slice(0, 3).join(", ")}${ids.length > 3 ? ` and ${ids.length - 3} more` : ""} (${kinds.join(", ")}) ${ids.length > 1 ? "are" : "is"} drawn on ${layerLabel(layer as never, pdk)}, which the shuttle keeps for its own power grid.`;
+  const forbidden = h.forbiddenLayers ?? [];
+  const clear = (id: string) => !forbidden.some((f) => deviceDrawsOn(pdk, id, f));
+  const fixes: string[] = [];
+  for (const kind of new Set(kinds.map((k) => pdk.devices.find((d) => d.id === k)?.kind).filter((k) => !!k))) {
+    const others = pdk.devices.filter((d) => d.kind === kind && !kinds.includes(d.id) && clear(d.id)).map((d) => d.id);
+    if (others.length) {
+      fixes.push(`use ${others.slice(0, 3).join(" or ")} instead`);
+      continue;
+    }
+    const nmos = pdk.devices.find((d) => d.id === pdk.defaultDevices.nmos);
+    const cox = nmos?.noise?.kind === "mos" ? nmos.noise.cox : undefined;
+    if (kind === "capacitor" && nmos && clear(nmos.id)) {
+      const density = cox ? `, about ${(cox * 1e15).toPrecision(2)} fF/µm² of gate` : "";
+      fixes.push(`no capacitor of the package avoids it: use a MOS capacitor (${nmos.id} with drain, source and bulk on one net, its gate biased past threshold${density}) or keep it off chip`);
+    } else {
+      fixes.push(`no ${kind} of the package avoids it: keep it off chip`);
+    }
+  }
+  return `${named} ${fixes.length ? `${fixes.join("; ")[0].toUpperCase()}${fixes.join("; ").slice(1)}` : "Use a device without it"}, ${then}.`;
+}
+
+/**
+ * The cell's own devices that would draw on a layer the harness keeps (`forbiddenLayers`), said
+ * before anything is placed: the same message the submission check gives after placement.
+ */
+export function harnessDeviceProblems(circuit: Pick<Circuit, "instances" | "subcircuits" | "offChip">, pdk: Pdk, harness: string): SubmissionProblem[] {
+  const h = pdk.layout?.harnesses?.[harness];
+  if (!h?.forbiddenLayers?.length) return [];
+  const out: SubmissionProblem[] = [];
+  for (const l of h.forbiddenLayers) {
+    const hits = onChipDevices(circuit).map((i) => ({ id: i.id, device: Object.hasOwn(pdk.defaultDevices, i.device) ? pdk.defaultDevices[i.device] : i.device })).filter((i) => deviceDrawsOn(pdk, i.device, l));
+    if (!hits.length) continue;
+    out.push({ id: "layers", message: forbiddenDeviceMessage(hits.map((x) => x.id), [...new Set(hits.map((x) => x.device))], l, h, pdk, "then generate the core and place it") });
+  }
+  return out;
+}
+
+/**
+ * The devices drawn on the chip: the cell's own and, through every block placed on the chip, its
+ * block's (named by instance path, `X1/C1`); off-chip parts (a test bench's) and their blocks are left out.
+ */
+function onChipDevices(circuit: Pick<Circuit, "instances" | "subcircuits" | "offChip">): { id: string; device: string }[] {
+  const subs = new Map((circuit.subcircuits ?? []).map((b) => [b.name, b]));
+  const out: { id: string; device: string }[] = [];
+  const walk = (instances: Circuit["instances"], off: string[] | undefined, path: string, seen: Set<string>) => {
+    for (const i of instances) {
+      if (off?.includes(i.id)) continue;
+      if ("device" in i) out.push({ id: path + i.id, device: i.device });
+      else if ("block" in i) {
+        const b = subs.get(i.block);
+        if (b && !seen.has(b.name)) walk(b.instances, b.offChip, `${path}${i.id}/`, new Set([...seen, b.name]));
+      }
+    }
+  };
+  walk(circuit.instances, circuit.offChip, "", new Set());
+  return out;
 }

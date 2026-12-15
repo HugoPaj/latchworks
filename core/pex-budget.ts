@@ -932,6 +932,8 @@ export interface MismatchReport {
   alerts: MismatchPair[];
   /** One line for the cursor HUD when the preview unbalances a pair. */
   previewWarning?: string;
+  /** Pairs left out because a loop probe joins one side to another net (`MismatchOptions.joined`), each saying so. */
+  notCompared?: string[];
 }
 
 export interface MismatchOptions {
@@ -945,6 +947,12 @@ export interface MismatchOptions {
   layout?: Pick<LayoutCell, "devices" | "refs" | "library">;
   /** Nets never compared (supplies, ground). */
   exclude?: string[];
+  /**
+   * The nets a loop probe joins (`probeJoinedNets`): a pair one side of which is such a net and the
+   * other not (a unity-gain buffer's input pair, one gate on the output) is two different nets on the
+   * chip, so it is listed in `notCompared` instead of compared.
+   */
+  joined?: ReadonlyMap<string, { nets: string[]; probes: string[] }>;
   preview?: PreviewDelta | PreviewDelta[] | null;
 }
 
@@ -1032,7 +1040,15 @@ export function selfMirroredNets(constraints: LayoutConstraint[] | undefined, la
 export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefined, snapshot: (Pick<FastPexSnapshot, "nets"> & Partial<Pick<FastPexSnapshot, "coupling">>) | null, opts: MismatchOptions = {}): MismatchReport {
   const capPct = opts.capPct ?? 0.05, capAbs = opts.capAbsF ?? 0.5e-15, resPct = opts.resPct ?? 0.05, resAbs = opts.resAbsOhm ?? 1;
   const nets = new Map(Object.entries(snapshot?.nets ?? {}).map(([k, v]) => [lcKey(k), v]));
-  const matched = matchedNetPairs(constraints, opts.layout, opts.exclude);
+  const joined = new Map([...(opts.joined ?? [])].map(([k, v]) => [lcKey(k), { net: k, ...v }]));
+  const notCompared: string[] = [];
+  const matched = matchedNetPairs(constraints, opts.layout, opts.exclude).filter((p) => {
+    const ja = joined.get(lcKey(p.a)), jb = joined.get(lcKey(p.b));
+    if (!ja === !jb) return true;
+    const j = (ja ?? jb)!;
+    notCompared.push(`${p.a} and ${p.b} are not compared: ${j.probes.join(", ")} joins ${j.nets.join(", ")} to ${j.net} on the chip, so the pair's two sides are different nets.`);
+    return false;
+  });
   // Coupling by net, and each paired net's mirror image, for the per-neighbour comparison.
   const couple = new Map<string, Map<string, number>>();
   for (const [k, c] of Object.entries(snapshot?.coupling ?? {})) {
@@ -1136,7 +1152,7 @@ export function checkParasiticMismatch(constraints: LayoutConstraint[] | undefin
       }
     }
   }
-  return { pairs, alerts: pairs.filter((p) => p.flagged), ...(previewWarning ? { previewWarning } : {}) };
+  return { pairs, alerts: pairs.filter((p) => p.flagged), ...(previewWarning ? { previewWarning } : {}), ...(notCompared.length ? { notCompared } : {}) };
 }
 
 // ---------- supply IR drop and electromigration ----------

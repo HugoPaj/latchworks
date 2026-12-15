@@ -10,7 +10,8 @@ import { create } from "zustand";
 import { lintInputFromPlots } from "../../../core/analog-lint.ts";
 import { opDeviceCurrents } from "../../../core/em-check.ts";
 import type { LayoutCell, LayoutConstraint } from "../../../core/layout.ts";
-import { toCircuit } from "../../../core/model/circuit.ts";
+import { layoutCircuit, toCircuit } from "../../../core/model/circuit.ts";
+import { probeJoinedNets } from "../../../core/chip-parts.ts";
 import type { Cell } from "../../../core/model/types.ts";
 import { backAnnotate, type ParasiticTech } from "../../../core/pex.ts";
 import {
@@ -98,6 +99,21 @@ export function specDefsOf(cell: Cell | null | undefined): SpecDef[] {
 }
 
 const constraintsOf = (cell: Cell | null | undefined, layout: LayoutCell | null): LayoutConstraint[] => cell?.layoutConstraints ?? layout?.layoutConstraints ?? [];
+
+/** The nets the cell's loop probes join (wires on the chip), once per schematic edit: pairs across one are not compared. */
+const joinedCache = new WeakMap<Cell, ReturnType<typeof probeJoinedNets>>();
+function joinedOf(d: NonNullable<ReturnType<typeof derived>>): ReturnType<typeof probeJoinedNets> {
+  let j = joinedCache.get(d.cell);
+  if (!j) {
+    try {
+      j = probeJoinedNets(layoutCircuit(d.cell, d.env).circuit);
+    } catch {
+      j = new Map();
+    }
+    joinedCache.set(d.cell, j);
+  }
+  return j;
+}
 
 let hashCache: { cell: Cell; hash: string } | null = null;
 /** The open cell's schematic hash (cached on the cell object). */
@@ -203,7 +219,7 @@ function recompute() {
   const layout = currentLayout();
   const verified = s.verified && s.verified.layout === layout ? s.verified.metrics : null;
   const report = cal ? predictSpecRisk(cal, snap, { verified }) : null;
-  const mismatch = d && snap ? checkParasiticMismatch(constraintsOf(d.cell, layout), snap, { ...(layout ? { layout } : {}) }) : null;
+  const mismatch = d && snap ? checkParasiticMismatch(constraintsOf(d.cell, layout), snap, { ...(layout ? { layout } : {}), joined: joinedOf(d) }) : null;
   set({ report, mismatch });
 }
 
@@ -229,7 +245,7 @@ export function previewWarnings(preview: PreviewDelta | null): string[] {
   const d = derived();
   if (d && snap) {
     const layout = currentLayout();
-    const m = checkParasiticMismatch(constraintsOf(d.cell, layout), snap, { ...(layout ? { layout } : {}), preview });
+    const m = checkParasiticMismatch(constraintsOf(d.cell, layout), snap, { ...(layout ? { layout } : {}), joined: joinedOf(d), preview });
     if (m.previewWarning) out.push(`⚠ ${m.previewWarning}`);
   }
   if (out.join("\n") !== s.previewWarnings.join("\n")) set({ livePreviewDelta: preview, previewWarnings: out });
