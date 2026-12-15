@@ -1406,7 +1406,23 @@ bootstrapped switch's gate a supply above its input is no error. A PMOS well on 
 or drain is a separate well (`bulk-pmos-source`, info) either way round, and the checks accept it on an
 inner node (a bootstrapped plate; on a pin they still ask for a power pin: `ownWell` in
 `core/model/checks.ts`). A spec on an '=' signal that is a sum or difference of node voltages alone is
-in V, of currents alone in A, unless it gives a unit (`expressionSignalUnit` in `app/src/model/specs.ts`).
+in V, of currents alone in A, also scaled by a plain factor between 0.01 and 100 (a mean, `(v(a)+v(b))/2`;
+`*1e3` converts to another unit and gives none), unless it gives a unit (`expressionSignalUnit` in
+`app/src/model/specs.ts`); a signal missing from the results names the curve meant when it differs only
+by case or separators (`loopgain` for `loop_gain`), else lists a result's few curves (`resultHint`).
+Current sources in triode with |VDS| under 1 % of VDSAT, two or more of them, are one lint finding
+(rule `starved`: the circuit rests dead or latched, the nets at a rail and the devices cut off named)
+instead of a resize each. AC and noise default to the first source that carries an AC value
+(`defaultAcInput` in `core/model/analyses.ts`, the app's and MCP `set_analyses`' default), and the
+check `ac-input-mixed` warns when the AC input carries none while other sources do (its unit stimulus
+adds to theirs; an input no longer drawn is left to the missing-input check). MCP `add_part` refuses a
+prop the part never reads (`acPhase` or `phase` on a source: an AC phase is `ac: {mag, phase}`; a name
+of three letters or more one slip from a real one is suggested); the numeric fields beyond those it reads
+by name are the kind's own (`KIND_NUMERIC_FIELDS`: a switch's `ron`, a port's `powerDbm`), a `bsource`
+takes `expr` and `behavKind`, a value given under two names is refused, and it takes `r`/`c`/`l` (or
+`resistance`, `capacitance`, `inductance`) for a value, `offChip` on any part, and a `vdd`'s supply by
+its key or net as `supply` or `value`, refusing one the package lacks. The `starved` finding needs a
+sign of the dead state (a node at a rail or a device cut off) and leaves out MOS capacitors.
 The sensitivity sweep reuses the nominal run for a step its bound holds there (a minimum length), and
 the optimizer says it settled, with the simulations it had left, when its steps only came back to
 points already simulated (a bound it is pressed against; `summarize` in `core/optimizer.ts`).
@@ -1434,7 +1450,9 @@ up, and staying dead without its start-up device), `test/dogfood-beta-multiplier
 source, its mirrors matched with NMOS dummies through Magic's wire resistance), and
 `test/dogfood-pwm-dac.test.ts` (a hardened PWM's XSPICE view as a cell, a duty-cycle spec given as a fraction),
 `test/dogfood-sky130-bootstrap.test.ts` (a SKY130 bootstrapped sample-and-hold: the wells, the oxide
-screened while on, the MCP argument shapes, the labels, the unit, sensitivity and the optimizer).
+screened while on, the MCP argument shapes, the labels, the unit, sensitivity and the optimizer),
+`test/dogfood-ihp-fd-ota.test.ts` (an IHP fully differential OTA: the starved finding, `add_part`'s props,
+the AC input, the scaled unit and the hint).
 
 ## Interactive tuning
 

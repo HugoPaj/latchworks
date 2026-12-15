@@ -195,7 +195,9 @@ test("a spec on a sum or difference of node voltages is in volts; of currents in
   assert.equal(expressionSignalUnit("=v(gate)-v(vin)"), "V");
   assert.equal(expressionSignalUnit("= -v(x1.d[0])+v(b)"), "V");
   assert.equal(expressionSignalUnit("=i(VL)-i(vdd)"), "A");
-  for (const s of ["=v(a)/v(b)", "=2*v(a)", "=v(a)-i(b)"]) assert.equal(expressionSignalUnit(s), "", s);
+  for (const s of ["=v(a)/v(b)", "=1000*v(a)", "=v(a)-i(b)"]) assert.equal(expressionSignalUnit(s), "", s);
+  // Scaled by a plain factor (a mean, a half) it is still a voltage.
+  assert.equal(expressionSignalUnit("=2*v(a)"), "V");
   assert.equal(unitOf({ id: "m", name: "boost", analysis: "tran", kind: "min", signal: "=v(gate)-v(vin)" }), "V");
   assert.equal(unitOf({ id: "m", name: "boost", analysis: "tran", kind: "min", signal: "=v(gate)-v(vin)", unit: "mV" }), "mV", "a unit given is kept");
 });

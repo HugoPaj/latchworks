@@ -507,6 +507,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
     }
     return sw;
   };
+  // Current sources with next to no VDS on a bias gate carry next to no current: the circuit rests
+  // in a dead or latched state (a common-mode feedback of the wrong sign holds its outputs at a
+  // rail). Several of them are one finding about that state, not a resize each.
+  const starved: { t: Mos; vds: number; vdsat: number; warn: () => void }[] = [];
   for (const t of mos) {
     if (switches(t)) continue;
     const op = opBy.get(lc(t.path));
@@ -536,7 +540,7 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         });
         continue;
       }
-      add({
+      const warn = () => add({
         severity: sw || holdsStartupOff ? "info" : "warning",
         category: "bias",
         rule: "saturation",
@@ -547,6 +551,10 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
         message: `${name} is in triode: |VDS| = ${formatVolts(vds)} is below its VDSAT = ${formatVolts(vdsat)}${sw ? " (its gate is fully on: fine for a switch or a resistor)" : holdsStartupOff ? ` (it drives the start-up device's gate, ${t.d}, and holds it off once the loop runs: a switch)` : ", so it no longer acts as a current source or gain device"}.`,
         fix: `Give ${name} more VDS (move the voltage at ${t.d} away from ${t.s} or lower the VGS of the devices above it), or lower its VDSAT: a larger W/L, or less current through it. Check the other corners too.`,
       });
+      // Under 1 % of VDSAT: a triode device there carries about 2 % of its saturated current.
+      // A MOS capacitor (drain on source) has no VDS by design: not a starved current source.
+      if (!sw && !holdsStartupOff && t.d !== t.s && vds < 0.01 * vdsat) starved.push({ t, vds, vdsat, warn });
+      else warn();
     } else if (region === "saturation" && !role && vds - vdsat < headroomMin) {
       add({
         severity: "info",
@@ -561,6 +569,33 @@ export function runAnalogLint(input: AnalogLintInput): AnalogLintReport {
       });
     }
   }
+  // The nodes they hang on, pinned at a rail, and the devices cut off on a gate of the circuit's own:
+  // the signs of a dead or latched state. Without either, each device keeps its own warning.
+  const starvedNets = [...new Set(starved.flatMap((x) => [x.t.d, x.t.s]))].filter((n): n is string => !!n && !isRail(n));
+  const railed = starvedNets.filter((n) => {
+    const v = vOf(n);
+    return v !== undefined && (Math.abs(v - highest) < 0.01 || Math.abs(v - lowest) < 0.01);
+  });
+  const off = starved.length >= 2
+    ? mos.filter((t) => !isRail(t.g ?? "") && !switches(t) && (() => {
+        const op = opBy.get(lc(t.path));
+        return !!op && mosRegion(op) === "cutoff";
+      })()).map((t) => t.path)
+    : [];
+  if (starved.length >= 2 && (railed.length || off.length)) {
+    const names = starved.map((x) => x.t.path);
+    const list = (xs: string[], n: number) => (xs.length > n ? `${xs.slice(0, n).join(", ")} and ${xs.length - n} more` : xs.join(", "));
+    add({
+      id: `bias-starved-${names.join("-")}`,
+      severity: "warning",
+      category: "bias",
+      rule: "starved",
+      device: names[0],
+      devices: names,
+      message: `${list(names, 6)} carry almost no current: each has |VDS| under 1 % of its VDSAT${railed.length ? `, and ${list(railed.map((n) => `${n} (${formatVolts(vOf(n)!)})`), 4)} sit${railed.length === 1 ? "s" : ""} at a rail` : ""}. The circuit rests in a dead or latched state; resizing these devices will not change that.`,
+      fix: `Find why no current flows${off.length ? ` (${list(off, 4)} ${off.length === 1 ? "is" : "are"} off)` : ""}: a feedback loop of the wrong sign (a common-mode feedback amplifier with its inputs swapped holds the outputs at a rail), a bias or enable that is off, or a bias loop with no start-up.`,
+    });
+  } else for (const x of starved) x.warn();
 
   // ---------- SOA: transient peaks ----------
   const tr = input.transient ?? null;

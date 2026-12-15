@@ -158,7 +158,21 @@ export function noiseCurve(signal: string | undefined): string {
  * voltages alone (=v(gate)-v(vin): V), or of currents alone (A); anything else has none.
  */
 export function expressionSignalUnit(signal: string | undefined): string {
-  const body = (signal ?? "").trim().replace(/^=/, "");
+  // A leading sign does not change the unit (-(v(a)+v(b))/2, -0.5*v(a)).
+  let body = (signal ?? "").trim().replace(/^=/, "").trim().replace(/^[-+]\s*(?=[\d.(viVI])/, "");
+  // Scaled by a plain number (a mean, `(v(a)+v(b))/2`; `0.5*(…)`): the same unit. A factor of a
+  // hundred or more either way (`*1e3`) converts to another unit (mV), so that one says nothing.
+  const num = String.raw`((?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)`;
+  const scaled =
+    new RegExp(String.raw`^${num}\s*\*\s*\((.*)\)$`, "i").exec(body)?.slice(1, 3) ??
+    new RegExp(String.raw`^\((.*)\)\s*([*/])\s*${num}$`, "i").exec(body)?.slice(1, 4).reverse() ??
+    new RegExp(String.raw`^${num}\s*\*\s*([vi]\([^()]+\))$`, "i").exec(body)?.slice(1, 3) ??
+    new RegExp(String.raw`^([vi]\([^()]+\))\s*([*/])\s*${num}$`, "i").exec(body)?.slice(1, 4).reverse();
+  if (scaled) {
+    const factor = Number(scaled[0]);
+    if (!(factor > 0.01 && factor < 100)) return "";
+    body = scaled[scaled.length - 1].trim();
+  } else body = /^\(([^()]*(?:\([^()]*\)[^()]*)*)\)$/.exec(body)?.[1] ?? body; // (v(a)+v(b)): the sum itself
   const m = /^\s*[+-]?\s*([vi])\([^()]+\)(?:\s*[+-]\s*([vi])\([^()]+\))*\s*$/i.exec(body);
   if (!m) return "";
   const kinds = new Set([...body.matchAll(/([vi])\(/gi)].map((x) => x[1].toLowerCase()));
@@ -325,6 +339,22 @@ function column(set: ResultSet, name: string): { x: Num; re: Num; im?: Num } | n
   const f = set.families[0];
   const c = f?.columns.get(name) ?? f?.columns.get(name.toLowerCase());
   return c ? { x: f.x, re: c.re, im: c.im } : null;
+}
+
+/**
+ * What a result does have, for a signal it lacks: the curve the name was meant for, spelled
+ * apart from it only by case or separators (`loopgain` for `loop_gain`), else every curve of a
+ * result with a few.
+ */
+function resultHint(set: ResultSet, names: string[]): string {
+  const keys = [...new Set([...(set.families[0]?.columns.keys() ?? [])].map((k) => k.toLowerCase()))];
+  const norm = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const want = new Set(names.map(norm));
+  // As a spec writes it: a net's voltage by its name.
+  const typed = (k: string) => /^v\([^()]+\)$/.test(k) ? k.slice(2, -1) : k;
+  const near = keys.filter((k) => want.has(norm(k)) || want.has(norm(typed(k))));
+  if (near.length) return ` Did you mean ${near.map(typed).join(" or ")}?`;
+  return keys.length && keys.length <= 6 ? ` It has ${keys.map(typed).join(", ")}.` : "";
 }
 
 const zeros = (n: number) => new Float64Array(n);
@@ -699,7 +729,7 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     if (typeof ec === "string") return none(ec);
   }
   const c = column(set, name);
-  if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(wantSignal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.`);
+  if (!c) return none(`${k.signal === "noise" ? "That noise curve" : sig(wantSignal)} is not in the ${RESULT_LABEL[m.analysis].toLowerCase()} results.${k.signal === "noise" ? "" : resultHint(set, [name, wantSignal])}`);
   const { x, re } = c;
 
   if (m.analysis === "ac" || m.analysis === "stb" || m.analysis === "sp") {

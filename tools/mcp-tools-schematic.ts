@@ -10,7 +10,7 @@ import { computeRatsnest, runDrc } from "../core/layout.ts";
 import { isBundledPdk, listPdkIds } from "../core/pdk-node.ts";
 import { MONTE_CARLO_MODES, monteCarloMode, monteCarloModes, type MonteCarloMode } from "../core/pdk.ts";
 import { SIMULATOR_ENGINES } from "../core/simulators.ts";
-import { defaultAc, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
+import { defaultAc, defaultAcInput, defaultDc, defaultHb, defaultMc, defaultNoise, defaultPz, defaultSp, defaultStb, defaultTranNoise, defaultPnoise, defaultLoadPull, enabledAnalyses, inputChoices, resolveSourceChoice, sourceChoices } from "../core/model/analyses.ts";
 import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { cleanNetName, uid, type Cell, type Measurement, type SimSettings, type SpecMatrix } from "../core/model/types.ts";
 import { connectivity } from "../core/model/connectivity.ts";
@@ -181,6 +181,7 @@ export const schematicTools: ToolDef[] = [
     const sim: SimSettings = structuredClone(cell.sim);
     const vdd = t.pdk.supplies[t.pdk.defaultSupply].nominal;
     const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name ?? "V1";
+    const acSource = defaultAcInput(cell) ?? firstSource;
     const isOff = (v: unknown) => v === false || v === null || (typeof v === "object" && (v as Record<string, unknown>).on === false);
     const merge = <K extends keyof SimSettings>(key: K, v: unknown, def: () => NonNullable<SimSettings[K]>, numeric: string[]) => {
       if (v === undefined) return;
@@ -219,8 +220,8 @@ export const schematicTools: ToolDef[] = [
     }
     if (a.op !== undefined) sim.op = !!a.op;
     merge("dc", a.dc, () => defaultDc(firstSource, vdd), ["start", "stop", "step"]);
-    merge("ac", a.ac, () => defaultAc(firstSource), ["start", "stop", "points"]);
-    merge("noise", a.noise, () => defaultNoise("out", firstSource), ["start", "stop", "points"]);
+    merge("ac", a.ac, () => defaultAc(acSource), ["start", "stop", "points"]);
+    merge("noise", a.noise, () => defaultNoise("out", sim.ac?.input ?? acSource), ["start", "stop", "points"]);
     merge("stb", a.stb, () => defaultStb(cell.parts.find((p) => p.kind === "iprobe")?.name ?? "IP1"), ["start", "stop", "points"]);
     merge("sp", a.sp, () => defaultSp(), ["start", "stop", "points"]);
     merge("hb", a.hb, () => defaultHb(), ["f1", "f2", "harmonics"]);

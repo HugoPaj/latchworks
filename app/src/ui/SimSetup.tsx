@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   defaultAc,
+  defaultAcInput,
   defaultDc,
   defaultHb,
   defaultMc,
@@ -230,6 +231,7 @@ export function SimSetupBody() {
   };
   const nets = d.conn.nets.filter((n) => !n.isGround).map((n) => ({ value: n.name, label: n.name.toUpperCase() }));
   const firstSource = cell.parts.find((p) => p.kind === "vsource")?.name || sources[0]?.value || "";
+  const acSource = defaultAcInput(cell) || firstSource;
   const firstOutput = cell.parts.find((p) => p.kind === "pin" && p.dir === "out")?.name ?? nets[0]?.value ?? "";
   const firstProbe = probes[0]?.value ?? "";
   const vdd = pdk.supplies[pdk.defaultSupply].nominal;
@@ -252,8 +254,8 @@ export function SimSetupBody() {
   };
   // What each pane shows; an analysis that is switched off shows its defaults, greyed out.
   const dcV = sim.dc ?? defaultDc(firstSource, vdd);
-  const acV = sim.ac ?? defaultAc(firstSource);
-  const noiseV = sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource);
+  const acV = sim.ac ?? defaultAc(acSource);
+  const noiseV = sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || acSource);
   const stbV = sim.stb ?? defaultStb(firstProbe);
   const spV = sim.sp ?? defaultSp();
   const hbV = sim.hb ?? defaultHb();
@@ -278,8 +280,8 @@ export function SimSetupBody() {
     if (id === "tran") setSim({ tran: value });
     else if (id === "op") setSim({ op: value });
     else if (id === "dc") setSim({ dc: { ...(sim.dc ?? defaultDc(firstSource, vdd)), on: value } });
-    else if (id === "ac") setSim({ ac: { ...(sim.ac ?? defaultAc(firstSource)), on: value } });
-    else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || firstSource)), on: value } });
+    else if (id === "ac") setSim({ ac: { ...(sim.ac ?? defaultAc(acSource)), on: value } });
+    else if (id === "noise") setSim({ noise: { ...(sim.noise ?? defaultNoise(firstOutput, sim.ac?.input || acSource)), on: value } });
     else if (id === "stb") setSim({ stb: { ...(sim.stb ?? defaultStb(firstProbe)), on: value } });
     else if (id === "sp") setSim({ sp: { ...(sim.sp ?? defaultSp()), on: value } });
     else if (id === "hb") setSim({ hb: { ...(sim.hb ?? defaultHb()), on: value } });

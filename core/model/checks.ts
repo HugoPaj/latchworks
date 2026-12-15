@@ -432,6 +432,27 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
     }
   }
 
+  // The AC input gets a unit stimulus only when it carries no AC value of its own; other drawn
+  // sources that carry one stay on, so the response is the sum of both (a common-mode source
+  // chosen as input under a differential pair of AC sources).
+  if (cell.sim?.ac?.on && cell.sim.ac.input) {
+    const input = cell.sim.ac.input.toLowerCase();
+    const src = cell.parts.find((q) => (q.kind === "vsource" || q.kind === "isource" || q.kind === "port") && q.name.toLowerCase() === input);
+    const others = cell.parts.filter((q) => (q.kind === "vsource" || q.kind === "isource" || q.kind === "port") && q.ac && q.ac.mag !== 0 && q.name.toLowerCase() !== input);
+    // An input no longer drawn is a missing-input problem of its own, not a sum (a supply is drawn by the netlister).
+    const drawn = !!src || input.startsWith("supply_");
+    if (drawn && others.length && !(src?.ac && src.ac.mag !== 0)) {
+      const names = others.map((q) => q.name);
+      push({
+        id: "ac-input-mixed",
+        severity: "warning",
+        title: `The AC analysis drives ${cell.sim.ac.input} with ${src?.kind === "isource" ? "1 A" : "1 V"} while ${names.join(", ")} ${names.length === 1 ? "carries its" : "carry their"} own AC: the response is their sum`,
+        fix: `Choose ${names[0]} as the AC input, or clear the AC value of ${names.join(" and ")}.`,
+        parts: others.map((q) => q.id),
+      });
+    }
+  }
+
   // An S-parameter block is a fit of its data with no noise of its own: a noise analysis
   // through it leaves out its loss (a lossy coil's thermal noise in an LNA's NF).
   const noiseOn = !!cell.sim?.noise?.on || !!(cell.sim?.sp?.on && cell.sim.sp.doNoise !== false) || !!cell.specs?.measurements.some((m) => /nf|noise/i.test(m.kind));

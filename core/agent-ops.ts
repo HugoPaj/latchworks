@@ -615,6 +615,16 @@ function sourceFields(props: Record<string, unknown>, pdk: Pdk, prev?: Part): Pa
 }
 
 const NUMERIC_FIELDS = ["gain", "gbw", "vt", "vh", "ron", "roff", "portNum", "z0", "td", "ratio", "powerDbm", "freq", "phase", "power2Dbm", "freq2", "k", "ports", "sparamFitOrder"] as const;
+/** The numeric fields each part kind has beyond those add_part reads for it by name. */
+const KIND_NUMERIC_FIELDS: Partial<Record<PartKind, readonly (typeof NUMERIC_FIELDS)[number][]>> = {
+  vcvs: ["gain"],
+  vccs: ["gain"],
+  ccvs: ["gain"],
+  cccs: ["gain"],
+  vswitch: ["vt", "vh", "ron", "roff"],
+  port: ["powerDbm", "freq", "phase", "power2Dbm", "freq2"],
+  sparam: ["ports", "sparamFitOrder"],
+};
 /** Text fields an agent may set on a part (inductor names of a coupling, a Touchstone file). */
 const TEXT_FIELDS = ["expr", "verilog", "l1", "l2", "touchstone", "touchstoneName"] as const;
 
@@ -638,7 +648,42 @@ function sparamFields(props: Record<string, unknown>, into: Partial<Part>) {
 }
 
 function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Part, "id" | "name"> & { name?: string } {
-  const props = { ...(op.props ?? {}) };
+  const raw: Record<string, unknown> = { ...(op.props ?? {}) };
+  // Every prop the part reads is noted, so one it never reads (`acPhase`) is refused, not dropped.
+  const read = new Set<string>();
+  const props = new Proxy(raw, {
+    get: (t, k) => (typeof k === "string" && read.add(k), Reflect.get(t, k)),
+    has: (t, k) => (typeof k === "string" && read.add(k), Reflect.has(t, k)),
+  });
+  const proto = partProtoOf(d, op, props);
+  // A testbench part (a load, a stimulus): any part add_part makes has no layout.
+  if (props.offChip === true || props.offChip === "true") proto.offChip = true;
+  const unread = Object.keys(raw).filter((k) => !read.has(k) && raw[k] !== undefined);
+  if (unread.length) {
+    const hint = (k: string) =>
+      (/^ac./i.test(k) || /^phase$/i.test(k)) && ("ac" in raw || op.kind === "vsource" || op.kind === "isource")
+        ? " (an AC phase is ac: {mag, phase})"
+        : (() => {
+            const near = [...read].filter((r) => r !== k && (r.toLowerCase() === k.toLowerCase() || (Math.min(r.length, k.length) >= 3 && editDistance(r.toLowerCase(), k.toLowerCase()) <= 1)));
+            return near.length ? ` (did you mean ${near.join(" or ")}?)` : "";
+          })();
+    throw new PatchError(`add_part ${op.kind} does not take ${unread.map((k) => `props.${k}${hint(k)}`).join(", ")}. Give only the fields a ${op.kind} has; nothing was changed.`);
+  }
+  return proto;
+}
+
+/** Edit distance with two swapped letters as one edit, for a prop name one slip from a real one (`dri`). */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  return d[a.length][b.length];
+}
+
+function partProtoOf(d: Draft, op: Extract<PatchOp, { op: "add_part" }>, props: Record<string, unknown>): Omit<Part, "id" | "name"> & { name?: string } {
   const pdk = d.env.pdk;
   const base = { kind: op.kind as PartKind, x: 0, y: 0, rot: 0 as const, flip: false };
   const proto: Omit<Part, "id" | "name"> & { name?: string } = { ...base };
@@ -647,7 +692,11 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
     case "res":
     case "cap":
     case "ind": {
-      const v = props.value;
+      // value, or the element's own letter or quantity (r, resistance; c, capacitance; l, inductance).
+      const alias = op.kind === "res" ? ["r", "resistance"] : op.kind === "cap" ? ["c", "capacitance"] : ["l", "inductance"];
+      const named = ["value", ...alias].filter((k) => props[k] !== undefined);
+      if (named.length > 1) throw new PatchError(`add_part ${op.kind} gives its value twice (${named.join(" and ")}): give value once.`);
+      const v = named.length ? props[named[0]] : undefined;
       const n = parseQuantity(v);
       if (n !== null) proto.value = n;
       else if (typeof v === "string" && v.trim()) proto.valueExpr = v.trim();
@@ -658,20 +707,44 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
     case "port":
       Object.assign(proto, { wave: { type: "dc", v: 0 } as Wave }, sourceFields(props, pdk));
       if (op.kind === "port") {
+        if (props.portNum !== undefined && props.port !== undefined) throw new PatchError("add_part port gives its number twice (portNum and port): give portNum once.");
         proto.portNum = parseQuantity(props.portNum ?? props.port) ?? d.cell.parts.filter((p) => p.kind === "port").length + 1;
         proto.z0 = parseQuantity(props.z0) ?? 50;
       }
       break;
-    case "vdd":
-      proto.supply = typeof props.supply === "string" && pdk.supplies[props.supply] ? props.supply : pdk.defaultSupply;
+    case "vdd": {
+      // The supply by its key (core) or its net (vdd, vddio), as supply or value.
+      if (props.supply !== undefined && props.value !== undefined) throw new PatchError("add_part vdd gives its supply twice (supply and value): give supply once.");
+      const want = props.supply ?? props.value;
+      if (want === undefined || want === null || want === "") proto.supply = pdk.defaultSupply;
+      else {
+        const key = typeof want === "string" ? (pdk.supplies[want] ? want : supplyKeyOf(pdk, want)) : null;
+        if (!key) throw new PatchError(`add_part vdd: "${String(want)}" is not a supply of ${pdk.manifest.name}: give supply ${Object.keys(pdk.supplies).map((k) => `"${k}" (net ${supplyNetName(k, pdk)})`).join(" or ")}.`);
+        proto.supply = key;
+      }
       break;
+    }
     case "pin":
-      proto.dir = (["in", "out", "inout", "power", "ground"] as const).find((x) => x === props.dir) ?? "in";
-      if (!proto.name && typeof props.name === "string") proto.name = cleanNetName(props.name);
+    case "label": {
+      if (op.kind === "pin") proto.dir = (["in", "out", "inout", "power", "ground"] as const).find((x) => x === props.dir) ?? "in";
+      // The net it names: the op's name, else props.name.
+      const named = props.name;
+      if (!proto.name && typeof named === "string") proto.name = cleanNetName(named);
       break;
-    case "label":
-      if (!proto.name && typeof props.name === "string") proto.name = cleanNetName(props.name);
+    }
+    case "bsource": {
+      if (props.expr !== undefined) {
+        if (typeof props.expr !== "string" || !props.expr.trim()) throw new PatchError("add_part bsource: props.expr is the SPICE expression it gives (V(a)-V(b), I(VL)*1e3), as text.");
+        proto.expr = props.expr.trim();
+      }
+      if (props.behavKind !== undefined && props.type !== undefined) throw new PatchError("add_part bsource gives its kind twice (behavKind and type): give behavKind once.");
+      const behav = props.behavKind ?? props.type;
+      if (behav !== undefined) {
+        if (behav !== "voltage" && behav !== "current") throw new PatchError(`add_part bsource: behavKind is "voltage" or "current", not ${JSON.stringify(behav)}.`);
+        proto.behavKind = behav;
+      }
       break;
+    }
     case "opamp":
       proto.gain = parseQuantity(props.gain) ?? 1e5;
       proto.gbw = parseQuantity(props.gbw) ?? 10e6;
@@ -685,7 +758,6 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
       break;
     case "sparam":
       sparamFields(props, proto);
-      if (props.offChip === true || props.offChip === "true") proto.offChip = true;
       break;
     case "mutual": {
       const ref = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -711,7 +783,7 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
       break;
     }
   }
-  for (const f of NUMERIC_FIELDS) if (props[f] !== undefined && proto[f] === undefined) (proto as Record<string, unknown>)[f] = parseQuantity(props[f]) ?? undefined;
+  for (const f of KIND_NUMERIC_FIELDS[op.kind as PartKind] ?? []) if (props[f] !== undefined && proto[f] === undefined) (proto as Record<string, unknown>)[f] = parseQuantity(props[f]) ?? undefined;
   if ((op.kind === "pin" || op.kind === "label") && !proto.name) throw new PatchError(`add_part ${op.kind} needs a name (the net it names).`);
   return proto;
 }

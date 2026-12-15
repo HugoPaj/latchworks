@@ -59,6 +59,13 @@ export const setupOpen: { tab: SetupTab | null } = { tab: null };
 const round2 =(v: number) => Number(v.toPrecision(2));
 
 export const defaultDc = (source: string, vdd: number): NonNullable<SimSettings["dc"]> => ({ on: true, source, start: 0, stop: vdd, step: round2(vdd / 100) });
+/**
+ * The source an AC or noise analysis takes by default: the first drawn source that already
+ * carries an AC value (a differential stimulus is two of them, and a unit stimulus on another
+ * source would add to theirs), else the first voltage source.
+ */
+export const defaultAcInput = (cell: Pick<Cell, "parts">): string | undefined =>
+  cell.parts.find((p) => (p.kind === "vsource" || p.kind === "isource" || p.kind === "port") && p.ac && p.ac.mag !== 0)?.name ?? cell.parts.find((p) => p.kind === "vsource")?.name;
 export const defaultAc = (input: string): NonNullable<SimSettings["ac"]> => ({ on: true, input, scale: "dec", points: 20, start: 1, stop: 10e9 });
 export const defaultNoise = (output: string, input: string): NonNullable<SimSettings["noise"]> => ({ on: true, output, input, scale: "dec", points: 10, start: 1, stop: 1e9 });
 export const defaultStb = (probe: string): NonNullable<SimSettings["stb"]> => ({ on: true, probe, scale: "dec", points: 20, start: 1, stop: 10e9 });
