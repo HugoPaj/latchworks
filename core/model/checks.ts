@@ -99,6 +99,21 @@ function idealChipParts(cell: Cell, conn: Connectivity): Part[] {
   return electrical.filter((p) => ids.has(p.name));
 }
 
+/**
+ * A width past the device's widest instance, as copies in parallel of the same total width: the way
+ * to more width a package with a multiplier offers.
+ */
+function widerInParallel(dev: PdkDevice, w: number, m: number): string {
+  const def = dev.params.w, mDef = dev.params.m;
+  if (!def?.max || def.choices?.length || !mDef || !(w > def.max)) return "";
+  const copies = Math.ceil(w / def.max - 1e-9);
+  const step = def.step && def.step > 0 ? def.step : 0.01;
+  const each = Math.floor(w / copies / step + 1e-9) * step;
+  const total = copies * (Number.isFinite(m) && m > 0 ? m : 1);
+  if (mDef.max !== undefined && total > mDef.max) return "";
+  return ` For that width, put copies in parallel: w = ${Number(each.toPrecision(6))} ${def.unit} with m = ${total}.`;
+}
+
 export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivity(drawn, env)): Issue[] {
   // Checks read the numbers stored beside expressions (a DC level, a size): bring them up to date
   // first, so a draft edited by variables is checked at the values it simulates with.
@@ -601,7 +616,7 @@ export function runChecks(drawn: Cell, env: Env, conn: Connectivity = connectivi
           id: `param-${part.id}-${name}`,
           severity: "error",
           title: `${def.label} of ${part.name} is ${v} ${def.unit}`,
-          fix: `It must be between ${def.min} and ${def.max} ${def.unit} for ${dev!.label}.`,
+          fix: `It must be between ${def.min} and ${def.max} ${def.unit} for ${dev!.label}.${name === "w" ? widerInParallel(dev!, v, Number(part.params?.m ?? 1)) : ""}`,
           parts: [part.id],
         });
       } else if (def.choices && !def.choices.includes(v)) {

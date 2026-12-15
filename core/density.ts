@@ -164,6 +164,10 @@ export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box }
   const chip = Math.max(1, (area.x2 - area.x1) * (area.y2 - area.y1));
   const layers: DensityLayer[] = [];
   const findings: DensityFinding[] = [];
+  // RF keep-outs (an inductor's, a line's, a package inductor's IND marker): fill stays out of them.
+  // (the density view leaves keep-outs out, so they are read from the layout itself).
+  const rfIndex = new SpatialIndex(flattenLayout(layout).shapes.filter((s) => (s.role === "keepout" || s.layer === "IND") && isLayer(s.layer) && LAYER[s.layer].kind === "marker"));
+  const mostlyRf = (b: Box) => unionArea(rfIndex.query(b), b) > 0.5 * (b.x2 - b.x1) * (b.y2 - b.y1);
   for (const [layer, r] of densityRules(pdk)) {
     const shapes = flat.shapes.filter((s) => s.layer === layer);
     const fills = shapes.filter((s) => s.role === "fill");
@@ -184,7 +188,9 @@ export function densityReport(layout: LayoutCell, pdk: Pdk, opts: { area?: Box }
         findings.push({
           id: `density${findings.length + 1}`, layer, rule, bound: "min", density: d, limit: r.min, bbox: w,
           message: `${title} covers ${pct(d)} of ${where}; the foundry needs at least ${pct(r.min)} (${rule}).`,
-          fix: canFill
+          fix: mostlyRf(w)
+            ? `An RF device's keep-out covers most of ${where}, and fill stays out of it (it would lower the device's Q). The limits are the chip's: check the chip that places this cell, or give a die around it, where fill goes round the device.`
+            : canFill
             ? `Run Fill to add dummy ${LAYER[layer].label}, or draw more ${LAYER[layer].label} here; then check the density again.`
             : `Draw more ${LAYER[layer].label} here (wider supply straps, or the foundry's own fill cells; the ${pdk.manifest.name} package describes no fill for this layer), then check the density again.`,
         });

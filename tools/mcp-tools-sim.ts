@@ -403,8 +403,10 @@ export const simTools: ToolDef[] = [
     const t = target(server, a);
     const dev = resolveDevice(t.pdk, String(a.device));
     if (dev.kind !== "nmos" && dev.kind !== "pmos") throw new ToolError(`${dev.id} is not a MOSFET.`);
-    const target_ = { gmId: num(a.gmId, "gmId"), ...(a.id !== undefined ? { id: num(a.id, "id") } : {}), ...(a.gm !== undefined ? { gm: num(a.gm, "gm") } : {}) };
-    const { sizing, table } = await sizeFromGmidNgspice(t.pdk, dev.id, target_, { ...(a.l !== undefined ? { l: num(a.l, "l") } : {}), ...(a.vds !== undefined ? { vds: num(a.vds, "vds") } : {}), ...(a.corner ? { corner: a.corner } : {}) });
+    const target_ = { gmId: num(a.gmId, "gmId"), ...(a.id !== undefined ? { id: num(a.id, "id") } : {}), ...(a.gm !== undefined ? { gm: num(a.gm, "gm") } : {}), ...(a.wFinger !== undefined ? { wFinger: num(a.wFinger, "wFinger") } : {}) };
+    if (target_.wFinger !== undefined && !(target_.wFinger > 0)) throw new ToolError("wFinger must be above zero: give the diode's finger width in µm (its wFinger_um).");
+    // With a unit finger the table is taken on it from the start.
+    const { sizing, table } = await sizeFromGmidNgspice(t.pdk, dev.id, target_, { ...(target_.wFinger !== undefined ? { w: target_.wFinger } : {}), ...(a.l !== undefined ? { l: num(a.l, "l") } : {}), ...(a.vds !== undefined ? { vds: num(a.vds, "vds") } : {}), ...(a.corner ? { corner: a.corner } : {}) });
     let applied: string[] = [];
     if (Array.isArray(a.applyTo) && a.applyTo.length) {
       const ops: PatchOp[] = a.applyTo.map((name: string) => ({ op: "set_params", name, params: { ...sizing.params } }));
@@ -523,25 +525,32 @@ export const simTools: ToolDef[] = [
         return { name: p.target, nominal, ...(p.deltaPct !== undefined ? { deltaPct: p.deltaPct } : {}), ...(def?.min !== undefined ? { min: def.min } : {}), ...(def?.max !== undefined ? { max: def.max } : {}) };
       });
       const mapping = sp.map((p) => ({ name: p.name, target: p.name }));
+      // Why a spec had no value (the first run that gave none says it), for the specs left unranked.
+      const whyOf: Record<string, string> = {};
       const r = await runSensitivity(
         sp,
         async (values) => {
           const applied = deviceParamTargets(cell, t.env, values, mapping);
           const env: Env = { pdk: t.pdk, project: applied.project };
           try {
-            return measureByName(applied.cell, env, (await simulateCell(applied.cell, env)).plots).values;
+            const got = measureByName(applied.cell, env, (await simulateCell(applied.cell, env)).plots);
+            for (const [k, w] of Object.entries(got.why)) whyOf[k] ??= w;
+            return got.values;
           } catch {
             return {};
           }
         },
         { deltaPct: optNum(a.deltaPct, "deltaPct") ?? 5, ...(a.metrics?.length ? { metrics: a.metrics } : {}), shouldStop: () => !!signal?.aborted },
       );
+      const unvalued = r.metrics.filter((m) => r.nominal[m] === null || r.nominal[m] === undefined);
       out.sensitivity = {
         evaluations: r.evaluations,
         ...(notRanked.length ? { notRanked, note: `${notRanked.length} more knobs were not ranked: pass params (such as ${notRanked.slice(0, 2).join(", ")}) to rank them.` } : {}),
         nominal: Object.fromEntries(Object.entries(r.nominal).map(([k, v]) => [k, sig(v)])),
+        // A spec with no value at the nominal point has nothing to rank: why, in place of a row of nulls.
+        ...(unvalued.length ? { notMeasured: Object.fromEntries(unvalued.map((m) => [m, whyOf[m] ?? "No value at the nominal point: run_sim says why."])) } : {}),
         tornado: Object.fromEntries(
-          r.metrics.map((m) => [
+          r.metrics.filter((m) => !unvalued.includes(m)).map((m) => [
             m,
             buildTornadoRows(r, m)
               .slice(0, 8)

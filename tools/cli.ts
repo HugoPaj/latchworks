@@ -80,7 +80,7 @@ import { fromFiles, toFiles } from "../app/src/model/files.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
 import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
 import { plotKind } from "../app/src/model/results.ts";
-import { phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
+import { icKickWarning, phaseNoiseOfRun, planRuns, type PlannedRun } from "../app/src/model/run.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { caceTemplateName, contextOf, finishRun, formatValue, measureAll, passes, pendingRun, planMatrix, sourcesOf, summarise, toCaceYaml, unitOf, type Measured, type RunResult } from "../app/src/model/specs.ts";
@@ -202,6 +202,10 @@ export async function runPlannedHeadless(planned: { netlist: string; stability?:
       plots.push(pn.plot);
       phaseNoise = pn.result;
     } else warnings.push(pn.error);
+  }
+  if (planned.netlist) {
+    const kick = await icKickWarning(planned.netlist, plots);
+    if (kick) warnings.push(kick.message);
   }
   if (planned.stability) {
     const [a, b] = [await once(planned.stability.pass1), await once(planned.stability.pass2)];

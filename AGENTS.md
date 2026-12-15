@@ -293,7 +293,8 @@ a query never scans every large one; `flattenLayout`), `core/layout-extract.ts`,
 and MIM capacitors, diodes, bipolars), `core/layout-foundry-place.ts` (a fixed foundry cell
 placed as a device), `core/layout-via-stack.ts` (`pushViaStack`), `core/layout-generate.ts`
 (`generateLayoutFromCell`: placement in a row, the metal-3 channel router, pins; `bodyTies: false`
-draws the transistors without their own taps), `core/layout-place.ts` (`optimizePlacement`: the
+draws the transistors without their own taps; a loop probe between two of the cell's pins is a wire
+there, and a note names the pin left out and says to put the probe in a test bench), `core/layout-place.ts` (`optimizePlacement`: the
 order and mirroring of the units, by default, for the fewest channel tracks and the shortest
 tracks; `placement: "schematic"` keeps the schematic's order; matched pairs, modgens and a
 device's set orientation are never mirrored; `test/layout-placement.test.ts`),
@@ -474,7 +475,10 @@ package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry
 as a bipolar transistor). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
-its limits are the whole chip's. The Density row of the layout workspace's Verify tab (`DensityBody` in
+its limits are the whole chip's. On a cell mostly under an RF device's keep-out (a coil's own cell), a
+density finding and fill's shortfall say the keep-out is why (fill would lower Q) and that the limits are
+the chip's (`mostlyRf` in `core/density.ts`, read from `flattenLayout` since the density view drops
+keep-outs; `rfShare` in `core/fill.ts`). The Density row of the layout workspace's Verify tab (`DensityBody` in
 `app/src/screens/LayoutVerify.tsx`, Verify → Chip finishing) shows the estimate and runs
 Fill (one undo step) and the decks. `test/chip-finishing.test.ts` covers MIM capacitors,
 density, fill, the CLI, the MCP tools and the antenna/density parsers on captured output;
@@ -1213,7 +1217,13 @@ RF layout (pure, in `core/`):
 - Agents and scripts: `buildRfCell` and `rfRequestFromArgs` (core/rf-cell.ts) behind MCP `rf_layout`
   (device or probe_frame, into the session layout or saved) and `em_extract` (rlc, fasthenry,
   openems, palace; `insertInto`, `model`, `connections`) in `tools/mcp-tools-rf.ts`, and the CLI's
-  `rf` and `em --insert`. Tests: `test/rf-dogfood.test.ts`, `test/rf-dogfood-engine.test.ts`.
+  `rf` and `em --insert`. `insertInto` refuses, before changing anything, a connection to a pin the
+  model lacks, except the layout's ground side wired to ground (a guard ring's `gnd`: dropped with a
+  warning, since the model's shunts return to node 0 inside it). The model's block has no layout of its
+  own: the generator leaves it out with a note (place the coil's cell by hand, which the built-in LVS
+  reads as a wire, or use the package's inductor device where it has one, IHP's `inductor2` and
+  `inductor3`). Tests: `test/rf-dogfood.test.ts`, `test/rf-dogfood-engine.test.ts`,
+  `test/dogfood-ihp-lc-vco.test.ts` and `-engine.test.ts`.
 
 UI: `app/src/ui/RfLayoutDialog.tsx` (Layout → RF → RF Device, with a live L/Q/k/Z0/C readout;
 `insertRfCell` in `layout-store.ts`, one undo step), the RF Probe Frame form in `PadRing.tsx`, and
@@ -1429,7 +1439,11 @@ is refused) is written `dc V pwl(0 0 t V)` (`SourceInstance.ramp`, set in `toCir
 `core/netlist.ts`), so the transient starts at 0 everywhere (no junction biased by a load source up
 before the supply) and the operating point, DC, AC and noise keep the level, and a supply corner or
 sweep moves both. A start-up test is that, not `uic`,
-whose start is not physical (every node without an `.ic`, the supply too, starts at 0 V): the lint
+whose start is not physical (every node without an `.ic`, the supply too, starts at 0 V). A transient
+whose `.ic` holds a net more than 0.1 V from the operating point while that net swings past three times
+the highest supply plus 0.5 V (an LC tank's outputs, tied to its centre tap at DC, kicked to 15 V) warns
+with each `.ic` against its operating point and says to set it within tens of mV (`icKickWarning` in
+`app/src/model/run.ts`: `runPlannedHeadless` for the CLI and MCP, a toast and the log in the app). The lint
 reports a transient SOA peak in the start of a `uic` run (its first 1 % of time, at least three
 samples, however finely the simulator stepped there: `startEnd`) as a warning that says so, unless
 the rest of the run overstresses on its own (`peak` in `core/analog-lint.ts`); a PWL on a supply net drawn by hand is a rail at its final
@@ -1470,7 +1484,10 @@ the props are read through a proxy, and one the kind never read is refused by bo
 `acPhase` or `phase` on a source, an AC phase being `ac: {mag, phase}`; a name one slip from a real one
 suggested), as is a value that does not parse (a pulse's `rise: "quick"`, a PWL out of time order, a
 `wave` of no known type), a kind not in the table, and a device parameter the PDK device lacks (by
-`add_device` and `set_params` alike). A value given under two names is refused (`r` and `value`); a
+`add_device` and `set_params` alike), except a finger count under another package's name (`nf`, `ng`,
+`fingers`, `nfing`: `FINGER_KEYS` in `core/pdk.ts`), read as the device's own with a warning
+(`fingerAlias` in `core/agent-ops.ts`). A width past the package's widest says the copies in parallel
+that reach it (`widerInParallel` in `core/model/checks.ts`: w and m within their limits). A value given under two names is refused (`r` and `value`); a
 port's load is `z0` + j·`x0` or `gamma`, setting one drops the other. `offChip` is taken where
 `canBeOffChip` (`core/model/types.ts`, also the Properties panel's switch) allows it: any electrical
 part but a PDK device and a mutual coupling, so a block (a testbench's driver, a package model) may be
@@ -1481,13 +1498,16 @@ the part while the netlist builder and the checks run, that every field they rea
 `test/patch-fuzz.test.ts` runs random add/connect/rename/remove/set_params sequences (with bad ops
 mixed in, refused whole) on every PDK against a model of each pin's net. The `starved` finding needs a
 sign of the dead state (a node at a rail or a device cut off) and leaves out MOS capacitors.
-The sensitivity sweep reuses the nominal run for a step its bound holds there (a minimum length), and
+The sensitivity sweep reuses the nominal run for a step its bound holds there (a minimum length), MCP
+`analyze_sensitivity_and_noise` lists a spec with no value at the nominal point under `notMeasured`
+with why instead of a tornado of nulls, and
 the optimizer says it settled, with the simulations it had left, when its steps only came back to
 points already simulated (a bound it is pressed against; `summarize` in `core/optimizer.ts`).
 `measurementProblem` in `app/src/model/specs.ts` says why a spec cannot be measured (an unknown kind,
 with the one meant: `pp` is `pkpk`; a kind its analysis does not give: `op` for a voltage at the
 operating point); MCP `set_specs` refuses such a spec and changes nothing, and a run says the same.
-A spec names a supply by its key (`core`), its results name or its net, and a net signal names a
+A spec names a supply by its key (`core`), its results name or its net (`supply` alone: the drawing's
+one supply, `sourceId`), and a net signal names a
 source's current as drawn, `i(VL)` or `i(core)` (`sourceCurrentNames`: `i(vvl)` in the results). A
 "Supply current" or power counts what a source delivers, so a load reads negative; when only the
 sign fails, MCP `run_sim` gives the measurement a `note` (`sourceSignNote`), as it does a per-cent
@@ -1500,7 +1520,11 @@ first run's that has one, in `cli verify` and MCP `run_specs_matrix`). A loop ga
 feedback at DC (`stbMeasures`' `positiveAtDc`) reads 0° and 0 dB of margin at most, with a note: a
 latch does that, and so does a loop stable when closed while a second loop inside it is not with
 this one broken, such as an LDO's pass device sharing a supply wire with the mirror after layout
-(`test/dogfood-gf180-ldo.test.ts`). A matrix's typical value
+(`test/dogfood-gf180-ldo.test.ts`). Below 0 dB a loop of that polarity has latched at a rail (fed
+back to the non-inverting input): its gain carries the note and its UGF and margin say so in place
+of "no unity-gain crossing" (`test/dogfood-sky130-mirror-ota.test.ts` and `-engine.test.ts`, a
+current-mirror OTA driven through MCP: gm/ID with a mirror copy built from its diode's finger,
+`size_with_gmid` `wFinger`, `fingerSplit`'s unit). A matrix's typical value
 is its typical run's, or with Monte Carlo the median of the runs there (each run is a sample). Tests:
 `test/dogfood-bandgap.test.ts`, `test/dogfood-bandgap-engine.test.ts` (a GF180MCU bandgap powering
 up, and staying dead without its start-up device), `test/dogfood-beta-multiplier.test.ts` and
@@ -1510,7 +1534,9 @@ source, its mirrors matched with NMOS dummies through Magic's wire resistance), 
 `test/dogfood-sky130-bootstrap.test.ts` (a SKY130 bootstrapped sample-and-hold: the wells, the oxide
 screened while on, the MCP argument shapes, the labels, the unit, sensitivity and the optimizer),
 `test/dogfood-ihp-fd-ota.test.ts` (an IHP fully differential OTA: the starved finding, `add_part`'s props,
-the AC input, the scaled unit and the hint).
+the AC input, the scaled unit and the hint), `test/dogfood-ihp-lc-vco.test.ts` and `-engine.test.ts`
+(an IHP LC VCO on a drawn spiral's EM model: the finger alias, the parallel copies, `em_extract`'s pins,
+density and fill on the coil, the `.ic` kick, the coil model's phase noise).
 
 ## Interactive tuning
 
@@ -1557,7 +1583,10 @@ subcircuit: each resistor's 4kT/R (a package resistor's R from its measured `noi
 white and 1/f drain noise and each bipolar's 2q·Ic, 2q·Ib and base 1/f noise; a package spiral inductor
 becomes a block of its own model (`noisyCoil`: `inductorModel`'s R, L, C and K as a `<model>_pn`
 subcircuit, one per size, whose resistors get their 4kT/R, so the coil's and the substrate's loss is
-noise; `injection.inductors`). The device sources are B-sources that follow the
+noise; `injection.inductors`). A SPICE block written as text of R, L, C and K only, with plain values
+(an EM coil's RLCK model from `rfModelIntoProject`), is read as a block the same way (`rlckSubcircuit`),
+its resistors given their 4kT/R and counted in `inductors`; any other text block stays noiseless and is
+named in `skipped`. The device sources are B-sources that follow the
 device's current through the cycle, through a sense source in series with its drain or collector,
 read from the package's `noise` tables (`PdkDevice.noise`, with a MOSFET's oxide capacitance `cox` for the
 induced gate noise, from Cgg in strong inversion; measured with ngspice `.noise` by
@@ -1583,7 +1612,8 @@ IHP VCO, a through load-pull against 1 − |Γ|², the PA on every PDK, an ideal
 Leeson), `test/phase-noise.test.ts` and `test/phase-noise-engine.test.ts` (trnoise
 calibration, injected MOS noise against ngspice `.noise` on every PDK, the LC tank with its
 resistor at the top level, in a block and as a package resistor, an LC oscillator on IHP's spiral
-inductor against kT·Re(Y)/(C²·A²·Δω²) from the coil's own loss, a CMOS ring's thermal and 1/f
+inductor against kT·Re(Y)/(C²·A²·Δω²) from the coil's own loss (and on a drawn coil's RLCK model in
+`test/dogfood-ihp-lc-vco-engine.test.ts`), a CMOS ring's thermal and 1/f
 regions, the stored `noise` against a fresh measurement), `test/dogfood-sky130-ring-vco.test.ts`
 and `-engine.test.ts` (the template ring after layout: its extraction a subcircuit, the noise
 inside it, the run on ngspice).
@@ -1762,7 +1792,9 @@ one row given flat where rows are asked, `blockRows: ["X1", "X2"]`, is that one 
 argument has another shape than its schema's (a list for one string, an object for a list other than
 a point or a box the tool reads as one, `boxOrObject`, a fixed-length list, `S.tuple`, of another
 length) is refused before the tool runs (`badShapeArgs`, then `badEnumArgs`,
-in `mcp-rpc.ts`). `get_pdk_devices` refuses a kind the package lacks, naming its kinds, and `set_specs`
+in `mcp-rpc.ts`). An argument a tool does not take names the tool that does that work when one is
+known (`run_sim`'s `postLayout`: `generate_and_verify_layout` with `simulate`) or the one to three
+tools whose schema takes it (`misplacedArgHint` in `mcp-schemas.ts`). `get_pdk_devices` refuses a kind the package lacks, naming its kinds, and `set_specs`
 a `remove` of a spec it does not have. `mcp-server.ts`
 creates the server and runs the command line, and re-exports the public API; the rest is split
 by concern: `mcp-core.ts` (types, `defTool`, shared helpers), one file per tool family

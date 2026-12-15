@@ -63,6 +63,10 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     return g ? [{ prefix: `${o.id}/`, place: o, shapes: g.shapes }] : [];
   });
   const devices = (flattenLayout(cell).opaque ?? []).filter((o) => o.foundry.device);
+  // How much of the area an RF device's keep-out takes (no fill of any layer goes there): a cell that
+  // is mostly an inductor cannot meet the limits on its own, which are the chip's.
+  const rfKeep = flattenLayout(cell).shapes.filter((s) => (s.role === "keepout" || s.layer === "IND") && LAYER[s.layer].kind === "marker");
+  const rfShare = rfKeep.length ? unionArea(rfKeep, area) / ((area.x2 - area.x1) * (area.y2 - area.y1)) : 0;
   for (const [layer, r] of rules) {
     const f = r.fill!;
     const flat = flattenLayout({ ...cell, shapes }).shapes;
@@ -137,7 +141,9 @@ export function addFill(layout: LayoutCell, pdk: Pdk, opts: FillOptions = {}): F
     }
     added[layer] = n;
     const low = r.min !== undefined ? wins.filter((w, k) => winCovered[k] / winArea[k] < r.min!).length : 0;
-    if (r.min !== undefined && covered / chip < r.min)
+    if (r.min !== undefined && covered / chip < r.min && rfShare > 0.5)
+      notes.push(`${LAYER[layer].label}: fill reaches ${((covered / chip) * 100).toFixed(1)}%, short of ${(r.min * 100).toFixed(0)}% (${r.rule ?? "density"}): an RF device's keep-out covers ${(rfShare * 100).toFixed(0)}% of the area, and no fill goes there (it would lower the device's Q). The limits are the chip's: fill the chip that places this cell, around the device.`);
+    else if (r.min !== undefined && covered / chip < r.min)
       notes.push(`${LAYER[layer].label}: fill reaches ${((covered / chip) * 100).toFixed(1)}%, short of ${(r.min * 100).toFixed(0)}% (${r.rule ?? "density"}): the drawn shapes and their keep-out leave too little room. Make the chip area larger, or draw wider ${LAYER[layer].label} straps, then fill again.`);
     else if (low)
       notes.push(`${LAYER[layer].label}: ${low} density window${low === 1 ? "" : "s"} stay below ${(r.min! * 100).toFixed(0)}% (${r.rule ?? "density"}) after fill: drawn shapes and their keep-out crowd them. Move or spread the shapes there, or draw ${LAYER[layer].label} straps in them, then fill again.`);

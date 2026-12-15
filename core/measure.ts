@@ -252,8 +252,9 @@ export interface AcMeasures {
   /** How far the gain is below 0 dB at `phaseCrossFreq`. */
   gainMargin: number | null;
   /**
-   * A loop gain (`stbMeasures`) that is positive feedback at the lowest frequency: the margins
-   * then read 0° and 0 dB at most, whether the circuit latches or a second loop closes inside it.
+   * A loop gain (`stbMeasures`) that is positive feedback at the lowest frequency (its phase within
+   * 30° of 180°): with gain above 0 dB the margins then read 0° and 0 dB at most, whether the circuit
+   * latches or a second loop closes inside it; below 0 dB the circuit has latched at a rail.
    */
   positiveAtDc?: boolean;
 }
@@ -293,6 +294,12 @@ export function stbMeasures(freq: Num, db: Num, phase: Num): AcMeasures | null {
   // Match the 150° threshold used for dcPositiveFeedback so stable AC-coupled loops
   // starting between +90° and +150° with positive gain are not shifted by -360°.
   const dcPositiveFeedback = lowGain > 0 && Math.abs(phase[0]) > 150;
+  // Below 0 dB the polarity says it when the gain never rises past 0 dB (an AC-coupled loop starts
+  // below 0 dB near 180° and rises into a healthy midband): a loop wired to the wrong input sits
+  // latched at a rail, where little gain is left, so it reads tens of dB down with its phase at 180°.
+  // It has no margins to read, on either side of the branch cut.
+  const latched = !dcPositiveFeedback && Math.abs(phase[0]) > 150 && Array.prototype.every.call(db, (v: number) => v <= 0);
+  if (latched) return { lowGain, bandwidth: firstCrossing(freq, db, lowGain - HALF_POWER_DB, "down"), unityFreq: null, phaseMargin: null, phaseCrossFreq: null, gainMargin: null, positiveAtDc: true };
   const shift = dcPositiveFeedback && phase[0] > 0 ? -360 : 0;
   const lag = Array.from(phase, (p) => -(p + shift));
   const unityFreq = firstCrossing(freq, db, 0, "down");

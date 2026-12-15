@@ -197,7 +197,7 @@ export interface PhaseNoiseInjection {
   scale: number;
   /** Parts given noise from an estimate, and why. */
   assumed: string[];
-  /** The package's spiral inductors with 4kT/R in every resistor of their model (the coil's series and skin resistance, the substrate under it). */
+  /** The package's spiral inductors, and EM coil models written as R, L, C and K (`rlckSubcircuit`), with 4kT/R in every resistor of their model (the coil's series and skin resistance, the substrate under it). */
   inductors?: number;
   /** Parts left noiseless, and why (diodes, capacitors and ideal inductors are noiseless by nature). */
   skipped: string[];
@@ -505,10 +505,70 @@ function injectList<T extends Instance>(instances: T[], ctx: Ctx, scope: string)
   return out;
 }
 
+const SPICE_SCALE: Record<string, number> = { t: 1e12, g: 1e9, meg: 1e6, k: 1e3, m: 1e-3, mil: 25.4e-6, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18 };
+
+/** A plain SPICE number (`2239.58`, `1.35e-11`, `40f`); null for an expression or a parameter. */
+export function spiceValue(tok: string): number | null {
+  const m = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|mil|[tgkmunpfa])?$/i.exec(tok);
+  const v = m ? Number(m[1]) * (m[2] ? SPICE_SCALE[m[2].toLowerCase()] : 1) : NaN;
+  return Number.isFinite(v) ? v : null;
+}
+
+/**
+ * A SPICE block written as text that holds only R, L, C and K elements of plain values (the RLCK
+ * model of an EM-extracted coil, `rfModelIntoProject`), as a block whose resistors can be given
+ * their noise. Null for anything else (another element, a parameter, an expression, two blocks).
+ */
+export function rlckSubcircuit(raw: string): Subcircuit | null {
+  const lines: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.replace(/\s;.*$|\s\$.*$/, "").trim();
+    if (!t || t.startsWith("*")) continue;
+    if (t.startsWith("+")) {
+      if (!lines.length) return null;
+      lines[lines.length - 1] += ` ${t.slice(1)}`;
+    } else lines.push(t);
+  }
+  const head = /^\.subckt\s+(\S+)((?:\s+\S+)*)$/i.exec(lines[0] ?? "");
+  if (!head || !/^\.ends\b/i.test(lines[lines.length - 1] ?? "")) return null;
+  const ports = head[2].trim().split(/\s+/).filter(Boolean);
+  if (!ports.length || ports.some((q) => q.includes("=") || /^params:$/i.test(q))) return null;
+  const instances: PassiveInstance[] = [];
+  const couplings: InductorCoupling[] = [];
+  const names = new Set<string>();
+  const coupled: string[][] = [];
+  for (const line of lines.slice(1, -1)) {
+    const w = line.trim().split(/\s+/);
+    const kind = w[0][0].toLowerCase();
+    const v = w.length === 4 ? spiceValue(w[3]) : null;
+    if (v === null || w[0].length < 2 || names.has(w[0].toLowerCase())) return null;
+    names.add(w[0].toLowerCase());
+    if (kind === "r" || kind === "l" || kind === "c") {
+      if (!(v > 0)) return null;
+      instances.push({ id: w[0].slice(1), passive: kind, conn: { p: w[1], n: w[2] }, value: v });
+    } else if (kind === "k" && Math.abs(v) <= 1) {
+      couplings.push({ id: w[0].slice(1), l1: w[1], l2: w[2], k: v });
+      coupled.push([w[1], w[2]]);
+    } else return null;
+  }
+  if (!instances.length) return null;
+  // Each coupling names two distinct inductors of the block, kept by their id (the netlister writes
+  // `L<id>`; matching the written name, `LL1` stays apart from `L1`).
+  const inductorId = (ref: string) => instances.find((i) => i.passive === "l" && `l${i.id}`.toLowerCase() === ref.toLowerCase())?.id;
+  for (let k = 0; k < couplings.length; k++) {
+    const [a, b] = coupled[k].map(inductorId);
+    if (a === undefined || b === undefined || a === b) return null;
+    couplings[k] = { ...couplings[k], l1: a, l2: b };
+  }
+  return { name: head[1], ports, instances, ...(couplings.length ? { couplings } : {}) };
+}
+
 /**
  * The circuit with its noise for a phase-noise transient: every resistor's and (with `devices`)
  * every transistor's, at the top level and inside every block it defines (each placement of a
- * block draws its own noise). Raw SPICE blocks stay noiseless and are listed in `skipped`.
+ * block draws its own noise). A SPICE block written as text gets its resistors' noise when it is
+ * R, L, C and K only (an EM coil's model: `rlckSubcircuit`, counted in `inductors`); any other
+ * stays noiseless and is listed in `skipped`.
  */
 export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInjectionOptions): { circuit: Circuit; injection: PhaseNoiseInjection } {
   if (!(opts.fmax > 0)) throw new Error("Phase noise: the noise bandwidth must be above zero.");
@@ -523,7 +583,37 @@ export function injectPhaseNoise(circuit: Circuit, pdk: Pdk, opts: PhaseNoiseInj
     summary.extraDensity = opts.extra.density;
   }
   if (summary.flicker) summary.flickerFmaxHz = 1 / (2 * ntf);
-  if (circuit.rawSubckts?.length) summary.skipped.push(`${circuit.rawSubckts.length} SPICE block${circuit.rawSubckts.length > 1 ? "s" : ""} written as text: noiseless (their parts cannot be read).`);
+  // An EM coil's RLCK model: its resistors' 4kT/R is the coil's and the substrate's loss, the
+  // dominant noise of an LC tank. Counted as an inductor, as the package's coils are.
+  // A block stays text when a block of its name is already written (the netlister writes repeated
+  // text blocks once), or when a node of it is the circuit's ground under another name than 0, which
+  // the netlister turns into 0 inside a block it writes itself.
+  // A name that more than one different text block defines is left to the netlister as text.
+  const raw: string[] = [];
+  const taken = new Set([...subcircuits.map((b) => b.name.toLowerCase()), ...[...ctx.coils.keys()].map((n) => n.toLowerCase())]);
+  const texts = new Map<string, Set<string>>();
+  for (const text of circuit.rawSubckts ?? [])
+    for (const m of text.matchAll(/^\s*\.subckt\s+(\S+)/gim)) texts.set(m[1].toLowerCase(), (texts.get(m[1].toLowerCase()) ?? new Set()).add(text.trim()));
+  const read = new Set<string>();
+  const ground = circuit.ground && circuit.ground !== "0" ? circuit.ground : null;
+  for (const text of circuit.rawSubckts ?? []) {
+    const block = rlckSubcircuit(text);
+    const name = block?.name.toLowerCase() ?? "";
+    if (block && read.has(name)) continue;
+    if (!block || taken.has(name) || texts.get(name)!.size > 1 || (ground && [...block.ports, ...block.instances.flatMap((i) => [i.conn.p, i.conn.n])].includes(ground))) {
+      raw.push(text);
+      continue;
+    }
+    read.add(name);
+    const before = summary.resistors;
+    subcircuits.push({ ...block, instances: injectList(block.instances, ctx, block.name) as Subcircuit["instances"] });
+    if (summary.resistors > before) summary.inductors = (summary.inductors ?? 0) + 1;
+    summary.resistors = before;
+  }
+  if (raw.length) {
+    const names = raw.map((t) => /^\s*\.subckt\s+(\S+)/im.exec(t)?.[1]).filter(Boolean);
+    summary.skipped.push(`${raw.length} SPICE block${raw.length > 1 ? "s" : ""} written as text${names.length ? ` (${names.join(", ")})` : ""}: noiseless, since only a block of R, L, C and K with plain values can be given its noise here.`);
+  }
   const all = [...subcircuits, ...ctx.coils.values()];
-  return { circuit: { ...circuit, instances, ...(all.length ? { subcircuits: all } : {}) }, injection: summary };
+  return { circuit: { ...circuit, instances, ...(all.length ? { subcircuits: all } : {}), ...(circuit.rawSubckts ? { rawSubckts: raw } : {}) }, injection: summary };
 }

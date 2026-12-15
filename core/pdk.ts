@@ -1263,7 +1263,9 @@ export const isMos = (dev: PdkDevice | undefined): boolean => dev?.kind === "nmo
  * total width of one instance across its fingers (each finger is w / fingers wide), which is
  * how the netlist templates, the layout generator and LVS read it.
  */
-export const fingerKey = (dev: PdkDevice): string | undefined => ["nf", "ng", "fingers", "nfing"].find((k) => k in dev.params);
+/** The names packages give a transistor's finger count. */
+export const FINGER_KEYS: readonly string[] = ["nf", "ng", "fingers", "nfing"];
+export const fingerKey = (dev: PdkDevice): string | undefined => FINGER_KEYS.find((k) => k in dev.params);
 
 /** Text for a device's key values, from its `display` template (or W/L when it has both). */
 export function deviceSummary(dev: PdkDevice, params: Record<string, number> | undefined): string {

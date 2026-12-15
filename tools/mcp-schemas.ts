@@ -384,6 +384,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
         gm: S.num("Transconductance in S, instead of id."),
         l: S.num("Channel length in µm (default the minimum)."),
         vds: S.num("|VDS| in V (default half supply)."),
+        wFinger: S.num("Finger width in µm: build the device from whole fingers of this width (a mirror's copies from their diode's wFinger_um, so the ratio is exact; the current follows the width used)."),
         corner: S.str("Process corner."),
         applyTo: S.arr(S.str("Part name."), "Part names to apply the sizing to."),
         cell: CELL,
@@ -899,6 +900,28 @@ const editDistance = (a: string, b: string): number => {
   for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1].toLowerCase() === b[j - 1].toLowerCase() ? 0 : 1));
   return d[a.length][b.length];
 };
+
+/** Arguments agents give one tool that another does the work of, keyed by tool, then the argument's letters in lower case. */
+const MISPLACED_ARGS: Record<string, Record<string, string>> = {
+  run_sim: Object.fromEntries(["postlayout", "pex", "afterlayout"].map((k) => [k, "For figures after layout, call generate_and_verify_layout with simulate: true (the specs before and after layout, with the deltas)."])),
+  patch_schematic: { create: "patch_schematic creates a cell that does not exist yet: give its name as cell alone." },
+};
+
+/**
+ * Where a top-level argument a tool refused belongs: a known slip, else the one to three other tools
+ * whose schema takes an argument of that name.
+ */
+export function misplacedArgHint(tool: string, keys: string[]): string {
+  const hints = keys.map((k) => {
+    const known = MISPLACED_ARGS[tool]?.[k.toLowerCase().replace(/[^a-z0-9]/g, "")];
+    if (known) return known;
+    const others = Object.entries(TOOL_SCHEMAS)
+      .filter(([n, s]) => n !== tool && Object.hasOwn((s.inputSchema.properties ?? {}) as object, k))
+      .map(([n]) => n);
+    return others.length && others.length <= 3 ? `${others.join(", ")} take${others.length === 1 ? "s" : ""} ${k}.` : "";
+  });
+  return [...new Set(hints.filter(Boolean))].join(" ");
+}
 
 /**
  * The argument keys a tool's schema does not declare (where it is strict), each with where it

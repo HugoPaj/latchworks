@@ -60,7 +60,7 @@ export function phaseNoiseModelled(inj: PhaseNoiseInjection) {
   const parts = [
     inj.resistors ? `${inj.resistors} resistor${inj.resistors > 1 ? "s" : ""}` : "",
     inj.pdkResistors ? `${inj.pdkResistors} package resistor${inj.pdkResistors > 1 ? "s" : ""}` : "",
-    inj.inductors ? `${inj.inductors} spiral inductor${inj.inductors > 1 ? "s" : ""} (coil and substrate loss)` : "",
+    inj.inductors ? `${inj.inductors} inductor${inj.inductors > 1 ? "s" : ""} (coil and substrate loss)` : "",
     inj.mos ? `${inj.mos} MOSFET${inj.mos > 1 ? "s" : ""} (thermal${inj.flicker ? ", 1/f" : ""})` : "",
     inj.bjt ? `${inj.bjt} bipolar${inj.bjt > 1 ? "s" : ""} (shot${inj.flicker ? ", base 1/f" : ""})` : "",
     inj.extraDensity ? `${Number(inj.extraDensity.toPrecision(3))} A/√Hz across the output` : "",

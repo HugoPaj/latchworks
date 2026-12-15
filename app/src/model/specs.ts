@@ -291,6 +291,7 @@ const none = (why: string): Measured => ({ value: null, why });
  * does a loop that is stable closed while a second loop inside it is not with this one broken
  * (a supply wire the output device shares with the amplifier, after layout).
  */
+const LATCHED = "The loop's feedback is positive at DC (its phase is 180°) and its gain is below 0 dB: the circuit has latched at a rail, where little gain is left. Check the feedback goes to the inverting input; the operating point shows the devices out of saturation.";
 const POSITIVE_AT_DC = "The loop gain is positive feedback at DC, so the margins read 0 or less. If a transient step settles, a second loop closes inside this one, such as a supply or ground wire the output device shares with the amplifier: give that wire a route of its own or a width rule.";
 
 /** Results of one simulator run, ready to be measured. */
@@ -362,14 +363,19 @@ const sourceHint = (sources: EvalContext["sources"]) => {
 
 /**
  * The source a measurement names: its id, or a supply by its key ("core"), as the results show it
- * ("core supply", "supply_core") or by its net ("vdd").
+ * ("core supply", "supply_core") or by its net ("vdd"), and "supply" alone the drawing's one supply.
  */
 export function sourceId(sources: EvalContext["sources"], raw: string): string | null {
-  const name = raw.trim().toLowerCase();
+  // A source's current names the source: i(VL) is VL.
+  const typed = raw.trim().toLowerCase();
+  const name = /^i\(\s*([^()]+?)\s*\)$/.exec(typed)?.[1] ?? typed;
   if (sources[name]) return name;
   if (sources[`supply_${name}`]) return `supply_${name}`;
-  const word = /^(?:i\()?\s*(\w+)\s+supply\s*\)?$/.exec(name)?.[1];
+  const word = /^(\w+)\s+supply$/.exec(name)?.[1];
   if (word && sources[`supply_${word}`]) return `supply_${word}`;
+  // "supply" alone (or its current), with no source of that name: the drawing's supply when it has one.
+  const supplies = Object.keys(sources).filter((k) => k.startsWith("supply_"));
+  if (name === "supply" && supplies.length === 1) return supplies[0];
   const byNet = Object.keys(sources).filter((k) => k.startsWith("supply_") && sources[k].p === name && sources[k].n === "0");
   return byNet.length === 1 ? byNet[0] : null;
 }
@@ -735,15 +741,17 @@ function measureOne(m: Measurement, ctx: EvalContext): Measured {
     }
     const a = m.analysis === "stb" ? stbMeasures(x, db, phase) : acMeasures(x, db, phase);
     if (!a) return none(`The ${RESULT_LABEL[m.analysis]} analysis has too few points.`);
-    if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]] };
+    const latched = m.analysis === "stb" && a.positiveAtDc && a.lowGain <= 0 ? LATCHED : null;
+    if (m.kind === "gain") return { value: a.lowGain, marks: [x[0]], ...(latched ? { note: latched } : {}) };
     if (m.kind === "peaking") {
       let k = 0;
       for (let i = 1; i < db.length; i++) if (db[i] > db[k]) k = i;
       return { value: db[k] - a.lowGain, marks: [x[k]] };
     }
     if (m.kind === "bandwidth") return a.bandwidth === null ? none("The gain never falls 3 dB within the simulated range.") : { value: a.bandwidth, marks: [a.bandwidth] };
+    if (latched && (m.kind === "ugf" || m.kind === "pm" || m.kind === "gm")) return none(latched);
     if (m.kind === "ugf") return a.unityFreq === null ? none("No unity-gain crossing: the gain never falls through 0 dB within the simulated range. Extend the AC sweep to higher frequencies, or raise the gain.") : { value: a.unityFreq, marks: [a.unityFreq] };
-    const note = a.positiveAtDc ? { note: POSITIVE_AT_DC } : {};
+    const note = a.positiveAtDc ? { note: latched ?? POSITIVE_AT_DC } : {};
     if (m.kind === "pm") return a.phaseMargin === null ? none("No unity-gain crossing: the gain never falls through 0 dB, so there is no phase margin to read. Extend the AC sweep, or raise the gain.") : { value: a.phaseMargin, marks: [a.unityFreq!], ...note };
     return a.gainMargin === null ? none("The phase lag never reaches 180° within the simulated range.") : { value: a.gainMargin, marks: [a.phaseCrossFreq!], ...note };
   }

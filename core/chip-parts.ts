@@ -5,7 +5,7 @@
 // compensation capacitor or a feedback divider drawn ideal is simply missing from the chip.
 // LVS, the tapeout precheck and the design checks all use this one classification.
 
-import type { Circuit, Instance } from "./netlist.ts";
+import type { Circuit, Instance, ProbeInstance } from "./netlist.ts";
 
 export interface UnlaidPart {
   id: string;
@@ -178,7 +178,8 @@ export function joinProbeNets(circuit: Circuit, opts: { keep?: ReadonlySet<strin
   };
 }
 
-function probesJoined(circuit: Circuit, list: readonly Instance[], keep?: ReadonlySet<string>): Instance[] {
+/** The net each net becomes once the probes of `list` (all but `keep`) are wires, and whether any joined. */
+function probeUnion(circuit: Pick<Circuit, "ground" | "globals" | "ports">, list: readonly Instance[], keep?: ReadonlySet<string>): { find: (n: string) => string; joined: boolean } {
   const join = new Map<string, string>();
   const find = (n: string): string => (join.has(n) ? find(join.get(n)!) : n);
   // A probe's two nets become one, keeping the name the outside sees: ground, else a port or global.
@@ -189,7 +190,28 @@ function probesJoined(circuit: Circuit, list: readonly Instance[], keep?: Readon
     const keepB = b === circuit.ground || (outside.has(b) && a !== circuit.ground && !outside.has(a));
     join.set(keepB ? a : b, keepB ? b : a);
   }
-  if (!join.size) return [...list];
+  return { find, joined: join.size > 0 };
+}
+
+/**
+ * The cell's pins a loop probe leaves without a pin of their own (on the chip a probe is a wire, so
+ * its two nets are one, under the name `joinProbeNets` keeps): each with the net it became and the
+ * probes that join its net.
+ */
+export function pinsJoinedByProbes(circuit: Circuit, pins: readonly string[] = circuit.ports ?? []): { pin: string; into: string; probes: string[] }[] {
+  const { find, joined } = probeUnion(circuit, circuit.instances);
+  if (!joined) return [];
+  const probes = circuit.instances.filter((i): i is ProbeInstance => "probe" in i);
+  return [...new Set(pins)].flatMap((pin) => {
+    const into = find(pin);
+    if (into === pin) return [];
+    return [{ pin, into, probes: probes.filter((i) => find(i.conn.p) === into).map((i) => i.id) }];
+  });
+}
+
+function probesJoined(circuit: Circuit, list: readonly Instance[], keep?: ReadonlySet<string>): Instance[] {
+  const { find, joined } = probeUnion(circuit, list, keep);
+  if (!joined) return [...list];
   const map = (n: string) => find(n);
   return list.map((i) => ("block" in i ? { ...i, nets: i.nets.map(map) } : { ...i, conn: Object.fromEntries(Object.entries((i as { conn: Record<string, string> }).conn).map(([k, v]) => [k, map(v)])) })) as Instance[];
 }

@@ -465,7 +465,7 @@ export function inversionRegion(gmId: number): "weak" | "moderate" | "strong" {
  * limits and the total within the package's maximum (the package's `w` is the total width
  * of an instance across its fingers). Without a finger parameter the instance is one finger.
  */
-export function fingerSplit(dev: PdkDevice | undefined, wInst: number, wRef: number): { fingers: number; wFinger: number } {
+export function fingerSplit(dev: PdkDevice | undefined, wInst: number, wRef: number, unit?: number): { fingers: number; wFinger: number } {
   const wDef = dev?.params.w;
   if (!wDef) return { fingers: 1, wFinger: Number(wInst.toPrecision(4)) };
   const fk = dev ? fingerKey(dev) : undefined;
@@ -473,6 +473,14 @@ export function fingerSplit(dev: PdkDevice | undefined, wInst: number, wRef: num
   const wmin = minOf(wDef, 0);
   const wmax = wDef.choices?.length ? Math.max(...wDef.choices) : wDef.max;
   let fingers = 1;
+  if (fDef && unit !== undefined && unit > 0) {
+    // A unit finger given (a mirror's copies built from its diode's finger): whole fingers of it.
+    const wFinger = clampParam(wDef, unit);
+    let n = Math.max(1, Math.round(clampParam(fDef, Math.max(1, Math.round(wInst / wFinger)))));
+    // Rounding up to whole fingers must not take the total past the package's maximum.
+    if (wmax !== undefined) n = Math.max(1, Math.min(n, Math.floor(wmax / wFinger + 1e-9)));
+    return { fingers: n, wFinger };
+  }
   if (fDef && wRef > 0) {
     const byRef = Math.max(1, Math.round(wInst / wRef));
     const byMin = wmin > 0 ? Math.max(1, Math.floor(wInst / wmin + 1e-9)) : byRef;
@@ -493,7 +501,7 @@ export function fingerSplit(dev: PdkDevice | undefined, wInst: number, wRef: num
  * characterised device when the device has a finger parameter, with a multiplier when the
  * total is beyond the widest instance the package allows.
  */
-export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: number; gm?: number }, pdk?: Pdk): GmidSizing {
+export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: number; gm?: number; wFinger?: number }, pdk?: Pdk): GmidSizing {
   const warnings: string[] = [];
   if (!(target.gmId > 0)) throw new Error("The target gm/ID must be above zero.");
   if (!(target.id !== undefined && target.id > 0) && !(target.gm !== undefined && target.gm > 0)) throw new Error("Give a target drain current or transconductance above zero.");
@@ -518,7 +526,10 @@ export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: numb
     }
   }
   const wInst = wantW / m;
-  const { fingers, wFinger } = fingerSplit(dev, wInst, table.wRef);
+  if (target.wFinger !== undefined && !(target.wFinger > 0)) throw new Error("The finger width must be above zero.");
+  const unit = target.wFinger;
+  if (unit !== undefined && dev && !fingerKey(dev)) warnings.push(`${dev.label} has no finger parameter, so the finger width ${unit} µm is not used: the instance is one finger.`);
+  const { fingers, wFinger } = fingerSplit(dev, wInst, table.wRef, unit);
   if (wDef && wFinger > wInst / fingers + Math.max(1e-9, (wDef.step ?? 0) / 2 + 1e-9) && wFinger <= minOf(wDef, 0) + 1e-9) {
     warnings.push(`The width ${(wInst / fingers).toFixed(3)} µm is below the minimum ${wFinger} µm; the current rises to keep gm/ID.`);
   }
@@ -550,7 +561,7 @@ export function sizeFromGmid(table: GmidTable, target: { gmId: number; id?: numb
 export async function sizeFromGmidNgspice(
   pdk: Pdk,
   deviceId: string,
-  target: { gmId: number; id?: number; gm?: number },
+  target: { gmId: number; id?: number; gm?: number; wFinger?: number },
   opts: GmidOptions = {},
   run?: (netlist: string) => Promise<GmidPlotLike[]>,
   start?: GmidTable,

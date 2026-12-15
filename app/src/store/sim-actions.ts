@@ -114,6 +114,7 @@ export const simActions = {
         traces = [...new Set(traces)];
       }
       if (!here) saveTraces(runKey, traces);
+      if (!quiet && out.warnings?.length) actions.toast(out.warnings[0]);
       set({ sim: { status: "done", cellId: d.cell.id, plots: out.plots, error: null, netlist, log: out.log, seconds: out.seconds, stale, sweep: out.sweep, ran, progress: null, ...(out.partial ? { partial: true } : {}) }, ...(here ? { traces } : {}), bottomTab: "waves", bottomOpen: true });
     } catch (e) {
       finishJob(job, "failed", { log: String(e), message: `The simulator could not be run: ${String(e)}. Check the engine in Simulate → Analyses, then simulate again.` });

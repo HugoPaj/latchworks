@@ -9,10 +9,10 @@ import { backend, type PlotData } from "../bridge.ts";
 import { powerSweepPort, secondSweep, simEngine, simProblems, sweepChoices, sweepValues, type SimulatorId } from "../../../core/model/analyses.ts";
 import { toCircuit } from "../../../core/model/circuit.ts";
 import { configuredForRun } from "../../../core/model/view-config.ts";
-import { column, fetchColumns, imagColumn, plotKind, resultIds } from "./results.ts";
+import { column, fetchColumns, imagColumn, opPoint, plotKind, resultIds } from "./results.ts";
 import { LOAD_PULL_TARGET, gammaLabel, loadPullGammas, supplyProbes, withLoadGamma, type SupplyProbe } from "../../../core/rf-loadpull.ts";
 import { phaseNoiseColumns, phaseNoiseFromRun, phaseNoisePlot, type PhaseNoiseSettings, type TransientPhaseNoise } from "../../../core/rf-phase-noise.ts";
-import { injectPhaseNoise, type PhaseNoiseInjection } from "../../../core/device-noise.ts";
+import { injectPhaseNoise, spiceValue, type PhaseNoiseInjection } from "../../../core/device-noise.ts";
 import { spiceNetName } from "../../../core/bus.ts";
 import { eng } from "../../../core/format.ts";
 import type { Env } from "../../../core/model/symbols.ts";
@@ -246,8 +246,72 @@ export async function phaseNoiseOfRun(plots: PlotData[], pn: NonNullable<Planned
   }
 }
 
+/** The `.ic` values a netlist sets, by plot variable (`v(outp)`), continuation lines joined. */
+function icValues(netlist: string): Map<string, number> {
+  const out = new Map<string, number>();
+  const lines: string[] = [];
+  for (const line of netlist.split(/\r?\n/)) {
+    if (/^\s*\+/.test(line) && lines.length) lines[lines.length - 1] += ` ${line.replace(/^\s*\+/, "")}`;
+    else lines.push(line);
+  }
+  for (const line of lines) {
+    if (!/^\s*\.ic\s/i.test(line)) continue;
+    for (const m of line.matchAll(/v\(\s*([^()\s]+)\s*\)\s*=\s*([^\s=]+)/gi)) {
+      const v = spiceValue(m[2]);
+      if (v !== null && Number.isFinite(v)) out.set(`v(${m[1].toLowerCase()})`, v);
+    }
+  }
+  return out;
+}
+
+/**
+ * A warning when a transient's `.ic` kicked the circuit: a net held at its `.ic` away from where an
+ * inductor or a source sets it (an LC tank's outputs, tied to its centre tap at DC) carries the
+ * difference as a current at t = 0, which rings the net far past the supplies. Null when the run
+ * has no `.ic`, no transient, every `.ic` within 0.1 V of the operating point, or the `.ic` nets
+ * stay within three times the highest supply, either side of ground (an LC tank swings to twice it).
+ * The supply is the operating point's highest node voltage, the `.ic` nets aside; without one (or
+ * when it holds no other node), the transient's at its start and end.
+ */
+export async function icKickWarning(netlist: string, plots: PlotData[]): Promise<{ message: string; short: string } | null> {
+  const ic = icValues(netlist);
+  const tran0 = plots.find((p) => plotKind(p) === "tran");
+  if (!ic.size || !tran0) return null;
+  const op = opPoint(plots);
+  const name = (n: string) => n.slice(2, -1);
+  const away = [...ic].filter(([n, v]) => op?.has(n) && Math.abs(op.get(n)! - v) > 0.1).map(([n, v]) => `${name(n)} ${eng(v, "V", 3)} against ${eng(op!.get(n)!, "V", 3)}`);
+  if (op && !away.length && [...ic.keys()].every((n) => op.has(n))) return null;
+  let rail = 0;
+  const volts = tran0.vars.map((v) => v.name.toLowerCase()).filter((n) => /^v\(/.test(n));
+  if (op) for (const [n, v] of op) if (/^v\(/i.test(n) && !ic.has(n.toLowerCase())) rail = Math.max(rail, Math.abs(v));
+  // Without the supply in the operating point, the transient's at its start and end.
+  const fromTran = !(rail > 0);
+  const [tran] = await fetchColumns([tran0], fromTran ? volts : [...ic.keys()]);
+  if (fromTran)
+    for (const n of volts) {
+      if (ic.has(n)) continue;
+      const c = column(tran, n);
+      if (c?.length) rail = Math.max(rail, Math.abs(c[0]), Math.abs(c[c.length - 1]));
+    }
+  if (!(rail > 0)) return null;
+  let worst: { net: string; peak: number } | null = null;
+  for (const n of ic.keys()) {
+    const c = column(tran, n);
+    if (!c) continue;
+    let peak = 0;
+    for (const v of c) if (Math.abs(v) > Math.abs(peak)) peak = v;
+    if (Math.abs(peak) > 3 * rail + 0.5 && (!worst || Math.abs(peak) > Math.abs(worst.peak))) worst = { net: n, peak };
+  }
+  if (!worst) return null;
+  const from = away.length ? `.ic values far from the operating point (${away.join(", ")})` : ".ic values";
+  return {
+    message: `The transient starts from ${from}, and ${name(worst.net)} reaches ${eng(worst.peak, "V", 3)}, far past the supplies (${eng(rail, "V", 3)}): a net held at its .ic away from where an inductor or a source sets it carries the difference as a current at t = 0, which kicks the circuit. Set each .ic within a few tens of mV of its operating point (to start an oscillator, offset its two sides a little either way), or remove it.`,
+    short: `The .ic kicked the transient: ${name(worst.net)} reaches ${eng(worst.peak, "V", 3)}. Set each .ic near its operating point.`,
+  };
+}
+
 export type RunOutcome =
-  | { ok: true; plots: PlotData[]; sweep: SweepInfo | null; netlist: string; log: string; seconds: number; /** Stopped part-way: the plots hold what had been calculated. */ partial?: boolean }
+  | { ok: true; plots: PlotData[]; sweep: SweepInfo | null; netlist: string; log: string; seconds: number; /** Stopped part-way: the plots hold what had been calculated. */ partial?: boolean; /** Short warnings about the results (an .ic that kicked the transient), each once. */ warnings?: string[] }
   | { ok: false; message: string; log: string; netlist: string; cancelled?: boolean };
 
 /** Runs side by side; the simulator is single-threaded, so this uses otherwise idle cores. */
@@ -258,6 +322,7 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
   const api = await backend();
   const total = plan.runs.length;
   const results: ({ plots: PlotData[]; log: string; seconds: number } | undefined)[] = new Array(total);
+  const warnings = new Set<string>();
   let failure: RunOutcome | null = null;
   let next = 0;
   let done = 0;
@@ -333,6 +398,13 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
           if ("plot" in pn) collected.push(pn.plot);
           else log = `${pn.error}\n${log}`;
         }
+        if (!out.partial) {
+          const kick = await icKickWarning(planned.netlist, out.plots);
+          if (kick) {
+            log = `${kick.message}\n${log}`;
+            warnings.add(kick.short);
+          }
+        }
       }
 
       if (planned.stability && !stopped()) {
@@ -399,6 +471,7 @@ export async function runPlan(pdkId: string, plan: Plan, opts: Pick<RunOptions, 
     log: finished[0].log,
     seconds: (performance.now() - started) / 1000,
     ...(partial || failure ? { partial: true } : {}),
+    ...(warnings.size ? { warnings: [...warnings] } : {}),
   };
 }
 

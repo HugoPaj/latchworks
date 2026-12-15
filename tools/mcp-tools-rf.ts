@@ -207,6 +207,17 @@ export const rfTools: ToolDef[] = [
       let project = t.project;
       let block: string;
       let kind: string;
+      // The block's pins, before anything is inserted: a pin the model lacks is refused, unless it is
+      // the layout's ground side (a guard ring, a ground return) wired to ground, which the model's
+      // shunts already reach inside it (node 0).
+      const modelPins = want === "physical" ? physical?.ports ?? [] : Array.from({ length: sparam?.ports ?? 0 }, (_, i) => `p${i + 1}`);
+      const asked = Object.entries((a.connections ?? {}) as Record<string, string>);
+      const grounded = (net: string) => net === "0" || net.toLowerCase() === "gnd" || net.toLowerCase() === "vss";
+      const extra = modelPins.length ? asked.filter(([pin]) => !modelPins.includes(pin)) : [];
+      const notWired = extra.filter(([, net]) => !grounded(net));
+      if (notWired.length)
+        throw new ToolError(`The ${want === "physical" ? "model" : "S-parameter block"} has no pin ${notWired.map(([p]) => p).join(", ")}: its pins are ${modelPins.join(", ")}, and its substrate and shunts return to ground (0) inside it. Wire only those pins. Nothing was changed.`);
+      const dropped = extra.map(([pin]) => `${pin}: the model has no such pin; its substrate and shunts return to ground (0) inside it.`);
       if (want === "physical") {
         if (!physical)
           throw new ToolError(
@@ -225,14 +236,14 @@ export const rfTools: ToolDef[] = [
         block = r.name;
         kind = "sparam";
       }
-      const conn = Object.entries((a.connections ?? {}) as Record<string, string>);
-      let warnings: string[] = [];
+      const conn = asked.filter(([pin]) => !extra.some(([x]) => x === pin));
+      let warnings: string[] = [...dropped];
       if (conn.length) {
         const ops: PatchOp[] = conn.map(([pin, net]) => ({ op: "connect", net, pins: [`${block}.${pin}`] }));
         const r = patchProject(project, into.name, ops, t.pdk, { allowErrors: true });
-        if (r.errors.length) throw new ToolError(`Inserted ${block}, but could not wire it: ${r.errors.join("; ")}`);
+        if (r.errors.length) throw new ToolError(`Could not wire the model's block ${block}: ${r.errors.join("; ")}. Nothing was changed: fix the connections and insert again.`);
         project = r.project;
-        warnings = r.warnings;
+        warnings = [...warnings, ...r.warnings];
       }
       t.save(project);
       const pins = kind === "sparam" ? Array.from({ length: sparam!.ports }, (_, i) => `p${i + 1}`) : physical!.ports;

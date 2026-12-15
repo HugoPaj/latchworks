@@ -4,7 +4,7 @@
 // rows with the channel between; or symmetric about an axis), joined by a channel router, with
 // pins and labels. Pure; nothing here names a specific PDK.
 
-import { chipScope, joinProbeNets } from "./chip-parts.ts";
+import { chipScope, joinProbeNets, pinsJoinedByProbes } from "./chip-parts.ts";
 import type { Circuit, DeviceInstance } from "./netlist.ts";
 import { findDevice, type PdkDevice } from "./pdk.ts";
 import { foundryCellMismatch } from "./foundry-cells.ts";
@@ -161,7 +161,13 @@ export interface GenerateOptions {
  */
 export function generateLayoutFromCell(circuit: Circuit, env: LayoutEnv, opts: GenerateOptions = {}): LayoutCell {
   // A loop probe is a plain wire on the chip: its two nets are drawn as one.
-  return generateCell(joinProbeNets(circuit), env, opts, []);
+  const cell = generateCell(joinProbeNets(circuit), env, opts, []);
+  // A probe that joins one of the cell's pins to another net leaves it without a pin: say which, and why.
+  const notes = pinsJoinedByProbes(circuit, [...(circuit.ports ?? []), ...(opts.ports ?? [])]).map(
+    (j) => `${j.probes.join(", ")} joins ${j.pin} to ${j.into}: a loop probe is a wire on the chip, so ${j.pin} has no pin of its own (${j.into}'s pin carries it). To keep ${j.pin} as a pin, put the probe in a test bench that places this cell.`,
+  );
+  if (!notes.length) return cell;
+  return { ...cell, notes: [...(cell.notes ?? []), ...notes] };
 }
 
 /**

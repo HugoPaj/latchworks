@@ -12,7 +12,7 @@
 // beautified, and checked; by default a patch that introduces new design-check errors is
 // rolled back and the original cell is returned untouched.
 
-import { isMos, type Pdk, type PdkDevice } from "./pdk.ts";
+import { FINGER_KEYS, fingerKey, isMos, type Pdk, type PdkDevice } from "./pdk.ts";
 import { withEvaluatedLiterals } from "./model/expr-literals.ts";
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
 import { fitsLvsOptions, offParamStep, paramChoices, paramValueProblem, sizePairProblem } from "./device-offer.ts";
@@ -1228,8 +1228,9 @@ function setParams(d: Draft, name: string, params: Record<string, unknown>): str
     }
     const nums: Record<string, number> = { ...(part.params ?? {}) };
     const exprs: Record<string, string> = { ...(part.paramExprs ?? {}) };
-    for (const [k, v] of Object.entries(params)) {
-      if (k === "device") continue;
+    for (const [given, v] of Object.entries(params)) {
+      if (given === "device") continue;
+      const k = dev ? fingerAlias(dev, given, part.name, d.warnings) : given;
       const def = dev?.params[k];
       // A parameter the device lacks would be written and never read by the model: refused, as a part's unknown prop is.
       if (dev && !def) {
@@ -1589,7 +1590,8 @@ function applyOp(d: Draft, op: PatchOp) {
       const dev = resolveDevice(d.env.pdk, op.device);
       const nums: Record<string, number> = {};
       const exprs: Record<string, string> = {};
-      for (const [k, v] of Object.entries(op.params ?? {})) {
+      for (const [given, v] of Object.entries(op.params ?? {})) {
+        const k = fingerAlias(dev, given, op.name ?? dev.label, d.warnings);
         if (!dev.params[k]) {
           const near = Object.keys(dev.params).find((q) => q.toLowerCase() === k.toLowerCase());
           throw new PatchError(`${op.name ?? dev.label}: ${dev.label} has no parameter "${k}"${near ? ` (did you mean ${near}?)` : ""}; it has ${Object.keys(dev.params).join(", ")}. Nothing was changed.`);
@@ -1880,6 +1882,17 @@ function orphanedSpecNets(before: Cell, after: Cell, envBefore: Env, envAfter: E
  * Patches one cell of a project and returns the updated project (with created cells and
  * project variables applied). `createIfMissing` makes an empty cell of that name first.
  */
+/**
+ * A finger count under another package's name (`nf` on IHP's `ng` device, or the other way round)
+ * is that device's finger count: the same thing, so it is taken, with a warning naming the key.
+ */
+function fingerAlias(dev: PdkDevice, k: string, who: string, warnings: string[]): string {
+  if (dev.params[k] || !FINGER_KEYS.includes(k)) return k;
+  const fk = fingerKey(dev);
+  if (!fk) return k;
+  warnings.push(`${who}: ${dev.label ?? dev.id} counts fingers as ${fk}; ${k} was read as ${fk}.`);
+  return fk;
+}
 export function patchProject(project: Project, cellName: string | undefined, ops: PatchOp[], pdk: Pdk, options: PatchOptions & { createIfMissing?: boolean } = {}): PatchResult & { project: Project } {
   let proj = project;
   let cell = findCell(proj, cellName);
