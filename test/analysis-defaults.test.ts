@@ -68,3 +68,23 @@ test("defaults read the cell: its output pin or out net, its probe, its first DC
   assert.equal(d.acSource, "VIN");
   assert.equal(d.noise().input, "VIN");
 });
+
+test("an AC input left empty while the cell had no source takes the default once a source is added", async () => {
+  // A parent of blocks had AC switched on before it had a source (input ""); after an AC source was
+  // added, set_analyses ac:{start,stop} kept the empty input and run_sim said "choose a source".
+  const pdk = loadPdk("sky130");
+  const empty: Project = { format: "latchworks.project/0", name: "e", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
+  const first = patchProject(empty, "top", [{ op: "add_part", kind: "res", name: "R1", props: { value: "1k" }, connections: { p: "a", n: "0" } }], pdk);
+  const server = await createMcpServer({ project: first.project, appLink: false, log: () => {} } as never);
+  const call = async (name: string, args: Record<string, unknown>) =>
+    ((await handleJsonRpc(server, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } as JsonRpcMessage)) as { result: { structuredContent?: { sim: SimSettings; problems?: string[] }; isError?: boolean; content: { text: string }[] } }).result;
+  const before = await call("set_analyses", { cell: "top", ac: { start: 1e3, stop: 1e9 } });
+  assert.equal(before.structuredContent!.sim.ac!.input, "");
+  assert.match(before.structuredContent!.problems!.join(" "), /AC: the drawing has no source to choose\. Add one with an AC value/);
+  const added = await call("patch_schematic", { cell: "top", ops: [{ op: "add_part", kind: "isource", name: "IIN", props: { dc: 0, ac: 1 }, connections: { p: "0", n: "a" } }] });
+  assert.ok(!added.isError, added.content[0].text);
+  const after = await call("set_analyses", { cell: "top", ac: { start: 1e3, stop: 1e10 } });
+  assert.equal(after.structuredContent!.sim.ac!.input, "IIN");
+  assert.equal(after.structuredContent!.sim.ac!.stop, 1e10);
+  assert.deepEqual(after.structuredContent!.problems ?? [], []);
+});

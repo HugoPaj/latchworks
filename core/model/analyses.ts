@@ -290,7 +290,13 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
   const temp = pdk.simulator.ngspice.temperature;
   const inputs = new Set(inputChoices(cell, pdk).map((s) => s.value));
   const source = (tab: AnalysisId, name: string, what: string, among = sources) => {
-    if (!name) out.push({ tab, message: `${what}: choose a source.` });
+    if (!name)
+      out.push({
+        tab,
+        message: among.size
+          ? `${what}: choose a source: ${[...among].slice(0, 8).join(", ")}${among.size > 8 ? ", …" : ""}.`
+          : `${what}: the drawing has no source to choose. Add one${tab === "ac" || tab === "noise" ? " with an AC value (a voltage or current source, ac: 1)" : ""} to this cell${tab === "dc" ? ", or sweep temp" : ""}; a source inside a block does not count.`,
+      });
     else if (!among.has(name)) out.push({ tab, message: `${what}: source ${name} is not in the drawing. Choose one of ${[...among].slice(0, 8).join(", ") || "the sources (add one first)"}.` });
   };
   const frequency = (tab: AnalysisId, f: { start: number; stop: number; points: number }, what: string) => {

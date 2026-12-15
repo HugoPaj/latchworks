@@ -2631,13 +2631,16 @@
             "POLY": 1100,
             "CONT": 1100,
             "NWELL": 1000
+          },
+          "keepoutMasks": {
+            "nBuLay": 1000
           }
         }
       },
       "POLY": {
         "rule": "GFil.g",
         "min": 0.15,
-        "fill": { "name": "GatPoly.filler", "deviceCellKeepout": 1100, "gds": [5, 22], "size": 3400, "spacing": 1100, "keepout": 1100, "over": "DIFF", "overhang": 200, "keepoutLayers": { "DIFF": 1100, "CONT": 1100, "PIMP": 1100, "NWELL": 1100 } }
+        "fill": { "name": "GatPoly.filler", "deviceCellKeepout": 1100, "gds": [5, 22], "size": 3400, "spacing": 1100, "keepout": 1100, "over": "DIFF", "overhang": 200, "keepoutLayers": { "DIFF": 1100, "CONT": 1100, "PIMP": 1100, "NWELL": 1100 }, "keepoutMasks": { "SalBlock": 1100, "pSD": 1100, "nBuLay": 1100 } }
       },
       "MET1": {
         "rule": "M1.j",

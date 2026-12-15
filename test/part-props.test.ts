@@ -238,6 +238,54 @@ test("add_part refuses a kind it has no props table for, and a PDK device is not
   assert.match(dev.errors.join(" "), /M1 is a PDK device/);
 });
 
+test("a pin or label is the net it names: name, props.name and its connection agree, any one names it", () => {
+  // An agent named the pin part PIN_IN and its net in (props.name and connections): the pin went on
+  // net pin_in and the refusal blamed its stub for touching another pin.
+  const gate: PatchOp = { op: "add_device", name: "M1", device: "nmos", connections: { d: "out", g: "in", s: "0", b: "0" } } as PatchOp;
+  const add = (op: Record<string, unknown>) => patchProject(START, "top", [gate, { op: "add_part", ...op } as unknown as PatchOp], pdk, { allowErrors: true });
+  const pins = (r: ReturnType<typeof add>) => r.project.cells.find((c) => c.name === "top")!.parts.filter((p) => p.kind === "pin").map((p) => p.name);
+  for (const op of [
+    { kind: "pin", name: "PIN_IN", props: { dir: "in", name: "in" }, connections: { p: "in" } },
+    { kind: "pin", name: "PIN_IN", props: { dir: "in" }, connections: { p: "in" } },
+  ]) {
+    const r = add(op);
+    assert.equal(r.ok, false);
+    assert.match(r.errors.join(" "), /name says pin_in.*the net in connections says in\. A pin is the net it names, so give that net once \(name: "in"; props\.name and connections may be left out\)\. Nothing was changed\./);
+    assert.doesNotMatch(r.errors.join(" "), /stub/);
+  }
+  const label = add({ kind: "label", name: "a", connections: { p: "b" } });
+  assert.match(label.errors.join(" "), /A label is the net it names.*name: "b"/);
+  // A ground connection is not offered as the pin's name.
+  assert.match(add({ kind: "pin", name: "vss", props: { dir: "ground" }, connections: { p: "0" } }).errors.join(" "), /name: "vss"/);
+  // Any one of them names it; the same net in another case, or a supply's other name, agrees.
+  for (const [op, net] of [
+    [{ kind: "pin", props: { dir: "in" }, connections: { p: "in" } }, "in"],
+    [{ kind: "pin", props: { dir: "in", name: "in" } }, "in"],
+    [{ kind: "pin", name: "in", props: { dir: "in", name: "IN" }, connections: { p: "In" } }, "in"],
+    [{ kind: "pin", name: "vdd", props: { dir: "power" }, connections: { p: "avdd" } }, "vdd"],
+    [{ kind: "pin", name: "gnd", props: { dir: "ground" }, connections: { p: "0" } }, "gnd"],
+  ] as const) {
+    const r = add(op);
+    assert.equal(r.ok, true, `${JSON.stringify(op)}: ${r.errors.join(" ")}`);
+    assert.deepEqual(pins(r), [net]);
+  }
+  assert.match(add({ kind: "pin", props: { dir: "in" } }).errors.join(" "), /needs a name \(the net it names\)/);
+  // A source that names nothing (blank, null, only punctuation) neither names the pin nor disagrees,
+  // and a refusal never offers an empty or "null" name.
+  for (const op of [
+    { kind: "pin", name: "in", props: { dir: "in" }, connections: { p: "!!!" } },
+    { kind: "pin", name: "   ", props: { dir: "in" }, connections: { p: "in" } },
+    { kind: "pin", name: "in", props: { dir: "in" }, connections: { p: null } },
+  ]) {
+    const r = add(op);
+    assert.doesNotMatch(r.errors.join(" "), /name: ""|name: "null"|says ,|says \./, JSON.stringify(op));
+    assert.doesNotMatch(r.errors.join(" "), /is the net it names/, JSON.stringify(op));
+  }
+  const blank = add({ kind: "pin", name: "   ", props: { dir: "in" }, connections: { p: "in" } });
+  assert.equal(blank.ok, true, blank.errors.join(" "));
+  assert.deepEqual(pins(blank), ["in"]);
+});
+
 test("an op without the field it needs names that field, never failing inside", () => {
   const cases: [Record<string, unknown>, RegExp][] = [
     [{ op: "add_part" }, /add_part needs kind/],

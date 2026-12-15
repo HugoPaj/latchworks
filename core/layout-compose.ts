@@ -112,7 +112,7 @@ export function routeOpenNets(layout: LayoutCell, opts: RouteOpenOptions = {}): 
     }
     const res = assistRoute(layout, { net: r.net, from: r.from, to: r.to, startLayer: below(r.fromLayer), endLayer: below(r.toLayer), allowedLayers: layers, ...(width ? { width, taper: true } : {}), ...(maxDetour !== undefined ? { maxDetour } : {}), ...(prev ? { goRound: true } : {}) });
     if (!res.ok) {
-      const failure = { net: r.net, from: r.from, to: r.to, why: `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` };
+      const failure = { net: r.net, from: r.from, to: r.to, why: /by hand|run (the router|it) again/.test(res.message) ? res.message : `${res.message} Move the blocks apart or route ${r.net} by hand, then run the router again.` };
       failed.push(failure);
       lastFail.set(key(r), { onlyRound: !!res.onlyRound, failure });
       continue;

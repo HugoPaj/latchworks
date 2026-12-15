@@ -10,8 +10,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addRouteSegment, autofixLayoutDrc, extractLayout, generateLayoutFromCell, routingStack, runDrc, runLvs, withUpdatedBounds, type LayerName, type LayoutCell, type LayoutRect } from "../core/layout.ts";
-import { describeLayoutDigest, digestFocus } from "../core/layout-digest.ts";
+import { addRouteSegment, autofixLayoutDrc, extractLayout, generateLayoutFromCell, routeOpenNets, routingStack, runDrc, runLvs, withUpdatedBounds, type LayerName, type LayoutCell, type LayoutRect } from "../core/layout.ts";
+import { describeLayoutDigest, digestFocus, floorplanSummary } from "../core/layout-digest.ts";
+import { translateItems } from "../core/layout-edit.ts";
 import { renderLayoutSvg } from "../core/agent-svg.ts";
 import { rankLayoutVariants } from "../core/agent-experiments.ts";
 import { patchProject, type PatchOp } from "../core/agent-ops.ts";
@@ -540,4 +541,53 @@ test("a cell with no specs is judged by the bench that places it as drawn, and i
   assert.equal(specBenchOf(project(bench("tb", { view: "vx" }), bench("tb2")), amp).bench?.name, "tb2", "the next bench that places it as drawn");
   assert.match(specBenchOf(project(), amp).none!, /amp has no specs: give it specs \(set_specs\), or a test bench that places it some\./);
   assert.deepEqual(specBenchOf(project(), { ...amp, specs: spec } as Project["cells"][number]), {}, "a cell with specs judges itself");
+});
+
+test("the digest's floorplan line counts a short resistor beside tall transistors as one row, and 2d-rows as two", () => {
+  // The generator lines a row up at its top: a 2 µm resistor beside 12 µm transistors was called a
+  // row of its own ("3 devices in 2 rows" for floorplan row).
+  for (const pdk of PDKS) {
+    const n = pdk.devices.find((d) => d.kind === "nmos")!.id, p = pdk.devices.find((d) => d.kind === "pmos")!.id, r = pdk.devices.find((d) => d.kind === "resistor")!.id;
+    const c = { format: "latchworks.circuit/0", name: "t", ground: "0", globals: ["vdd"], instances: [
+      { id: "MN", device: n, conn: { d: "out", g: "in", s: "0", b: "0" }, params: { w: 8, nf: 2 } },
+      { id: "MP", device: p, conn: { d: "out", g: "in", s: "vdd", b: "vdd" }, params: { w: 8, nf: 2 } },
+      { id: "RF", device: r, conn: { p: "in", n: "out", b: "0" } },
+    ] } as never;
+    assert.equal(floorplanSummary(generateLayoutFromCell(c, { pdk }, { floorplan: "row" })), "3 devices in 1 row", pdk.id);
+    assert.equal(floorplanSummary(generateLayoutFromCell(c, { pdk }, { floorplan: "2d-rows" })), "3 devices in 2 rows; PMOS over NMOS (2d-rows)", pdk.id);
+  }
+  // In any order: a tall device that joins two rows that did not join each other makes them one,
+  // never a row nested inside another.
+  const dev = (id: string, y1: number, y2: number) => ({ id, kind: "nmos", bbox: { x1: 0, y1, x2: 1000, y2 } });
+  const spans = [dev("D0", 0, 4000), dev("D1", 4000, 6000), dev("D2", 0, 10000), dev("D3", 1000, 10000)];
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [2, 1, 0], [0, 1, 3], [1, 3, 0]]) {
+    const layout = { name: "t", lambda: 50, shapes: [], devices: order.map((i) => spans[i]) } as never;
+    assert.equal(floorplanSummary(layout), "3 devices in 1 row", order.join());
+  }
+  // Rows grown by merging need more overlap, so merging greedily still depended on the order.
+  const typed = (id: string, kind: string, y1: number, y2: number) => ({ ...dev(id, y1, y2), kind });
+  for (const set of [
+    [typed("A", "nmos", 4500, 6600), typed("B", "nmos", 3500, 10000), typed("C", "nmos", 0, 5400)],
+    [typed("A", "nmos", 4500, 5500), typed("B", "pmos", 5000, 10000), typed("C", "nmos", 0, 5000)],
+  ]) {
+    const seen = new Set([[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map((o) =>
+      floorplanSummary({ name: "t", lambda: 50, shapes: [], devices: o.map((i) => set[i]) } as never)));
+    assert.equal(seen.size, 1, [...seen].join(" | "));
+  }
+});
+
+test("route_open gives the router's own advice once when a failure already says what to do", () => {
+  // A resistor moved into the transistor beside it closes in the ends of two nets: the router's
+  // message ends with "... or route the crowded end by hand.", and the composer added its own
+  // "Move the blocks apart or route out by hand, then run the router again." after it.
+  const pdk = PDKS.find((p) => p.id === "gf180mcu")!;
+  const c = { format: "latchworks.circuit/0", name: "t", ground: "0", globals: ["vdd"], instances: [
+    { id: "MN", device: "nfet_03v3", conn: { d: "out", g: "in", s: "0", b: "0" }, params: { w: 18.61, l: 0.28, nf: 2 } },
+    { id: "MP", device: "pfet_03v3", conn: { d: "out", g: "in", s: "vdd", b: "vdd" }, params: { w: 16.71, l: 0.28, nf: 2 } },
+    { id: "RF", device: "ppolyf_u_1k", conn: { p: "in", n: "out", b: "0" }, params: { w: 1.41, l: 21.62 } },
+  ] } as never;
+  const moved = translateItems(generateLayoutFromCell(c, { pdk }), [{ kind: "instance", id: "RF" }], 3000, 0);
+  const r = routeOpenNets(moved);
+  assert.ok(r.failed.length > 0, "the moved resistor leaves something open");
+  for (const f of r.failed) assert.equal((f.why.match(/by hand/g) ?? []).length, 1, f.why);
 });

@@ -210,6 +210,19 @@ function clockHzOf(layout: LayoutCell, pin: string | undefined, opts: Submission
   return opts.clockHz ?? (opts.circuit ? clockFrequencyOf(opts.circuit, net) : undefined);
 }
 
+/**
+ * Why pin descriptions given for the shuttle's pin table cannot be used, or null: the layout is in
+ * no harness, or a pin named is not one the design wires (a description would be dropped).
+ */
+export function pinUsesProblem(layout: LayoutCell, uses: Record<string, string>): string | null {
+  const named = Object.keys(uses);
+  if (!named.length) return null;
+  if (!layout.harness) return `Pin descriptions (${named.join(", ")}) are for a shuttle harness's pin table, and ${layout.name} is in no harness: place it with the harness tool first, or leave them out.`;
+  const wired = Object.keys(layout.harness.connections);
+  const bad = named.filter((p) => !wired.includes(p));
+  return bad.length ? `${bad.join(", ")} ${bad.length > 1 ? "are" : "is"} not wired in the harness, so ${bad.length > 1 ? "their descriptions" : "its description"} would go nowhere. Describe the wired pins: ${wired.join(", ") || "none"}.` : null;
+}
+
 /** The pins a design wires and what for: frame pin -> description. */
 function pinUses(layout: LayoutCell, opts: SubmissionOptions): Record<string, string> {
   const out: Record<string, string> = {};

@@ -24,6 +24,7 @@ import { macroModelView, projectMacroPrechecks, writeMacroDir } from "../core/di
 import { patchProject } from "../core/agent-ops.ts";
 import { signoffMacro, type MacroSignoffResult } from "./macro-signoff.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, target, cellArg, runtimeOf, outDirOf, resolveOutDir, withMacroFiles, projectFolderOf } from "./mcp-core.ts";
+import { pinUsesProblem } from "../core/harness-submission.ts";
 import { layoutPorts } from "./mcp-tools-layout.ts";
 
 export const exportTools: ToolDef[] = [
@@ -125,12 +126,17 @@ export const exportTools: ToolDef[] = [
     return { json: macroSignoffJson(r) };
   }),
   defTool("build_tapeout_bundle", async (server, a) => {
+    // As the CLI's --clock: a frequency above 0, in MHz.
+    const clockMHz = a.clockMHz === undefined ? undefined : Number(a.clockMHz);
+    if (clockMHz !== undefined && !(clockMHz > 0 && Number.isFinite(clockMHz))) throw new ToolError("clockMHz is the clock's frequency in MHz, a number above 0 (for example 50).");
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const circuit = layoutCircuit(cell, t.env).circuit;
     const rt = runtimeOf(server, t.key(cell.name));
     const layout = rt.layout ?? cell.layout ?? generateLayoutFromCell(circuit, { pdk: t.pdk }, { ports: layoutPorts(circuit, cell), name: cell.name.replace(/[^A-Za-z0-9_]/g, "_") });
     rt.layout = layout;
+    const usesProblem = a.uses ? pinUsesProblem(layout, a.uses as Record<string, string>) : null;
+    if (usesProblem) throw new ToolError(`${usesProblem} Nothing was written.`);
     withMacroFiles(server, layout, t.pdk);
     const drc = runDrc(layout);
     const lvs = runLvs(circuit, layout, { pdk: t.pdk });
@@ -173,7 +179,9 @@ export const exportTools: ToolDef[] = [
       ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, t.pdk) } : {}),
       ...(rt.specs ? { specs: rt.specs } : {}),
       ...(supplies ? { powerNets: [supplies, circuit.ground ?? "0"] as [string, string] } : {}),
-      project: t.project.name,
+      project: a.title ? String(a.title) : t.project.name,
+      ...(a.uses ? { pinUses: Object.fromEntries(Object.entries(a.uses as Record<string, unknown>).map(([k, v]) => [k, String(v)])) } : {}),
+      ...(clockMHz !== undefined ? { clockHz: clockMHz * 1e6 } : {}),
       ...(a.top ? { top: String(a.top) } : {}),
       ...(a.author ? { author: a.author } : {}),
       ...(a.description ? { description: a.description } : {}),

@@ -217,7 +217,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
               op: S.str("Operation kind.", {
                 enum: ["add_device", "add_part", "realize", "remove_part", "set_params", "set_vars", "connect", "rename_net", "insert_template", "set_view", "remove_view"],
               }),
-              name: S.str("Part name (e.g. M1, R1, VIN); realize: the res or cap to size (ideal or a package device)."),
+              name: S.str("Part name (e.g. M1, R1, VIN); for a pin or label, the net it names (in, out); realize: the res or cap to size (ideal or a package device)."),
               device: S.str("add_device: role (nmos, pmos, resistor, capacitor, ...) or PDK device id. realize: the PDK device (default: the package's best fit, or a package part's own device)."),
               value: S.str("add_device (resistor or capacitor) and realize: the value to size the device to, e.g. '2k', '1.5p', '10meg'."),
               sizing: S.obj(
@@ -819,8 +819,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       experiment: EXPERIMENT,
       shuttle: S.str(`Shuttle: ${SHUTTLE_TEMPLATES.map((s) => s.id).join(", ")}`),
       outDir: S.str("Folder for the ZIP (must stay inside the project or configured --out folder; default: <project>/tapeout). A relative path starts at the output folder (--out, else <project>/tapeout)."),
+      title: S.str("Project title in the bundle and the shuttle's files (info.yaml, the datasheet; default: the project's name)."),
       author: S.str("Author."),
       description: S.str("Design description."),
+      uses: S.map("string", "Harness pin -> what it carries, for the shuttle's pin table (docs/info.md), e.g. {\"ua[0]\": \"photodiode current in\"} (default: the core net wired to it)."),
+      clockMHz: S.num("Clock frequency in MHz for the shuttle's files (Tiny Tapeout's clock_hz) when the design wires the frame's clock pin (default: the pulse or sine its test bench drives that net with)."),
       top: S.str("Top cell name in the files (default: the layout's name; a shuttle harness may require a form such as tt_um_<name>)."),
       signoff: S.bool("Run the foundry's DRC and LVS decks on the layout and give their results to the precheck (default: the results of generate_and_verify_layout signoff=true on this same layout, when there are any)."),
     }),

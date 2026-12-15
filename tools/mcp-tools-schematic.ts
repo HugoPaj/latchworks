@@ -191,7 +191,10 @@ export const schematicTools: ToolDef[] = [
         if (cur && typeof cur === "object") (sim[key] as { on: boolean }) = { ...cur, on: false } as never;
         return;
       }
-      const base = { ...(def() as object), ...((sim[key] as object) ?? {}) } as Record<string, unknown>;
+      // A field left empty before (an AC input saved while the drawing had no source) takes the
+      // default now, as the app's dialog would offer it, instead of staying unset.
+      const stored = Object.fromEntries(Object.entries((sim[key] as object) ?? {}).filter(([, val]) => val !== ""));
+      const base = { ...(def() as object), ...stored } as Record<string, unknown>;
       const o = (typeof v === "object" ? v : {}) as Record<string, unknown>;
       for (const [k, val] of Object.entries(o)) {
         if (k === "on") continue;

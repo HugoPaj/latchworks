@@ -28,7 +28,7 @@
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
 import { describeSimFailure, simLogExcerpt } from "./sim-failure.ts";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
@@ -65,7 +65,7 @@ import { extractRfParasitics, type RfParasitics } from "../core/pex-rf.ts";
 import { chipFinishing, generatePadRing, PAD_SIDES, removePadRing, suggestPads, type PadRequest, type PadSide } from "../core/pad-ring.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { coreForWrapper, layoutCore, wrapperName, wrapsCore } from "../core/layout-core.ts";
-import { harnessSubmissionProblems } from "../core/harness-submission.ts";
+import { harnessSubmissionProblems, pinUsesProblem } from "../core/harness-submission.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
 import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
 import { macroModelView, projectMacroCells, projectMacroPrechecks, provideMacroFiles, writeMacroDir } from "../core/digital-macro-node.ts";
@@ -970,112 +970,121 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
     throw new UsageError(typeof a.flags.cell === "string"
       ? `${a.flags.cell} has no specs to write as CACE parameters. Add specs to it first (the Specs panel in the app, set_specs for an agent), then export again.`
       : "No cell has specs to write as CACE parameters. Add specs to a cell first (the Specs panel in the app, set_specs for an agent), then export again.");
+  const made = !existsSync(outRoot);
   mkdirSync(outRoot, { recursive: true });
   const written: string[] = [];
   const prechecks: { cell: string; pass: boolean; summary: string; failed: { id: string; label: string; detail: string }[] }[] = [];
   // What a format could not carry (a part xschem has no symbol for, an analysis it cannot run).
   const notes: string[] = [];
   const safe = (n: string) => n.replace(/[^A-Za-z0-9_-]+/g, "_") || "cell";
-  for (const cell of cells) {
-    if (format === "spice") {
-      const text = buildNetlist(toCircuit(cell, env).circuit, pdk, { corner: project.corner });
-      const f = safeExportPath(outRoot, `${safe(cell.name)}.spice`);
-      writeFileSync(f, text);
-      written.push(f);
-    } else if (format === "xschem") {
-      for (const [name, text] of Object.entries(exportXschem(cell, env))) {
-        const f = safeExportPath(outRoot, name);
+  // A refused export (a flag the layout cannot use, a deck that did not run) leaves no folder behind.
+  try {
+    for (const cell of cells) {
+      if (format === "spice") {
+        const text = buildNetlist(toCircuit(cell, env).circuit, pdk, { corner: project.corner });
+        const f = safeExportPath(outRoot, `${safe(cell.name)}.spice`);
         writeFileSync(f, text);
         written.push(f);
-      }
-      const left = xschemLeftOut(cell, env);
-      if (left) notes.push(`${cell.name}: ${left}`);
-    } else if (format === "gds" || format === "oasis") {
-      const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
-      const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
-      writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
-      written.push(f);
-    } else if (format === "lef") {
-      const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
-      const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
-      writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
-      written.push(f);
-    } else if (format === "lib") {
-      const layout = generateLayoutFromCell(layoutCircuit(cell, env).circuit, { pdk }, constraintsOf(cell));
-      const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
-      const f = safeExportPath(outRoot, `${safe(cell.name)}.lib`);
-      writeFileSync(f, generateLiberty(lib));
-      written.push(f);
-    } else if (format === "tapeout") {
-      const circuit = layoutCircuit(cell, env).circuit;
-      const layout = cellLayout(cell, circuit, pdk, a.dir);
-      const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
-      const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
-      const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
-      const clockMHz = str("clock") !== undefined ? Number(str("clock")) : undefined;
-      if (clockMHz !== undefined && !(clockMHz > 0)) throw new UsageError("--clock takes the clock's frequency in MHz, a number above 0 (for example --clock 50).");
-      // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
-      const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
-      const signoff = a.flags.signoff
-        ? (await runDecks(buildSignoffJobs(decks.map((c) => c.check), { pdk, layout, circuit }), pdk, minutes * 60_000, a)).map((r, i) => {
-            // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
-            if (r.status !== "ran") throw new UsageError(`${decks[i].title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
-            return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
-          })
-        : undefined;
-      // The design's own supply and ground (as MCP export_design and the app's tapeout dialog give them).
-      const supply = (circuit.globals ?? [])[0];
-      const bundle = buildTapeoutBundle({
-        shuttle,
-        pdk,
-        layout,
-        circuit,
-        benchSources: benchSources(cell, env),
-        ...(supply ? { powerNets: [supply, circuit.ground ?? "0"] as [string, string] } : {}),
-        lvs: runLvs(circuit, layout, { pdk }),
-        macroChecks: projectMacroPrechecks(a.dir, layout, pdk, circuit.ground ?? "0"),
-        lefOptions: { pinDirections: cellPinDirections(cell) },
-        ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
-        ...(str("top") ? { top: str("top") } : {}),
-        ...(str("title") ? { project: str("title") } : {}),
-        ...(str("author") ? { author: str("author") } : {}),
-        ...(str("description") ? { description: str("description") } : {}),
-        ...(uses ? { pinUses: uses } : {}),
-        ...(clockMHz !== undefined ? { clockHz: clockMHz * 1e6 } : {}),
-        ...(signoff?.length ? { signoff } : {}),
-      });
-      if (a.flags.unpack) {
-        // The files themselves (a shuttle's project repository takes them as they are).
-        for (const [path, bytes] of Object.entries(bundle.files)) {
-          const dest = resolve(outRoot, path);
-          if (relative(outRoot, dest).startsWith("..") || isAbsolute(relative(outRoot, dest))) throw new UsageError(`Refusing to write ${path} outside the output folder.`);
-          mkdirSync(dirname(dest), { recursive: true });
-          writeFileSync(dest, bytes);
-          written.push(dest);
+      } else if (format === "xschem") {
+        for (const [name, text] of Object.entries(exportXschem(cell, env))) {
+          const f = safeExportPath(outRoot, name);
+          writeFileSync(f, text);
+          written.push(f);
         }
-      } else {
-        const f = safeExportPath(outRoot, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
-        writeFileSync(f, bundle.zipBytes);
+        const left = xschemLeftOut(cell, env);
+        if (left) notes.push(`${cell.name}: ${left}`);
+      } else if (format === "gds" || format === "oasis") {
+        const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
+        const f = safeExportPath(outRoot, `${safe(cell.name)}.${format === "gds" ? "gds" : "oas"}`);
+        writeFileSync(f, format === "gds" ? exportGds(layout, { pdk }) : exportOasis(layout, { pdk }));
         written.push(f);
-      }
-      if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
-      // The bundle is written either way; with --json a script sees the precheck too.
-      prechecks.push({ cell: cell.name, pass: bundle.precheck.pass, summary: bundle.precheck.summary, failed: bundle.precheck.items.filter((x) => x.status === "fail").map(({ id, label, detail }) => ({ id, label, detail })) });
-    } else {
-      if (!withSpecs(cell)) continue;
-      const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
-      writeFileSync(f, toCaceYaml(cell, pdk));
-      written.push(f);
-      // The testbench each parameter names as its template: the cell's xschem schematic with that testbench's analyses.
-      for (const tb of cellPerTestbench(cell)) {
-        for (const [name, text] of Object.entries(exportXschem(tb.cell, env))) {
-          const targetName = name === `${cell.name}.sch` ? caceTemplateName(cell, tb.name) : name;
-          const target = safeExportPath(outRoot, targetName);
-          writeFileSync(target, text);
-          written.push(target);
+      } else if (format === "lef") {
+        const layout = cellLayout(cell, layoutCircuit(cell, env).circuit, pdk, a.dir);
+        const f = safeExportPath(outRoot, `${safe(cell.name)}.lef`);
+        writeFileSync(f, generateLef(layout, { pdk, pinDirections: cellPinDirections(cell) }));
+        written.push(f);
+      } else if (format === "lib") {
+        const layout = generateLayoutFromCell(layoutCircuit(cell, env).circuit, { pdk }, constraintsOf(cell));
+        const lib = characterizeLibertyAnalytical({ pdk, cellName: safe(cell.name), layout });
+        const f = safeExportPath(outRoot, `${safe(cell.name)}.lib`);
+        writeFileSync(f, generateLiberty(lib));
+        written.push(f);
+      } else if (format === "tapeout") {
+        const circuit = layoutCircuit(cell, env).circuit;
+        const layout = cellLayout(cell, circuit, pdk, a.dir);
+        const shuttle = typeof a.flags.shuttle === "string" ? a.flags.shuttle : defaultShuttleForPdk(pdk, layout);
+        const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : undefined);
+        const uses = str("uses") ? Object.fromEntries(str("uses")!.split(",").map((kv) => kv.split("=")).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) : undefined;
+        const clockMHz = str("clock") !== undefined ? Number(str("clock")) : undefined;
+        if (clockMHz !== undefined && !(clockMHz > 0 && Number.isFinite(clockMHz))) throw new UsageError("--clock takes the clock's frequency in MHz, a number above 0 (for example --clock 50).");
+        const usesProblem = uses ? pinUsesProblem(layout, uses) : null;
+        if (usesProblem) throw new UsageError(`--uses: ${usesProblem}`);
+        // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
+        const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
+        const signoff = a.flags.signoff
+          ? (await runDecks(buildSignoffJobs(decks.map((c) => c.check), { pdk, layout, circuit }), pdk, minutes * 60_000, a)).map((r, i) => {
+              // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
+              if (r.status !== "ran") throw new UsageError(`${decks[i].title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
+              return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
+            })
+          : undefined;
+        // The design's own supply and ground (as MCP export_design and the app's tapeout dialog give them).
+        const supply = (circuit.globals ?? [])[0];
+        const bundle = buildTapeoutBundle({
+          shuttle,
+          pdk,
+          layout,
+          circuit,
+          benchSources: benchSources(cell, env),
+          ...(supply ? { powerNets: [supply, circuit.ground ?? "0"] as [string, string] } : {}),
+          lvs: runLvs(circuit, layout, { pdk }),
+          macroChecks: projectMacroPrechecks(a.dir, layout, pdk, circuit.ground ?? "0"),
+          lefOptions: { pinDirections: cellPinDirections(cell) },
+          ...(cell.specs?.measurements.length ? { caceYaml: toCaceYaml(cell, pdk) } : {}),
+          ...(str("top") ? { top: str("top") } : {}),
+          ...(str("title") ? { project: str("title") } : {}),
+          ...(str("author") ? { author: str("author") } : {}),
+          ...(str("description") ? { description: str("description") } : {}),
+          ...(uses ? { pinUses: uses } : {}),
+          ...(clockMHz !== undefined ? { clockHz: clockMHz * 1e6 } : {}),
+          ...(signoff?.length ? { signoff } : {}),
+        });
+        if (a.flags.unpack) {
+          // The files themselves (a shuttle's project repository takes them as they are).
+          for (const [path, bytes] of Object.entries(bundle.files)) {
+            const dest = resolve(outRoot, path);
+            if (relative(outRoot, dest).startsWith("..") || isAbsolute(relative(outRoot, dest))) throw new UsageError(`Refusing to write ${path} outside the output folder.`);
+            mkdirSync(dirname(dest), { recursive: true });
+            writeFileSync(dest, bytes);
+            written.push(dest);
+          }
+        } else {
+          const f = safeExportPath(outRoot, `${safe(cell.name)}-tapeout-${bundle.manifest.shuttle.id}.zip`);
+          writeFileSync(f, bundle.zipBytes);
+          written.push(f);
+        }
+        if (!a.flags.json) for (const i of bundle.precheck.items.filter((x) => x.status === "fail")) io.out.push(`precheck failed: ${i.label}: ${i.detail}`);
+        // The bundle is written either way; with --json a script sees the precheck too.
+        prechecks.push({ cell: cell.name, pass: bundle.precheck.pass, summary: bundle.precheck.summary, failed: bundle.precheck.items.filter((x) => x.status === "fail").map(({ id, label, detail }) => ({ id, label, detail })) });
+      } else {
+        if (!withSpecs(cell)) continue;
+        const f = safeExportPath(outRoot, cells.length === 1 ? "cace.yaml" : `${safe(cell.name)}.cace.yaml`);
+        writeFileSync(f, toCaceYaml(cell, pdk));
+        written.push(f);
+        // The testbench each parameter names as its template: the cell's xschem schematic with that testbench's analyses.
+        for (const tb of cellPerTestbench(cell)) {
+          for (const [name, text] of Object.entries(exportXschem(tb.cell, env))) {
+            const targetName = name === `${cell.name}.sch` ? caceTemplateName(cell, tb.name) : name;
+            const target = safeExportPath(outRoot, targetName);
+            writeFileSync(target, text);
+            written.push(target);
+          }
         }
       }
     }
+  } catch (e) {
+    if (made) rmSync(outRoot, { recursive: true, force: true });
+    throw e;
   }
   if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)], ...(prechecks.length ? { precheck: prechecks } : {}), ...(notes.length ? { notes } : {}) }, null, 2));
   else io.out.push(...[...new Set(written)].map((f) => `wrote ${f}`), ...notes.map((n) => `note: ${n}`), `${new Set(written).size} files`);

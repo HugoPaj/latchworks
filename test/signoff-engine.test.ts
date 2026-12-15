@@ -560,6 +560,31 @@ for (const id of ids) {
       }
     });
   }
+  // Every signed-off resistor beside the inverter, filled: the fill keeps clear of the masks the
+  // package writes round them (IHP's SalBlock and pSD, GFil.d; GF180MCU's RES_MK, DPF.8), which no
+  // drawn layer shows. The die steps across one fill pitch, so the fill grid meets the masks at every
+  // phase (on IHP only some phases bring a square within GFil.d's 1.1 µm).
+  const resistors = pdk.devices.filter((d) => d.kind === "resistor" && pdk.layout?.devices?.[d.id]?.signoff);
+  const drcDecks = checks.filter((c) => c.kind === "drc");
+  if (densityRules(pdk).some(([, r]) => r.fill) && resistors.length && drcDecks.length) {
+    test(`[${id}] fill beside every resistor (${resistors.map((d) => d.id).join(", ")}); ${drcDecks.map((c) => c.title).join(", ")} clean`, { skip: skip(drcDecks), timeout: 1_800_000 }, () => {
+      const withResistors = { ...circuit, instances: [...circuit.instances, ...resistors.map((d, i) => ({ id: `R${i}`, device: d.id, conn: { p: `r${i}a`, n: `r${i}b`, b: "0" } }))] } as typeof circuit;
+      const l = generateLayoutFromCell(withResistors, { pdk });
+      assert.deepEqual(runDrc(l), [], "built-in DRC before fill");
+      const b = l.bbox, cx = Math.round((b.x1 + b.x2) / 2000) * 1000, cy = Math.round((b.y1 + b.y2) / 2000) * 1000;
+      const pitch = Math.max(...densityRules(pdk).map(([, r]) => (r.fill ? r.fill.size + r.fill.spacing : 0)));
+      for (let d = 0; d < pitch; d += 500) {
+        const r = addFill(l, pdk, { area: { x1: cx - 80_000 + d, y1: cy - 80_000 + d, x2: cx + 80_000 + d, y2: cy + 80_000 + d } });
+        assert.deepEqual(runDrc(r.layout), [], `built-in DRC after fill (shift ${d} nm)`);
+        for (const c of drcDecks) {
+          const job = buildSignoffJob(c.check, { pdk, layout: r.layout, circuit: withResistors });
+          const rep = readSignoffRun(job, runSignoffJob(job, { techDir: techDir(pdk) }));
+          assert.equal(rep.status, "ran", `${rep.summary} ${rep.fix ?? ""}\n${rep.log.slice(-3000)}`);
+          assert.deepEqual(rep.findings.map((f) => `${f.rule}: ${f.message} at ${JSON.stringify(f.bbox)}`), [], `${c.title}, shift ${d} nm: ${rep.summary}`);
+        }
+      }
+    });
+  }
   const antenna = checks.filter((c) => c.kind === "antenna");
   if (antenna.length) {
     test(`[${id}] ${antenna.map((c) => c.title).join(", ")}: the inverter is clean, a gate on a long metal-1 wire is flagged`, { skip: skip(antenna), timeout: 900_000 }, () => {

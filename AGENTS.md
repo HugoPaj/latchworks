@@ -536,7 +536,10 @@ stepped windows against the package's `layout.density` limits, with a fix per fi
 built-in DRC skips it in tap-distance and enclosure rules, GDS export writes it on the
 package's fill layer; it keeps `fill.deviceCellKeepout` from each placed foundry device cell, such
 as a bipolar transistor, and `fill.keepoutMasks` from the masks the package writes around devices,
-`derivedMaskShapes`: GF180MCU's poly fill 19.7 µm and active fill 3.5 µm from RES_MK, DPF.8 and DCF.8a). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
+`derivedMaskShapes`: GF180MCU's poly fill 19.7 µm and active fill 3.5 µm from RES_MK, DPF.8 and DCF.8a; IHP's
+poly fill 1.1 µm from the SalBlock and pSD round its resistors and the nBuLay of its varactor, GFil.d and
+GFil.e, active fill 1 µm from nBuLay, AFil.d; the engine test fills beside every signed-off resistor at
+every phase of the fill grid and runs the DRC decks). The antenna and density decks (`antenna-magic`, `antenna-klayout`,
 `density-klayout`) are SignoffJobs like DRC; "run every check" (app, CLI without `--check`,
 MCP `generate_and_verify_layout`) leaves density out unless a die or fill is given, because
 its limits are the whole chip's; on a chip with its pad ring `cli signoff` runs it, and without fill its note
@@ -741,7 +744,8 @@ net's stripe; the tied pins carry no label). A harnessed layout keeps the area's
 edits (`withUpdatedBounds`). `core/harness-submission.ts` (pure) writes what the shuttle's
 repository takes (`submission`: GDS with the top cell renamed, LEF with the frame's directions,
 Verilog black box, info.yaml and docs from the package's templates; `{clockHz}` is the frequency of
-the frame's `clockPin` when the design wires it: `clockHz` (`cli export --clock MHz`), else the
+the frame's `clockPin` when the design wires it: `clockHz` (`cli export --clock MHz`, MCP `build_tapeout_bundle`
+`clockMHz`), else the
 pulse or sine the cell's test bench drives that net with, `clockFrequencyOf`, including a bench
 that places the cell, `benchSources` in `core/model/circuit.ts`) and lists, before writing,
 what the shuttle's precheck would reject (`harnessSubmissionProblems`, which the precheck's
@@ -753,7 +757,10 @@ device of its kind drawn clear of it, else for a capacitor a MOS capacitor at th
 measured `cox`, else off chip; MCP `harness` op=plan says so before placing (`harnessDeviceProblems`,
 over the cell's on-chip devices and its blocks'). A placed macro's hookups on such a layer (its supply straps
 brought out one metal up) are named with the macro and the `--max-layer` to harden it at. `cli export --format tapeout --unpack` and MCP
-`build_tapeout_bundle` write those files; a harnessed layout goes to its harness's shuttle by
+`build_tapeout_bundle` write those files (the title, author, description, each wired pin's use and the clock:
+`--title`, `--author`, `--description`, `--uses`, `--clock`; MCP `title`, `author`, `description`, `uses`,
+`clockMHz`; a use for a pin the design does not wire is refused, `pinUsesProblem`, and a refused export
+removes the output folder it made); a harnessed layout goes to its harness's shuttle by
 default, and the bundle's LEF takes each pin's direction and the supplies from the frame (Caravel's
 `gpio_analog` pins are INOUT). `tools/tt-precheck.ts` installs Tiny Tapeout's own precheck at a pinned commit with its
 pinned PDKs (`setup`, into `<cache>/tt-precheck`, `LATCHWORKS_TT_PRECHECK` moves it) and runs it

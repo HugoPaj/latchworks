@@ -982,8 +982,30 @@ function partProto(d: Draft, op: Extract<PatchOp, { op: "add_part" }>): Omit<Par
   const fields = kindFields(d, kind, props);
   refuseUnread(raw, read, kind, `add_part ${kind}`);
   const proto: Omit<Part, "id" | "name"> & { name?: string } = { kind, x: 0, y: 0, rot: 0, flip: false, ...kindDefaults(d, kind), ...fields };
-  if (op.name) proto.name = kind === "pin" || kind === "label" ? cleanNetName(op.name) : op.name;
-  else if (fields.name) proto.name = fields.name;
+  if (kind === "pin" || kind === "label") {
+    // A pin or label is the net it names: its name, props.name and the net its one connection
+    // gives must agree (an agent naming the part PIN_IN and the net in would otherwise get a pin on
+    // net pin_in and a refusal that blamed a stub), and any one of them names it.
+    const conns = Object.values(op.connections ?? {});
+    // Only a source that gives a usable name counts (a blank name, a connection of null or of
+    // nothing but punctuation names no net).
+    const named = ([
+      ["name", typeof op.name === "string" ? cleanNetName(op.name) : ""],
+      ["props.name", typeof fields.name === "string" ? fields.name : ""],
+      ["the net in connections", conns.length === 1 && typeof conns[0] === "string" ? cleanNetName(conns[0]) : ""],
+    ] as [string, string][]).filter(([, n]) => n);
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() || (supplyKeyOf(d.env.pdk, a) !== null && supplyKeyOf(d.env.pdk, a) === supplyKeyOf(d.env.pdk, b)) || (GROUND_NAMES.has(a.toLowerCase()) && GROUND_NAMES.has(b.toLowerCase()));
+    const odd = named.find(([, n]) => !same(n, named[0][1]));
+    if (odd) {
+      // The net the connection names is most often the one meant (the name was a part label), unless it is ground.
+      const net = named.find(([w, n]) => w !== "name" && !GROUND_NAMES.has(n.toLowerCase()))?.[1] ?? named[0][1];
+      throw new PatchError(
+        `add_part ${kind}: ${named.map(([w, n]) => `${w} says ${n}`).join(", ")}. A ${kind} is the net it names, so give that net once (name: "${net}"; props.name and connections may be left out). Nothing was changed.`,
+      );
+    }
+    if (named.length) proto.name = named[0][1];
+    else delete proto.name;
+  } else if (op.name) proto.name = op.name;
   else delete proto.name;
   if ((kind === "pin" || kind === "label") && !proto.name) throw new PatchError(`add_part ${kind} needs a name (the net it names).`);
   if (kind === "mutual" && (!proto.l1 || !proto.l2)) throw new PatchError("add_part mutual needs props.l1 and props.l2 naming two inductors of the cell (e.g. L1, L2).");

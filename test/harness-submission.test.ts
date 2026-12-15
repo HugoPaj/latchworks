@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateLayoutFromCell, runDrc, runLvs, type LayerName, type LayoutCell } from "../core/layout.ts";
@@ -17,10 +17,11 @@ import { checkHarnessWiring } from "../core/chip-ring.ts";
 import { harnessesOf, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
 import { clockFrequencyOf, harnessSubmission, harnessSubmissionProblems, harnessVerilogStub } from "../core/harness-submission.ts";
 import { runTapeoutPrecheck } from "../core/digital-flow.ts";
-import { buildTapeoutBundle, circuitToSpiceSubckt, globalsAsPorts } from "../core/tapeout.ts";
+import { buildTapeoutBundle, circuitToSpiceSubckt, globalsAsPorts, unpackZip } from "../core/tapeout.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import type { Pdk, PdkHarness } from "../core/pdk.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
+import { createMcpServer, handleJsonRpc, type JsonRpcMessage } from "../tools/mcp-server.ts";
 import { infoTopModule, parseResultsMd, runTtPrecheck } from "../tools/tt-precheck.ts";
 import { benchSources, toCircuit } from "../core/model/circuit.ts";
 import { inverterCell, nand2BenchCell, nand2Cell } from "../app/src/model/examples.ts";
@@ -175,6 +176,56 @@ test("cli export --format tapeout --unpack writes the shuttle's repository files
     assert.equal(lef.code, 0, lef.out);
     const text = readFileSync(join(dir, "lef", readdirSync(join(dir, "lef")).find((f) => f.endsWith(".lef"))!), "utf8");
     assert.match(text, /PIN VGND[\s\S]*?LAYER met4/, "the LEF of the saved harness, with the stripes as the supply pins");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP build_tapeout_bundle takes the title, the pins' descriptions and the clock, as the CLI's export does; a description for an unwired pin is refused", async () => {
+  // The CLI took --title, --uses and --clock; the MCP tool took none of them (info.yaml carried the
+  // project's folder name), and both dropped a description for a pin the design does not wire.
+  const pdk = withHarness[0];
+  const dir = mkdtempSync(join(tmpdir(), "lw-sub-mcp-"));
+  try {
+    writeProjectDir(dir, project(pdk));
+    const cli = async (args: string[]) => { const r = await runCli(args); return { code: r.code, out: r.stdout + r.stderr }; };
+    assert.equal((await cli(["harness", dir, "--save"])).code, 0);
+    const wired = Object.keys(placed(pdk).s.connections);
+    const bad = await cli(["export", dir, "--format", "tapeout", "--out", join(dir, "x"), "--uses", "ua[7]=nothing"]);
+    assert.equal(bad.code, 2, bad.out);
+    assert.match(bad.out, new RegExp(`--uses: ua\\[7\\] is not wired in the harness.*Describe the wired pins: ${wired.map((w) => w.replace(/[[\]]/g, "\\$&")).join(", ")}`));
+    assert.equal(existsSync(join(dir, "x")), false, "nothing written");
+    const inf = await cli(["export", dir, "--format", "tapeout", "--out", join(dir, "x"), "--clock", "Infinity"]);
+    assert.equal(inf.code, 2, inf.out);
+    assert.match(inf.out, /--clock takes the clock's frequency in MHz, a number above 0/);
+    assert.equal(existsSync(join(dir, "x")), false, "nothing written");
+    // The frame's clock pin wired to the design's input, so the clock given reaches info.yaml.
+    const cellFile = join(dir, "cells", "inverter.cell.json");
+    const saved = JSON.parse(readFileSync(cellFile, "utf8"));
+    saved.layout.harness.connections[pdk.layout!.harnesses![saved.layout.harness.id]!.submission!.clockPin!] = Object.values(saved.layout.harness.connections)[0];
+    writeFileSync(cellFile, JSON.stringify(saved));
+    const server = await createMcpServer({ projectDir: dir, appLink: false, log: () => {} } as never);
+    const call = async (args: Record<string, unknown>) =>
+      ((await handleJsonRpc(server, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "build_tapeout_bundle", arguments: { cell: "inverter", ...args } } } as JsonRpcMessage)) as { result: { structuredContent?: { zip: string; files: string[] }; isError?: boolean; content: { text: string }[] } }).result;
+    for (const [args, why] of [
+      [{ uses: { "ua[7]": "nothing" } }, /ua\[7\] is not wired in the harness, so its description would go nowhere\..*Nothing was written\./],
+      [{ clockMHz: 0 }, /clockMHz is the clock's frequency in MHz, a number above 0/],
+      [{ clockMHz: -5 }, /clockMHz is the clock's frequency in MHz, a number above 0/],
+      [{ clockMHz: "fast" }, /clockMHz/],
+    ] as const) {
+      const r = await call(args);
+      assert.equal(r.isError, true, JSON.stringify(args));
+      assert.match(r.content[0].text, why);
+    }
+    assert.equal(existsSync(join(dir, "tapeout")), false, "a refused call writes nothing");
+    const ok = await call({ title: "Photo receiver", author: "A. Designer", uses: { [wired[0]]: "photodiode current in" }, clockMHz: 25 });
+    assert.ok(!ok.isError, ok.content[0].text);
+    const files = unpackZip(readFileSync(ok.structuredContent!.zip));
+    const info = new TextDecoder().decode(files["info.yaml"]);
+    assert.match(info, /title: +"Photo receiver"/);
+    assert.match(info, /author: +"A\. Designer"/);
+    assert.match(info, /clock_hz: +25000000\n/, "the clock given");
+    assert.match(new TextDecoder().decode(files["docs/info.md"]), new RegExp(`\\| ${wired[0].replace(/[[\]]/g, "\\$&")} \\| photodiode current in \\|`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -237,7 +237,12 @@ test("settings mistakes are caught with plain messages", () => {
   const { cell, env, vdd } = amplifier(ids[0]);
   const messages = (sim: SimSettings) => simProblems({ ...cell, sim }, env.pdk).map((p) => p.message);
   assert.deepEqual(messages(off), ["Turn on at least one analysis."]);
-  assert.match(messages({ ...off, ac: { ...defaultAc(""), on: true } }).join(), /AC: choose a source/);
+  assert.match(messages({ ...off, ac: { ...defaultAc(""), on: true } }).join(), /AC: choose a source: .*V1/);
+  // A cell with no source of its own (a parent of blocks) is told to add one, not to choose.
+  const bare = { ...cell, parts: cell.parts.filter((p) => !["vsource", "isource", "vdd", "port"].includes(p.kind)) };
+  assert.deepEqual(simProblems({ ...bare, sim: { ...off, ac: { ...defaultAc(""), on: true } } }, env.pdk).map((p) => p.message), [
+    "AC: the drawing has no source to choose. Add one with an AC value (a voltage or current source, ac: 1) to this cell; a source inside a block does not count.",
+  ]);
   assert.match(messages({ ...off, ac: defaultAc("V7") }).join(), /source V7 is not in the drawing\. Choose one of /);
   assert.match(messages({ ...off, noise: defaultNoise("", "V1") }).join(), /choose the output net/);
   assert.match(messages({ ...off, dc: { ...defaultDc("V1", vdd), step: 0 } }).join(), /step must be larger than zero/);

@@ -94,13 +94,28 @@ export function floorplanSummary(layout: LayoutCell): string {
   const devs = layout.devices.filter((d) => !d.id.includes("/"));
   if (!devs.length) return layout.refs?.length ? `${layout.refs.length} placed sub-cell${layout.refs.length > 1 ? "s" : ""}, no devices of its own` : "empty";
   const tol = 4 * layout.lambda;
-  const rows: { y: number; ids: string[]; kinds: Set<string> }[] = [];
-  for (const d of [...devs].sort((a, b) => (a.bbox.y1 + a.bbox.y2) - (b.bbox.y1 + b.bbox.y2))) {
-    const y = (d.bbox.y1 + d.bbox.y2) / 2;
-    const r = rows.find((x) => Math.abs(x.y - y) <= Math.max(tol, (d.bbox.y2 - d.bbox.y1) / 2));
-    if (r) r.ids.push(d.id), r.kinds.add(d.kind);
-    else rows.push({ y, ids: [d.id], kinds: new Set([d.kind]) });
-  }
+  // A device is in a row when it spans at least half the height of the shorter of the two (the
+  // generator lines a row up at its top, so a short resistor beside tall transistors is one row).
+  type Row = { y1: number; y2: number; ids: string[]; kinds: Set<string> };
+  const joins = (a: { y1: number; y2: number }, b: { y1: number; y2: number }) =>
+    Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) >= Math.max(0, Math.min(a.y2 - a.y1, b.y2 - b.y1) / 2 - tol);
+  // Rows are the connected groups of devices that join pairwise (a tall device joining two that do
+  // not join each other makes them one row), so the result does not depend on the devices' order.
+  const root = devs.map((_, k) => k);
+  const find = (k: number): number => (root[k] === k ? k : (root[k] = find(root[k])));
+  // Sorted by bottom edge, a device past another's top cannot join it (a join needs some overlap).
+  const up = devs.map((_, k) => k).sort((a, b) => devs[a].bbox.y1 - devs[b].bbox.y1);
+  for (let i = 0; i < up.length; i++)
+    for (let j = i + 1; j < up.length && devs[up[j]].bbox.y1 <= devs[up[i]].bbox.y2; j++)
+      if (joins(devs[up[i]].bbox, devs[up[j]].bbox)) root[find(up[i])] = find(up[j]);
+  const byRoot = new Map<number, Row>();
+  devs.forEach((d, k) => {
+    const r = byRoot.get(find(k));
+    if (!r) byRoot.set(find(k), { y1: d.bbox.y1, y2: d.bbox.y2, ids: [d.id], kinds: new Set([d.kind]) });
+    else r.ids.push(d.id), r.kinds.add(d.kind), (r.y1 = Math.min(r.y1, d.bbox.y1)), (r.y2 = Math.max(r.y2, d.bbox.y2));
+  });
+  const rows = [...byRoot.values()];
+  rows.sort((a, b) => a.y1 + a.y2 - (b.y1 + b.y2));
   const parts = [`${devs.length} device${devs.length > 1 ? "s" : ""} in ${rows.length} row${rows.length > 1 ? "s" : ""}`];
   if (rows.length >= 2) {
     const top = rows[rows.length - 1], bottom = rows[0];

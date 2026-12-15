@@ -185,6 +185,41 @@ test("[gf180mcu] fill keeps the package's clearance from the resistor marker (DP
   }
 });
 
+test("[ihp-sg13g2] fill keeps clear of the masks the package writes round its resistors and varactor (GFil.d, GFil.e, AFil.d)", () => {
+  // Poly fill kept 1.1 µm only from drawn Activ, Cont, pSD and NWell, so KLayout flagged GFil.d beside
+  // an rhigh resistor of a filled chip: its SalBlock and the pSD round it are masks the package writes.
+  const pdk = loadPdk("ihp-sg13g2");
+  assert.deepEqual(pdk.layout!.density!.POLY.fill!.keepoutMasks, { SalBlock: 1100, pSD: 1100, nBuLay: 1100 });
+  assert.deepEqual(pdk.layout!.density!.DIFF.fill!.keepoutMasks, { nBuLay: 1000 });
+  const gap = (a: { x1: number; y1: number; x2: number; y2: number }, b: typeof a) => Math.hypot(Math.max(0, a.x1 - b.x2, b.x1 - a.x2), Math.max(0, a.y1 - b.y2, b.y1 - a.y2));
+  const cases: [string, Record<string, string>, Record<string, number>, [string, string, number][]][] = [
+    ["rhigh", { p: "a", n: "b", b: "0" }, { w: 1.41, l: 15.9 }, [["POLY", "SalBlock", 1100], ["POLY", "pSD", 1100]]],
+    ["rppd", { p: "a", n: "b", b: "0" }, { w: 1, l: 8 }, [["POLY", "SalBlock", 1100], ["POLY", "pSD", 1100]]],
+    ["sg13_hv_svaricap", Object.fromEntries(Object.keys(pdk.devices.find((d) => d.id === "sg13_hv_svaricap")!.pins).map((p, i) => [p, `n${i}`])), {}, [["POLY", "nBuLay", 1100], ["DIFF", "nBuLay", 1000]]],
+  ];
+  for (const [device, conn, params, checks] of cases) {
+    const circuit = { format: "latchworks.circuit/0", name: "r", ground: "0", analyses: [], instances: [{ id: "X1", device, conn, params }] } as unknown as Circuit;
+    const layout = generateLayoutFromCell(circuit, { pdk });
+    // The fill grid is centred on the die: step the die across one fill pitch so the squares meet the
+    // masks at every phase, as they do on a chip (an rhigh core in a pad ring, 0.945 µm from its pSD).
+    const nearest = new Map<string, number>();
+    for (let k = 0; k < 10; k++) {
+      const area = die(layout), d = k * 500;
+      const r = addFill(layout, pdk, { area: { x1: area.x1 + d, y1: area.y1 + d, x2: area.x2 + d, y2: area.y2 + d } });
+      const masks = derivedMaskShapes(r.layout, pdk.layout!);
+      for (const [layer, mask] of checks) {
+        const marks = masks.filter((m) => m.name === mask).map((m) => m.box);
+        assert.ok(marks.length, `${device} carries ${mask}`);
+        const fill = r.layout.shapes.filter((s) => s.role === "fill" && s.layer === layer);
+        assert.ok(fill.length, `${device}: ${layer} is filled`);
+        const key = `${layer}/${mask}`;
+        nearest.set(key, Math.min(nearest.get(key) ?? Infinity, ...fill.flatMap((f) => marks.map((m) => gap(f, m)))));
+      }
+    }
+    for (const [layer, mask, least] of checks) assert.ok(nearest.get(`${layer}/${mask}`)! >= least, `${device}: ${layer} fill ${nearest.get(`${layer}/${mask}`)} nm from ${mask}, at least ${least}`);
+  }
+});
+
 test("density: a rule without a window is global; the package's global limits are checked over the whole die", () => {
   const area = { x1: 0, y1: 0, x2: 2_000_000, y2: 2_000_000 };
   assert.deepEqual(windowsOver(area, undefined), [area]);
