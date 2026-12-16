@@ -580,7 +580,9 @@ export function resolveInputFile(server: McpServer, requested: unknown, instead 
   if (!roots.length) throw new ToolError(`This server has no project folder to read from: ${instead}.`);
   const candidate = isAbsolute(requested) ? resolve(requested) : resolve(roots[0], requested);
   const real = deepestRealPath(candidate);
-  if (!roots.some((r) => isInsideOrEqual(r, candidate) && isInsideOrEqual(deepestRealPath(r), real))) {
+  // The path as given may be under the root as written or as resolved (a file listed from a folder
+  // already resolved: macOS's /var is /private/var); where it really leads must be under the real root.
+  if (!roots.some((r) => (isInsideOrEqual(r, candidate) || isInsideOrEqual(deepestRealPath(r), candidate)) && isInsideOrEqual(deepestRealPath(r), real))) {
     throw new ToolError(`${requested} is outside the project folder. Copy it into the project, or ${instead}.`);
   }
   return real;
