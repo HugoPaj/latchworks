@@ -11,6 +11,23 @@ root=$(cd "${2:-$1}" && pwd)
 
 # The libraries a file loads (otool -L without a library's own install name).
 deps() { local id; id=$(otool -D "$1" 2>/dev/null | tail -n +2 | head -1); otool -L "$1" | tail -n +2 | awk '{ print $1 }' | { grep -vxF "${id:-//none//}" || true; }; }
+# Where each library copied in came from, so a copy's @loader_path and @rpath names are found
+# where it was linked (Homebrew's suite-sparse loads @rpath/libsuitesparseconfig beside itself).
+origins=$(mktemp)
+trap 'rm -f "$origins"' EXIT
+origin() { awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' "$origins"; }
+# The file an @rpath/, @loader_path/ or @executable_path/ name of <file> points to where <file>
+# was built, or nothing.
+resolve() {
+  local f=$1 dep=$2 name dir r
+  name=$(basename "$dep")
+  dir=$(origin "$(basename "$f")"); dir=$(dirname "${dir:-$f}")
+  for r in $(otool -l "$f" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }') "$dir" "$(brew --prefix 2>/dev/null || true)/lib"; do
+    r=${r/#@loader_path/$dir}; r=${r/#@executable_path/$dir}
+    [ -f "$r/$name" ] && { echo "$r/$name"; return; }
+  done
+  return 0
+}
 machos() { find "$top" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.bundle' \) -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print; }
 
 for round in 1 2 3 4 5 6; do
@@ -22,11 +39,13 @@ for round in 1 2 3 4 5 6; do
       esac
       name=$(basename "$dep")
       if [ ! -f "$root/$name" ]; then
+        src=$dep
         case "$dep" in
-          @*) continue ;; # resolved below once the library is beside the others
+          @*) src=$(resolve "$f" "$dep"); [ -n "$src" ] || continue ;; # beside the others, or the check below says so
         esac
-        cp -L "$dep" "$root/$name"
+        cp -L "$src" "$root/$name"
         chmod u+w "$root/$name"
+        printf '%s\t%s\n' "$name" "$(cd "$(dirname "$src")" && pwd -P)/$(basename "$src")" >> "$origins"
         copied=1
       fi
       [ "$dep" = "@rpath/$name" ] || install_name_tool -change "$dep" "@rpath/$name" "$f" 2>/dev/null || true
@@ -59,5 +78,8 @@ while read -r f; do
     echo "^ $f still loads a library outside $top"
     bad=1
   fi
+  for name in $(deps "$f" | sed -n 's|^@rpath/||p'); do
+    [ -f "$root/$name" ] || { echo "$f loads @rpath/$name, which is not in $root"; bad=1; }
+  done
 done < <(machos)
 exit $bad
