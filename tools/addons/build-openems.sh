@@ -56,7 +56,7 @@ gen=()
 for d in fparser CSXCAD openEMS; do
   b="$work/build-$d"
   rm -rf "$b" && mkdir -p "$b"
-  cmake -S "$work/src/$d" -B "$b" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+  cmake -S "$work/src/$d" -B "$b" ${gen[@]+"${gen[@]}"} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
     -DCMAKE_PREFIX_PATH="$prefix" -DFPARSER_ROOT_DIR="$prefix" -DCSXCAD_ROOT_DIR="$prefix" -DWITH_MPI=0
   cmake --build "$b" -j "$JOBS"
   cmake --install "$b"

@@ -39,6 +39,14 @@ mkdir -p "$work/src"
 [ -d "$work/src/Trilinos/.git" ] || git clone -q --depth 1 --branch "$TRILINOS_BRANCH" https://github.com/trilinos/Trilinos.git "$work/src/Trilinos"
 [ -d "$work/src/Xyce/.git" ] || git clone -q --depth 1 --branch "Release-$XYCE_VERSION" https://github.com/Xyce/Xyce.git "$work/src/Xyce"
 
+# Trilinos 14.4's kokkos-kernels reads SPADDHandle::sort_option without declaring it; newer clang
+# (Apple clang 17) refuses that. Later kokkos-kernels declares it, as here.
+spadd="$work/src/Trilinos/packages/kokkos-kernels/sparse/src/KokkosSparse_spadd_handle.hpp"
+if [ -f "$spadd" ] && grep -q 'this->sort_option' "$spadd" && ! grep -q 'int sort_option' "$spadd"; then
+  perl -0pi -e 's/(\n  int get_sort_option\(\) \{ return this->sort_option; \}\n)/$1\n  int sort_option = -1;\n/' "$spadd"
+  grep -q 'int sort_option' "$spadd" || { echo "could not patch $spadd" >&2; exit 1; }
+fi
+
 prefix="$work/prefix"
 extra=()
 trilinos_extra=()

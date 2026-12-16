@@ -515,7 +515,10 @@ test("FastHenry is found as LATCHWORKS_FASTHENRY, else from its tool.json beside
   assert.equal(l.version, "3.0.1");
   assert.equal(l.program, join(dir, "bin", binName));
   assert.equal(bundledTool("openems", root), null, "openEMS is not bundled");
-  withEnv({ LATCHWORKS_SIGNOFF_TOOLS: root, LATCHWORKS_FASTHENRY: undefined, PATH: "" }, () => {
+  // No openEMS from the add-ons either (the add-on workflow runs this with openEMS installed).
+  const noAddons = join(root, "no-addons");
+  mkdirSync(noAddons);
+  withEnv({ LATCHWORKS_SIGNOFF_TOOLS: root, LATCHWORKS_FASTHENRY: undefined, LATCHWORKS_OPENEMS: undefined, LATCHWORKS_ADDONS: noAddons, PATH: "" }, () => {
     assert.equal(emToolLaunch("fasthenry")?.source, "bundled");
     const d = detectEmTools("");
     assert.equal(d.fasthenry.available, true);
