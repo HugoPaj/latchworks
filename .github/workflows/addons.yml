@@ -62,7 +62,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake git patchelf libboost-all-dev libhdf5-dev libtinyxml-dev zlib1g-dev
       - name: Build tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install cmake boost hdf5 tinyxml
+        # Homebrew no longer has TinyXML 1, so its 2.6.2 release (Debian's copy, pinned) is built as
+        # a static library with STL, as CSXCAD and openEMS compile against it.
+        run: |
+          brew install cmake boost hdf5
+          curl -fsSL -o "$RUNNER_TEMP/tinyxml.tar.gz" https://deb.debian.org/debian/pool/main/t/tinyxml/tinyxml_2.6.2.orig.tar.gz
+          echo "15bdfdcec58a7da30adc87ac2b078e4417dbe5392f3afb719f9ba6d062645593  $RUNNER_TEMP/tinyxml.tar.gz" | shasum -a 256 -c
+          tar xzf "$RUNNER_TEMP/tinyxml.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/tinyxml"
+          for f in tinyxml tinystr tinyxmlerror tinyxmlparser; do c++ -O2 -fPIC -DTIXML_USE_STL -c "$f.cpp"; done
+          ar rcs libtinyxml.a tinyxml.o tinystr.o tinyxmlerror.o tinyxmlparser.o
+          cp tinyxml.h tinystr.h "$(brew --prefix)/include/"
+          cp libtinyxml.a "$(brew --prefix)/lib/"
       - name: Build tools (Windows)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
