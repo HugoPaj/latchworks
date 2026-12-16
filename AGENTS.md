@@ -45,6 +45,7 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | Rust backend unit tests (run in CI) | `cd app/src-tauri && cargo test` |
 | App in a browser with a dev backend | `cd app && npm run backend` and `npm run dev` |
 | Desktop app | `cd app && npx tauri dev` |
+| README and website screenshots (needs `npm run dev` and `npm run backend`) | `cd app && node test/readme-screenshots.ts` |
 | MCP server executable (into app resources, Node 26) | `node tools/build-mcp.ts` |
 
 New unit suites must be added to the `test` script in `package.json`; CI runs exactly that.
