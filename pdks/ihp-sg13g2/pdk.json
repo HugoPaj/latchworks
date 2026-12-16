@@ -2040,6 +2040,14 @@
           }
         }
       }
+    },
+    "engines": {
+      "vacask": {
+        "unsupported": "VACASK 0.3.4 drops the .if blocks inside the package's MOSFET, MIM capacitor and diode subcircuits, so those devices vanish from the circuit."
+      },
+      "xyce": {
+        "unsupported": "its MOSFETs are PSP 103 models loaded as OSDI, which Xyce 7.9 cannot load."
+      }
     }
   },
   "rules": {

@@ -156,21 +156,24 @@ test("Xyce: a port keeps its AC stimulus outside S-parameter runs; .op prints; n
   assert.match(xyceSwitchModel(".model s sw vt=1 vh=0 ron=10 roff=1meg")!.line, /von=1\.001 voff=0\.999 ron=10 roff=1000000/);
 
   const b = adaptForXyce("* t\nB1 o 0 V = 2*u(v(a)-1)\nB2 p 0 V = ternary_fcn(v(a) > 1, 1, 0)\nB3 q 0 V = v(a)*2\nV1 a 0 1\n.op\n.end\n");
-  assert.match(b.netlist, /^B1 o 0 V = 2\*stp\(v\(a\)-1\)$/m);
+  // Braced: Xyce reads an unbraced expression only up to its first space.
+  assert.match(b.netlist, /^B1 o 0 V=\{2\*stp\(v\(a\)-1\)\}$/m);
+  assert.match(b.netlist, /^B2 p 0 V=\{ternary_fcn\(v\(a\) > 1, 1, 0\)\}$/m);
   assert.ok(b.warnings.some((w) => /B1: u\(\) → stp\(\) was rewritten/.test(w)));
   assert.ok(b.warnings.some((w) => /B2: ternary_fcn\(\) is ngspice-only/.test(w)));
   assert.ok(!b.warnings.some((w) => /B3/.test(w)));
   assert.equal(xyceBehavioralProblem("B9 a 0 I = v(a)/1k"), null);
 });
 
-test("VACASK: the AC phase is kept; .pz and elements it has no device for are reported", () => {
+test("VACASK: the AC phase is kept; .pz and elements its ngspice reader does not read are reported", () => {
   const r = adaptForVacask("* t\nV1 in 0 dc 0 ac 1 45\nV2 in2 0 dc 0 ac 2\nR1 in 0 1k\nS1 a 0 c 0 swm\nH1 b 0 V1 10\nK1 L1 L2 0.9\n.pz in 0 out 0 vol pz\n.ac dec 5 1 1k\n.end\n");
-  assert.match(r.netlist, /^V1 \(in 0\) vsource dc=0 mag=1 phase=45$/m);
-  assert.match(r.netlist, /^V2 \(in2 0\) vsource dc=0 mag=2$/m);
-  assert.ok(r.warnings.some((w) => /Pole-zero analysis \(\.pz\) is not available in VACASK/.test(w)));
-  assert.ok(r.warnings.some((w) => /Element S1 \(voltage-controlled switch\) has no VACASK equivalent/.test(w)));
-  assert.ok(r.warnings.some((w) => /Element H1 \(current-controlled voltage source\)/.test(w)));
-  assert.ok(r.warnings.some((w) => /Element K1 \(inductor coupling\)/.test(w)));
+  assert.match(r.netlist, /^V1 in 0 dc 0 ac 1 45$/m);
+  assert.match(r.netlist, /^V2 in2 0 dc 0 ac 2$/m);
+  assert.match(r.netlist, /^H1 b 0 V1 10$/m);
+  assert.ok(r.warnings.some((w) => /\.pz is not run on VACASK/.test(w)));
+  assert.ok(r.warnings.some((w) => /S1 \(voltage-controlled switch\) is not read/.test(w)));
+  assert.ok(r.warnings.some((w) => /K1 \(mutual inductance\) is not read/.test(w)));
+  assert.doesNotMatch(r.netlist, /^S1 |^K1 /m);
 });
 
 // ---------- DC islands ----------

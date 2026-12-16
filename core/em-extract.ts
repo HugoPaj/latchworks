@@ -178,10 +178,33 @@ export function emSolids(layout: LayoutCell, pdk: Pdk): Solid[] {
   return out;
 }
 
+/** Area of a simple polygon (shoelace), in the points' units squared. */
+function polygonArea(pts: [number, number][]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(a) / 2;
+}
+
+/** Perimeter of a polygon, in the points' units. */
+function polygonPerimeter(pts: [number, number][]): number {
+  let p = 0;
+  for (let i = 0; i < pts.length; i++) p += Math.hypot(pts[(i + 1) % pts.length][0] - pts[i][0], pts[(i + 1) % pts.length][1] - pts[i][1]);
+  return p;
+}
+
 /** Default ports: each pin at the end of a conductor's path, driven against ground. */
 function defaultPorts(layout: LayoutCell, pdk: Pdk, solver: EmSolver): EmPort[] {
+  if (solver === "fasthenry") return pinPairPorts(layout, pdk);
+  return extractRfParasitics(layout, pdk).ports.map((pin, i) => ({ name: `P${i + 1}`, plus: pin, minus: "ground" }));
+}
+
+/** A port between the two ends of each conductor (FastHenry's, and the field solvers' without an on-chip ground). */
+function pinPairPorts(layout: LayoutCell, pdk: Pdk): EmPort[] {
   const x = extractRfParasitics(layout, pdk);
-  if (solver === "fasthenry") {
+  {
     // Each conductor's ends: group the branches by the stops they share.
     const parent = new Map<string, string>();
     const find = (a: string): string => {
@@ -198,7 +221,6 @@ function defaultPorts(layout: LayoutCell, pdk: Pdk, solver: EmSolver): EmPort[] 
     for (const pins of groups.values()) for (const other of pins.slice(1)) ports.push({ name: `P${ports.length + 1}`, plus: pins[0], minus: other });
     return ports;
   }
-  return x.ports.map((pin, i) => ({ name: `P${i + 1}`, plus: pin, minus: "ground" }));
 }
 
 function pinOf(layout: LayoutCell, name: string): LayoutPin {
@@ -218,15 +240,13 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
   const notes: string[] = [];
   const stack = stackupOf(pdk);
   if (stack.generic) notes.push(`${pdk.manifest.name} has no layout.stackup: the deck uses generic heights and thicknesses. Add a stackup to the package for a trustworthy result.`);
-  const ports = opts.ports?.length ? opts.ports : defaultPorts(layout, pdk, solver);
+  let ports = opts.ports?.length ? opts.ports : defaultPorts(layout, pdk, solver);
   if (!ports.length) throw new Error(`${layout.name} has no ports for an EM run: no two pins share a conductor. Give the coil or line a pin at each end, or name the ports.`);
   for (const p of ports) {
     pinOf(layout, p.plus);
     if (p.minus !== "ground") pinOf(layout, p.minus);
   }
   const name = layout.name.replace(/[^A-Za-z0-9_]/g, "_") || "cell";
-  const n = ports.length;
-  const touchstone = `${name}.s${n}p`;
   const files: { name: string; content: string }[] = [];
   let command: string[];
   let output: string;
@@ -251,7 +271,38 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     const l = stackLayer(pdk, sh.layer, stack);
     return { layer: sh.layer, net: sh.net, x1: um(sh.x1), y1: um(sh.y1), x2: um(sh.x2), y2: um(sh.y2), z: l.zUm, t: l.thicknessUm };
   });
+  // With no on-chip ground, a port to ground would return through a contact on the silicon, whose
+  // spreading resistance (kilohms on a few-micron pad) leaves the port all but open: drive each
+  // conductor between its ends instead, as FastHenry does.
+  if (!opts.ports?.length && solver !== "fasthenry" && !groundShapes.length && ports.every((p) => p.minus === "ground")) {
+    const pairs = pinPairPorts(layout, pdk);
+    if (pairs.length) {
+      ports = pairs;
+      notes.push(`No on-chip ground: each port is between a conductor's two ends (${ports.map((p) => `${p.plus}→${p.minus}`).join(", ")}), as FastHenry's, since a port to a contact on the silicon would see kilohms of spreading resistance. Add a ground ring or a ground pin beside the device for ports to ground.`);
+    }
+  }
+  const n = ports.length;
+  const touchstone = `${name}.s${n}p`;
   const refNotes = new Set<string>();
+  /**
+   * The bottom of the conductor stack under a pin, µm: from the pin's layer down through every metal
+   * and via that touches the one above it over the port's footprint. A vertical port ends there, not
+   * on the pin's own layer, so it never runs through the pin's own vias and lower metal (which would
+   * short it).
+   */
+  const stackBottom = (x1: number, y1: number, x2: number, y2: number, zTop: number): number => {
+    let z = zTop;
+    for (;;) {
+      let next = z;
+      for (const s of solids) {
+        if (Math.abs(s.z + s.t - z) > 1e-6 || s.z >= z) continue;
+        const xs = s.points.map((q) => q[0]), ys = s.points.map((q) => q[1]);
+        if (Math.min(...xs) < x2 && Math.max(...xs) > x1 && Math.min(...ys) < y2 && Math.max(...ys) > y1) next = Math.min(next, s.z);
+      }
+      if (next === z) return z;
+      z = next;
+    }
+  };
   /**
    * A port's geometry, µm. Between two pins: a horizontal strip from one to the other. To ground: a
    * short lumped port from the nearest on-chip ground conductor to the pin (vertical when it lies
@@ -276,9 +327,10 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
         if (d < bd - 1e-9 || (Math.abs(d - bd) <= 1e-9 && dz < bz)) (best = g), (bd = d), (bz = dz);
       }
       if (!best) {
-        refNotes.add(`No on-chip ground conductor near ${p.plus}: its port returns to a contact on the silicon surface under it (z = 0), so the substrate is in its path. Add a ground ring or a ground pin beside the device for a cleaner reference.`);
         const pad = hw + Math.max(1, hw);
-        return { start: [ax - hw, ay - hw, 0], stop: [ax + hw, ay + hw, la.zUm], dir: "z", bridge: { start: [ax - pad, ay - pad, 0], stop: [ax + pad, ay + pad, 0] }, reference: "a contact on the silicon surface" };
+        const spreadK = kappaSub > 0 ? 1 / (4 * kappaSub * pad * 1e-6) / 1e3 : Infinity;
+        refNotes.add(`No on-chip ground conductor near ${p.plus}: its port returns to a contact on the silicon surface under it (z = 0), whose spreading resistance (${Number.isFinite(spreadK) ? `about ${spreadK.toPrecision(2)} kΩ` : "no limit on undoped silicon"}) is in series with the port, so it reads nearly open. Add a ground ring or a ground pin beside the device, or give a port between the pins.`);
+        return { start: [ax - hw, ay - hw, 0], stop: [ax + hw, ay + hw, stackBottom(ax - hw, ay - hw, ax + hw, ay + hw, la.zUm)], dir: "z", bridge: { start: [ax - pad, ay - pad, 0], stop: [ax + pad, ay + pad, 0] }, reference: "a contact on the silicon surface" };
       }
       const g = best;
       const reference = `${g.net ?? "the guard ring"} on ${LAYER[g.layer].label}`;
@@ -289,7 +341,7 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
         const cx0 = (ox1 + ox2) / 2, cy0 = (oy1 + oy2) / 2, h = Math.max(0.05, Math.min(hw, (ox2 - ox1) / 2, (oy2 - oy1) / 2));
         const below = g.z + g.t <= la.zUm;
         return below
-          ? { start: [cx0 - h, cy0 - h, g.z + g.t], stop: [cx0 + h, cy0 + h, la.zUm], dir: "z", reference }
+          ? { start: [cx0 - h, cy0 - h, g.z + g.t], stop: [cx0 + h, cy0 + h, Math.max(g.z + g.t, stackBottom(cx0 - h, cy0 - h, cx0 + h, cy0 + h, la.zUm))], dir: "z", reference }
           : { start: [cx0 - h, cy0 - h, g.z], stop: [cx0 + h, cy0 + h, la.zUm + la.thicknessUm], dir: "z", reference };
       }
       // Beside it: a horizontal port at the pin's height across the gap, along the axis the gap is widest.
@@ -505,10 +557,10 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     steps = deck.ports.map((p) => ({ tool: "openems" as const, args: [`${name}_p${p.number}.xml`, "--disable-dumps"] }));
     output = probeName(1, 1, "u");
     outputFiles = openEmsProbeFiles(n);
-    terminals.push(...ports.map((p) => p.plus));
+    for (const p of ports) for (const pin of [p.plus, p.minus]) if (pin !== "ground" && !terminals.includes(pin)) terminals.push(pin);
     notes.push(`openEMS runs ${n} deck${n === 1 ? "" : "s"} (${n === 1 ? "" : "one per excited port, "}${name}_p<k>.xml) on a ${deck.mesh.x.length - 1}×${deck.mesh.y.length - 1}×${deck.mesh.z.length - 1} mesh (${cells.toLocaleString("en-US")} cells); ${name}_openems.py builds the same structure in Python.`);
     if (cells > 20e6) notes.push(`The mesh has ${(cells / 1e6).toFixed(0)} million cells: the run needs several GB and hours. Raise the mesh step or cut the margin.`);
-    if (ports.some((p) => p.minus !== "ground")) notes.push("A port between two pins is a differential port: the S-parameters are between those ports, not each pin to ground.");
+    if (ports.some((p) => p.minus !== "ground")) notes.push("A port between two pins measures the impedance between them; the Touchstone file refers each pin to ground with that impedance floating between them, so it holds no path from a pin to ground.");
     notes.push(...refNotes);
     notes.push(`The substrate is lossy (${stack.substrate.resistivityOhmCm} Ω·cm) over a PEC backside.`);
     if (mixedZ0) notes.push(`The ports have their own reference impedances (${geom.map((g) => g.z0).join(", ")} Ω): each is measured against its own, and the Touchstone file is renormalised to ${zRef} Ω.`);
@@ -538,13 +590,22 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
     };
     const step = (fStopGhz - fStartGhz) / Math.max(1, points - 1);
     const conductivity = layers.map((l) => {
-      const own = solids.find((sd) => sd.layer === l)!;
-      // A metal's volume is cut out of the mesh, so its top and bottom faces are separate exterior
-      // skins sharing its current: each one a slab of half the thickness (Thickness is in mesh
-      // units, µm here), which gives the sheet resistance at DC and the skin effect above.
-      return LAYER[l]?.kind === "metal"
-        ? { Attributes: [layerAttr[l]], Conductivity: num(own.sigma), Permeability: 1.0, Thickness: num(own.t / 2), External: true }
-        : { Attributes: [layerAttr[l]], Conductivity: num(own.sigma), Permeability: 1.0 };
+      const own = solids.filter((sd) => sd.layer === l);
+      // A conductor's volume is cut out of the mesh, so its skin carries its current, each face with
+      // Palace's finite-thickness impedance (External doubles Thickness, in mesh units, µm here; a
+      // face's DC sheet conductance is then σ·Thickness). Thickness is set so the whole skin has the
+      // conductor's own DC conductance: a metal's current runs along its top, bottom and sides
+      // (skin 2A + P·t for area A and perimeter P), a via's up its sides (P per unit height). A bare
+      // half thickness would leave the sides as extra metal: about 20 % too little resistance on a
+      // trace five times as wide as it is thick.
+      const area = own.reduce((a, sd) => a + polygonArea(sd.points), 0);
+      const perim = own.reduce((a, sd) => a + polygonPerimeter(sd.points), 0);
+      const t = own[0].t;
+      const raw = LAYER[l]?.kind === "metal"
+        ? (2 * area + perim * t > 0 ? (area * t) / (2 * area + perim * t) : t / 2)
+        : (perim > 0 ? area / perim : t / 2);
+      const thickness = raw > 0 ? raw : t / 2;
+      return { Attributes: [layerAttr[l]], Conductivity: num(own[0].sigma), Permeability: 1.0, Thickness: num(thickness), External: true };
     });
     const config = {
       Problem: { Type: "Driven", Verbose: 2, Output: "postpro" },
@@ -655,6 +716,18 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "for faces in skins.values():",
       "    for f in faces:",
       "        count[f] = count.get(f, 0) + 1",
+      "# A port sheet's pieces inside a conductor (a port between two pins starts on their metal) leave with it.",
+      "def in_conductor(f):",
+      "    c = occ.getCenterOfMass(2, f)",
+      "    for v in removed:",
+      "        b = gmsh.model.getBoundingBox(3, v)",
+      "        if all(b[i] - 1e-9 <= c[i] <= b[i + 3] + 1e-9 for i in range(3)) and gmsh.model.isInside(3, v, list(c)) > 0:",
+      "            return True",
+      "    return False",
+      "port_faces = []",
+      "for k, (attr, _) in enumerate(ports):",
+      "    faces = [e[1] for e in out_map[n_d + n_m + n_b + k] if e[0] == 2]",
+      "    port_faces.append((attr, [f for f in faces if not in_conductor(f)]))",
       "gmsh.model.removeEntities([(3, v) for v in removed])",
       "for attr, faces in skins.items():",
       "    keep = sorted(f for f in faces if count[f] == 1)",
@@ -664,8 +737,7 @@ export function buildEmJob(layout: LayoutCell, pdk: Pdk, opts: EmJobOptions): Em
       "        gmsh.model.addPhysicalGroup(2, keep, attr)",
       "if sheets and not bridge_vols:",
       "    gmsh.model.addPhysicalGroup(2, sheets, g['portGroundAttribute'])",
-      "for k, (attr, _) in enumerate(ports):",
-      "    faces = [e[1] for e in out_map[n_d + n_m + n_b + k] if e[0] == 2]",
+      "for attr, faces in port_faces:",
       "    gmsh.model.addPhysicalGroup(2, faces, attr)",
       "outer = gmsh.model.getBoundary([(3, v) for i in range(n_d) for v in vol_of(i) if v not in removed], oriented=False)",
       "eps = 1e-6",

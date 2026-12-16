@@ -1,11 +1,15 @@
-name: Xyce harmonic balance
+name: Xyce
 
 # Builds a serial Xyce (tools/addons/build-xyce.sh: Trilinos, then Xyce, as the Xyce add-on is
-# built) and runs test/xyce-hb-engine.test.ts on it with LATCHWORKS_XYCE_REQUIRED=1: the .HB
-# decks Latchworks writes (driven single tone, two tones with IM3 and OIP3 against the closed
-# form, oscillator HB through HBOSC) and Xyce's own tables read back; and that Xyce has no
-# .HBNOISE. Runs when the simulator code changes, and by hand. The build is cached per Xyce and
-# Trilinos version, so later runs take minutes.
+# built) and runs the engine tests on it with LATCHWORKS_XYCE_REQUIRED=1:
+# - test/xyce-hb-engine.test.ts: the .HB decks Latchworks writes (driven single tone, two tones
+#   with IM3 and OIP3 against the closed form, oscillator HB through HBOSC) and Xyce's own tables
+#   read back; and that Xyce has no .HBNOISE;
+# - test/xyce-engine.test.ts: the operating point, AC, transient, DC sweep and noise under
+#   ngspice's names, SKY130's starter templates against ngspice (so setup installs ngspice and
+#   SKY130's models), and the packages Xyce cannot read refused.
+# Runs when the simulator code changes, and by hand. The build is cached per Xyce and Trilinos
+# version, so later runs take minutes.
 
 on:
   workflow_dispatch:
@@ -13,10 +17,12 @@ on:
     branches: [master]
     paths:
       - core/simulators.ts
+      - core/simulator-xyce.ts
       - core/simulators.json
       - core/harmonic-balance.ts
       - core/netlist.ts
       - test/xyce-hb-engine.test.ts
+      - test/xyce-engine.test.ts
       - tools/addons/build-xyce.sh
       - .github/workflows/xyce-verify.yml
 
@@ -25,7 +31,7 @@ env:
 
 jobs:
   hb:
-    name: Xyce ${{ github.event_name == 'workflow_dispatch' && 'build and ' || '' }}HB engine tests
+    name: Xyce ${{ github.event_name == 'workflow_dispatch' && 'build and ' || '' }}engine tests
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -44,8 +50,20 @@ jobs:
       - name: Build serial Xyce
         if: steps.cache.outputs.cache-hit != 'true'
         run: JOBS=4 bash tools/addons/build-xyce.sh "$RUNNER_TEMP/xyce-work" pack
-      - name: Harmonic balance on Xyce
+      - name: Cache ngspice and PDK models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/latchworks/engines
+            ~/.cache/latchworks/pdks
+          key: latchworks-xyce-verify-${{ hashFiles('tools/engines.lock.json', 'tools/setup.ts', 'pdks/sky130/**') }}
+      - name: Install ngspice and SKY130's models
+        run: node tools/setup.ts sky130 --skip-avt --skip-signoff-tools --skip-yosys
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+      - name: Xyce engine tests
         run: |
           prog=$(sed -n 's/.*"program": "\([^"]*\)".*/\1/p' pack/xyce/tool.json)
           "pack/xyce/$prog" -v
-          LATCHWORKS_XYCE="$PWD/pack/xyce/$prog" LATCHWORKS_XYCE_REQUIRED=1 node --test test/xyce-hb-engine.test.ts test/harmonic-balance.test.ts
+          LATCHWORKS_XYCE="$PWD/pack/xyce/$prog" LATCHWORKS_XYCE_REQUIRED=1 node --test test/xyce-hb-engine.test.ts test/xyce-engine.test.ts test/harmonic-balance.test.ts

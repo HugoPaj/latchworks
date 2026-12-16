@@ -13,7 +13,8 @@ import { fingerKey } from "../core/pdk.ts";
 import { COMMUNITY_PDK_PRESETS, mapCorner, mapSupply, matchDevice, migrateProjectPdk, presetJson, validateCustomPdk } from "../core/pdk-migrate.ts";
 import { findDevice, type Pdk } from "../core/pdk.ts";
 import { listPdkIds, loadPdk, pdksDir } from "../core/pdk-node.ts";
-import { adaptForVacask, adaptForXyce, buildHarmonicBalanceDirective, joinContinuations, listSimulators, runOnEngine, SIMULATORS, simulatorAdapter } from "../core/simulators.ts";
+import { adaptForVacask, adaptForXyce, buildHarmonicBalanceDirective, joinContinuations, listSimulators, normalizeVacaskRawPlots, runOnEngine, SIMULATORS, simulatorAdapter, vacaskAnalyses, vacaskEmbeddedFiles, type Plot } from "../core/simulators.ts";
+import { integrateDensity } from "../core/simulator-vacask.ts";
 import { simProblems } from "../core/model/analyses.ts";
 import { runChecks } from "../core/model/checks.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -93,10 +94,11 @@ test("Xyce adaptation: S-parameter ports and harmonic balance", () => {
   assert.ok(SIMULATORS.ngspice.adaptNetlist(nl, { hb: { tones: [1e9] } }).warnings.some((w) => /harmonic balance/i.test(w)));
 });
 
-test("VACASK adaptation: Spectre-style elements, subcircuits and a control block", () => {
+test("VACASK adaptation: the netlist rides in the deck as ngspice, read by VACASK's own reader; the analyses are native", () => {
   const nl = [
     "* vacask test",
     '.lib "{models}/models.lib" tt',
+    ".option scale=1.0u reltol=1e-4",
     ".temp 50",
     ".param wn=2",
     ".global vdd",
@@ -106,41 +108,86 @@ test("VACASK adaptation: Spectre-style elements, subcircuits and a control block
     ".ends inv",
     "Xu1 in out vdd inv w=2",
     "VV1 in 0 pulse(0 1.8 0 1e-10 1e-10 5e-9 1e-8)",
-    "Vsupply vdd 0 dc 1.8",
+    "Vsupply vdd 0 dc 1.8 pwl(0 0 1e-9 1.8)",
+    "VP1 rf 0 dc 0 ac 1 portnum 1 z0 50 sin(0 0.1 2400000000 0 0 0)",
+    "Bclamp lim 0 V = 0.9 + 0.9 * tanh(v(out) / 0.9)",
     "R1 out 0 1k",
     "C1 out 0 1e-15",
     ".ic v(out)=0",
+    ".nodeset v(in)=0.9",
+    ".save v(out)",
     ".op",
     ".tran 1e-12 2e-8 uic",
-    ".ac dec 10 1 1e9",
+    ".ac dec 10 1 10000000000",
+    ".noise v(out) VV1 dec 10 1 1e9",
+    ".dc VV1 0 1.8 0.1",
     ".end",
   ].join("\n");
   const { netlist, warnings, engine } = adaptForVacask(nl, { threads: 4 });
   assert.equal(engine, "vacask");
-  assert.match(netlist, /^ground 0$/m);
-  assert.match(netlist, /^global vdd$/m);
-  assert.match(netlist, /^include "\{models\}\/models\.lib" section=tt$/m);
-  assert.match(netlist, /^parameters wn=2$/m);
-  assert.match(netlist, /^subckt inv\(a y vdd\)$/m);
-  assert.match(netlist, /^ {2}parameters w=1$/m);
-  assert.match(netlist, /^XM2 \(y a 0 0\) nfet w=\(w\/2\) l=0\.15$/m);
-  assert.match(netlist, /^ends$/m);
-  assert.match(netlist, /^Xu1 \(in out vdd\) inv w=2$/m);
-  assert.match(netlist, /^VV1 \(in 0\) vsource type="pulse" val0=0 val1=1\.8 delay=0 rise=1e-10 fall=1e-10 width=5e-9 period=1e-8$/m);
-  assert.match(netlist, /^Vsupply \(vdd 0\) vsource dc=1\.8$/m);
-  assert.match(netlist, /^R1 \(out 0\) resistor r=1k$/m);
-  assert.match(netlist, /^C1 \(out 0\) capacitor c=1e-15$/m);
-  assert.match(netlist, /^control$/m);
-  assert.match(netlist, /^ {2}options temp=50 ic=\["out"; 0\]$/m);
-  assert.match(netlist, /^ {2}options nthreads=4$/m);
-  assert.match(netlist, /^ {2}analysis op1 op$/m);
-  assert.match(netlist, /^ {2}analysis tran2 tran step=1e-12 stop=2e-8 icmode="uic"$/m);
-  assert.match(netlist, /^ {2}analysis ac3 ac from=1 to=1e9 mode="dec" points=10$/m);
-  assert.match(netlist, /^endc$/m);
-  assert.ok(warnings.some((w) => /OSDI/.test(w)), "model libraries need OSDI models");
+  const [deck] = netlist.split("\nembed ");
+  assert.match(deck, /^ground 0$/m);
+  assert.match(deck, /^include "circuit\.spice" lang=ngspice$/m);
+  // VACASK ignores .option scale and wants commas and braces in its lists.
+  assert.match(deck, /^ {2}options rawfile="binary" scale=1\.0e-6 reltol=1e-4 temp=50$/m);
+  assert.match(deck, /^ {2}options nthreads=4$/m);
+  assert.match(deck, /^ {2}analysis op1 op nodeset=\{"in", 0\.9\}$/m);
+  assert.match(deck, /^ {2}analysis tran2 tran step=1e-12 stop=2e-8 icmode="uic" ic=\{"out", 0\}$/m);
+  // 1e10 written as an integer would wrap round in VACASK.
+  assert.match(deck, /^ {2}analysis ac3 ac from=1 to=1e\+10 mode="dec" points=10 nodeset=/m);
+  assert.match(deck, /^ {2}analysis noise4 noise out="out" in="vv1" from=1 to=1e9 mode="dec" points=10/m);
+  assert.match(deck, /^ {2}sweep s5 instance="vv1" parameter="dc" from=0 to=1\.8 step=0\.1\n {4}analysis dc5 op/m);
+  // A PWL source does not parse in VACASK's reader: native, with its DC level.
+  assert.match(deck, /^model vsource vsource$/m);
+  assert.match(deck, /^vsupply \(vdd 0\) vsource type="pwl" wave=\[0, 0, 1e-9, 1\.8\] dc=1\.8$/m);
+  const files = vacaskEmbeddedFiles(netlist);
+  assert.deepEqual(files.map((f) => f.name), ["circuit.spice"]);
+  const body = files[0].text;
+  // The circuit as written, for VACASK's ngspice reader.
+  for (const line of ['.lib "{models}/models.lib" tt', ".global vdd", ".subckt inv a y vdd params: w=1", "XM2 y a 0 0 nfet w={w/2} l=0.15", "Xu1 in out vdd inv w=2", "VV1 in 0 pulse(0 1.8 0 1e-10 1e-10 5e-9 1e-8)", "R1 out 0 1k"]) {
+    assert.ok(body.split("\n").includes(line), line);
+  }
+  // A port is its source behind Z0, the big integer in exponent form; a behavioural source braced.
+  assert.ok(body.includes("VP1 _vport_vp1 0 dc 0 ac 1 sin(0 0.1 2.4e+9 0 0 0)\nRVP1_z0 rf _vport_vp1 50"), body);
+  assert.match(body, /^Bclamp lim 0 V=\{0\.9 \+ 0\.9 \* tanh\(v\(out\) \/ 0\.9\)\}$/m);
+  // Nothing that is the deck's: no analyses, options, saves or the PWL source.
+  assert.doesNotMatch(body, /^\.(op|tran|ac|noise|dc|option|temp|ic|nodeset|save)\b/m);
+  assert.doesNotMatch(body, /^Vsupply/m);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(vacaskAnalyses(netlist).map((a) => `${a.name}:${a.kind}${a.sweeps ? `:${a.sweeps}` : ""}`), ["op1:op", "tran2:tran", "ac3:ac", "noise4:noise", "dc5:dc:v"]);
   // A real netlist from the netlister adapts without throwing.
   const real = adaptForVacask(inverterNetlist(first));
   assert.match(real.netlist, /analysis tran1 tran/);
+  // VACASK's operating point takes a pulse's first value, not its DC value: said when they differ.
+  assert.deepEqual(adaptForVacask("* p\nV1 a 0 dc 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 a 0 1k\n.op\n.end\n").warnings, []);
+  assert.deepEqual(adaptForVacask("* p\nV1 a 0 dc 900m pulse(0.9 1 0 1n 1n 5n 10n)\nR1 a 0 1k\n.op\n.end\n").warnings, []);
+  assert.match(adaptForVacask("* p\nV1 a 0 dc 900m pulse(0 1 0 1n 1n 5n 10n)\nR1 a 0 1k\n.op\n.end\n").warnings.join(), /sets V1 to its pulse's first value \(0\) at the operating point, not its DC value \(900m\)/);
+  assert.match(adaptForVacask("* p\nV1 a 0 dc 1 pulse(0 1 0 1n 1n 5n 10n)\nR1 a 0 1k\n.op\n.end\n").warnings.join(), /sets V1 to its pulse's first value \(0\) at the operating point, not its DC value \(1\)/);
+});
+
+test("VACASK's results under ngspice's names: voltages, branch currents, a DC sweep and noise as V/√Hz with its totals", () => {
+  const f = Float64Array.of(1, 10, 100);
+  const plot = (name: string, vars: string[], data: Float64Array[]): Plot => ({ title: "t", name, variables: vars.map((n) => ({ name: n, type: "notype" })), points: data[0].length, data });
+  const deck = adaptForVacask("* t\nV1 in 0 dc 0 ac 1\nR1 in out 1k\n.op\n.dc V1 0 1 0.5\n.noise v(out) V1 dec 1 1 100\n.end\n").netlist;
+  const out = normalizeVacaskRawPlots(
+    [
+      plot("Operating Point", ["in", "out", "x1:mid", "v1:flow(br)"], [Float64Array.of(1), Float64Array.of(0.5), Float64Array.of(0.2), Float64Array.of(-1e-3)]),
+      plot("Operating Point", ["s2", "out"], [Float64Array.of(0, 0.5, 1), Float64Array.of(0, 0.25, 0.5)]),
+      plot("Small-Signal Noise Analysis", ["frequency", "onoise", "gain", "n(r1)"], [f, Float64Array.of(16e-18, 16e-18, 16e-18), Float64Array.of(4, 4, 4), Float64Array.of(1, 1, 1)]),
+    ],
+    vacaskAnalyses(deck),
+  );
+  assert.deepEqual(out.map((p) => p.name), ["Operating Point", "DC transfer characteristic", "Noise Spectral Density Curves", "Integrated Noise"]);
+  assert.deepEqual(out[0].variables.map((v) => v.name), ["v(in)", "v(out)", "v(x1.mid)", "i(v1)"]);
+  assert.deepEqual(out[1].variables.map((v) => v.name), ["v(v-sweep)", "v(out)"]);
+  assert.deepEqual(out[2].variables.map((v) => v.name), ["frequency", "onoise_spectrum", "inoise_spectrum"]);
+  assert.ok(Math.abs(out[2].data[1][0] - 4e-9) < 1e-15, "onoise is the root of VACASK's power density");
+  assert.ok(Math.abs(out[2].data[2][0] - 2e-9) < 1e-15, "inoise divides by the power gain");
+  // A flat density over 1..100 Hz: total = √(S·99 Hz).
+  assert.ok(Math.abs(out[3].data[0][0] - Math.sqrt(16e-18 * 99)) < 1e-15, String(out[3].data[0][0]));
+  assert.deepEqual(out[3].variables.map((v) => v.name), ["v(onoise_total)", "v(inoise_total)"]);
+  // The power-law integration is exact for a 1/f density.
+  assert.ok(Math.abs(integrateDensity(Float64Array.of(1, 10, 100), Float64Array.of(1, 0.1, 0.01)) - Math.log(100)) < 1e-12);
 });
 
 test("continuation lines are joined before adapting", () => {

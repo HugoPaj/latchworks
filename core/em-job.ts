@@ -688,7 +688,12 @@ function readOpenEmsRun(job: EmJob, run: EmRun, base: Omit<EmReport, "ok" | "sta
     const z = s.map((m) => sToZ(m, z0s));
     const mixed = z0s.some((v) => v !== job.z0);
     if (mixed) comments.push(`measured against ${z0s.join(", ")} ohm per port, renormalised to ${job.z0} ohm`);
-    const touchstone: TouchstoneData = { version: "1.1", ports: ports.length, parameter: "S", z0: job.z0, freq: freqs, matrix: mixed ? z.map((m) => zToS(m, job.z0)) : s, comments, freqUnit: "GHZ", format: "RI" };
+    // A port between two pins: the network between the pins, each referred to ground, as FastHenry's.
+    const floating = job.ports.some((p) => p.minus !== "ground");
+    const terminals = [...new Set([...job.terminals, ...job.ports.flatMap((p) => [p.plus, p.minus])].filter((t) => t !== "ground"))];
+    if (floating) comments.push(...terminals.map((t, i) => `network port ${i + 1}: pin ${t}, referred to ground`));
+    const matrix = floating ? z.map((m, i) => admittanceToS(terminalAdmittance(m, job.ports, terminals, freqs[i]), job.z0)) : mixed ? z.map((m) => zToS(m, job.z0)) : s;
+    const touchstone: TouchstoneData = { version: "1.1", ports: floating ? terminals.length : ports.length, parameter: "S", z0: job.z0, freq: freqs, matrix, comments, freqUnit: "GHZ", format: "RI" };
     const portResults: EmPortResult[] = job.ports.map((p, k) => {
       const pts = freqs.map((f, i) => {
         const zk = z[i][k][k];
@@ -720,7 +725,7 @@ function readOpenEmsRun(job: EmJob, run: EmRun, base: Omit<EmReport, "ok" | "sta
       }
     }
     const mag = (v: Complex) => Math.hypot(v.re, v.im);
-    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(touchstone.matrix[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, ${p.peakQGhz >= freqs[freqs.length - 1] ? "Q rising at the sweep's end:" : "Q peak"} ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
+    const lines = portResults.map((p, k) => `${p.name} (${p.plus}): |S${k + 1}${k + 1}| ${mag(s[0][k][k]).toFixed(3)} at ${fmtGhz(freqs[0])}, L ${p.lNh.toFixed(3)} nH, ${p.peakQGhz >= freqs[freqs.length - 1] ? "Q rising at the sweep's end:" : "Q peak"} ${Number.isFinite(p.peakQ) ? p.peakQ.toFixed(1) : "∞"} at ${fmtGhz(p.peakQGhz)}${p.singleEnded?.srfGhz ? `, SRF ${p.singleEnded.srfGhz.toFixed(2)} GHz` : ""}`);
     const summary = `openEMS solved ${job.cell}: ${lines.join("; ")}. ${touchstone.ports}-port network, ${pass.passive ? "passive" : `NOT passive (|S| up to ${pass.maxSigma.toFixed(4)})`}.`;
     return {
       ...base, ok: pass.passive, status: pass.passive ? "ok" : "failed", summary, ports: portResults, substrateCFf: {}, touchstone, touchstoneText, touchstoneName: name, maxSigma: pass.maxSigma, passive: pass.passive,

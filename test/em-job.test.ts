@@ -124,11 +124,17 @@ test("a FastHenry job is files, one step, Zc.mat back, its pins and their substr
   const inp = buildEmJob(spiralInductorCell(ihp, {}).layout, ihp, { solver: "fasthenry" }).files[0].content;
   const sigmas = [...inp.matchAll(/sigma=([\d.e+-]+)/g)].map((m) => Number(m[1]));
   assert.ok(Math.min(...sigmas) < Math.max(...sigmas) / 5, `via links: ${[...new Set(sigmas)].join(", ")}`);
-  // openEMS runs its own XML, one run per excited port; Palace decks run by hand.
-  const oe = buildEmJob(spiralInductorCell(ihp, {}).layout, ihp, { solver: "openems" });
+  // openEMS runs its own XML, one run per excited port; Palace decks run by hand. With a ground
+  // ring, a port from each pin to it; with none, one port across the coil, as FastHenry's.
+  const oe = buildEmJob(spiralInductorCell(ihp, { guardRing: true }).layout, ihp, { solver: "openems" });
   assert.equal(oe.runnable, true);
   assert.deepEqual(oe.steps.map((s) => s.tool), ["openems", "openems"]);
   assert.deepEqual(oe.outputs, openEmsProbeFiles(2));
+  const bare = buildEmJob(spiralInductorCell(ihp, {}).layout, ihp, { solver: "openems" });
+  assert.deepEqual(bare.ports.map((p) => [p.plus, p.minus]), [["p", "n"]]);
+  assert.deepEqual(bare.terminals, ["p", "n"]);
+  assert.deepEqual(bare.outputs, openEmsProbeFiles(1));
+  assert.ok(bare.notes.some((n) => /No on-chip ground: each port is between a conductor's two ends \(p→n\)/.test(n)), bare.notes.join("\n"));
   assert.equal(buildEmJob(spiralInductorCell(ihp, {}).layout, ihp, { solver: "palace" }).runnable, false);
 });
 
@@ -137,7 +143,7 @@ test("a FastHenry job is files, one step, Zc.mat back, its pins and their substr
 test("an openEMS job is CSXCAD XML openEMS runs itself: one file per excited port, metals as thick polygons, lumped ports, probes", () => {
   for (const id of ["sky130", "gf180mcu", "ihp-sg13g2"]) {
     const pdk = loadPdk(id);
-    const sp = spiralInductorCell(pdk, {}).layout;
+    const sp = spiralInductorCell(pdk, { guardRing: true }).layout;
     const job = buildEmJob(sp, pdk, { solver: "openems", fStartGhz: 1, fStopGhz: 20, points: 41 });
     assert.equal(job.points, 41);
     const xmls = job.files.filter((f) => f.name.endsWith(".xml"));
@@ -196,7 +202,7 @@ function thruProbes(gamma: number, delay: number, z0 = 50): Record<string, strin
 
 test("readEmRun on openEMS probes: a matched thru gives |S11| ≪ 0.05 and |S21| ≈ 1, passive and reciprocal; a reflection reads back as Γ·e^{−jωδ}", () => {
   const pdk = loadPdk("ihp-sg13g2");
-  const job = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "openems", fStartGhz: 1, fStopGhz: 10, points: 10 });
+  const job = buildEmJob(spiralInductorCell(pdk, { guardRing: true }).layout, pdk, { solver: "openems", fStartGhz: 1, fStopGhz: 10, points: 10 });
   const run = (outputs: Record<string, string>): EmRun => ({ steps: job.steps.map(() => ({ tool: "openems", code: 0, stdout: "RunFDTD: end-criteria of -50dB reached", stderr: "" })), outputs });
   const thru = readEmRun(job, run(thruProbes(0, 50e-12)));
   assert.equal(thru.status, "ok", thru.summary);
@@ -232,18 +238,43 @@ test("readEmRun on openEMS probes: a matched thru gives |S11| ≪ 0.05 and |S21|
   assert.ok(bad.fix);
 });
 
+test("readEmRun on a port between two pins: the network between the pins, each referred to ground", () => {
+  const pdk = loadPdk("ihp-sg13g2");
+  const job = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "openems", fStartGhz: 1, fStopGhz: 10, points: 10 });
+  // The port sees 100 Ω (Γ = 1/3 against 50 Ω, no delay): a 100 Ω series element between p and n.
+  const dt = 1e-12, t0 = 100e-12, tau = 20e-12, gamma = 1 / 3;
+  const file = (k: number) => ["% t/s\tvalue", ...Array.from({ length: 2000 }, (_, i) => `${(i * dt).toExponential(9)}\t${(k * Math.exp(-(((i * dt - t0) / tau) ** 2))).toExponential(12)}`)].join("\n");
+  const r = readEmRun(job, { steps: job.steps.map(() => ({ tool: "openems", code: 0, stdout: "", stderr: "" })), outputs: { [probeName(1, 1, "u")]: file(1 + gamma), [probeName(1, 1, "i")]: file((1 - gamma) / 50) } });
+  assert.equal(r.status, "ok", r.summary);
+  assert.equal(r.touchstone!.ports, 2);
+  assert.equal(r.touchstoneName, `${job.cell.replace(/[^A-Za-z0-9_]/g, "_")}_openems.s2p`);
+  assert.ok(Math.abs(r.ports[0].rOhm - 100) < 0.5, `R ${r.ports[0].rOhm}`);
+  for (const m of r.touchstone!.matrix) {
+    for (const [i, j, want] of [[0, 0, 0.5], [1, 1, 0.5], [1, 0, 0.5], [0, 1, 0.5]] as const) {
+      assert.ok(Math.abs(m[i][j].re - want) < 5e-3 && Math.abs(m[i][j].im) < 5e-3, `S${i + 1}${j + 1} ${JSON.stringify(m[i][j])}`);
+    }
+  }
+  assert.ok(r.touchstone!.comments!.some((c) => /network port 2: pin n, referred to ground/.test(c)));
+  // Even if a job's terminals list omits a port's minus pin (or is empty), both pins become network ports.
+  const stale = readEmRun({ ...job, terminals: ["p"] }, { steps: job.steps.map(() => ({ tool: "openems", code: 0, stdout: "", stderr: "" })), outputs: { [probeName(1, 1, "u")]: file(1 + gamma), [probeName(1, 1, "i")]: file((1 - gamma) / 50) } });
+  assert.equal(stale.status, "ok", stale.summary);
+  assert.equal(stale.touchstone!.ports, 2);
+});
+
 test("openEMS and Palace ports to ground end on the chip: on the nearest on-chip ground, else on a contact at the silicon surface, never down through the wafer", () => {
   const pdk = loadPdk("ihp-sg13g2");
   const zOf = (x: string) => [...x.matchAll(/<LumpedElement [^]*?<\/LumpedElement>/g)].flatMap((m) => [...m[0].matchAll(/ Z="(-?[\d.e+-]+)"/g)].map((z) => Number(z[1])));
-  // No ground conductor: from z = 0 (a contact pad on the surface) up to the pin, and the deck says so.
-  const bare = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "openems" });
+  // No ground conductor, ports to ground asked for: from z = 0 (a contact pad on the surface) up to
+  // the pin, and the deck says why that reads nearly open.
+  const toGround = [{ name: "P1", plus: "p", minus: "ground" }, { name: "P2", plus: "n", minus: "ground" }];
+  const bare = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "openems", ports: toGround });
   const x = bare.files.find((f) => f.name.endsWith("_p1.xml"))!.content;
   const zs = zOf(x);
   assert.equal(zs.length, 4);
   assert.ok(zs.every((z) => z >= 0), `port z ${zs}`);
   assert.ok(zs.includes(0));
   assert.match(x, /<Metal Name="port_ground"><Primitives><Box Priority="\d+"><P1 [^>]*Z="0"\/><P2 [^>]*Z="0"\/>/, "a contact pad on the surface");
-  assert.ok(bare.notes.some((n) => /contact on the silicon surface/.test(n)));
+  assert.ok(bare.notes.some((n) => /contact on the silicon surface .*spreading resistance \(about [\d.]+ kΩ\)/.test(n)), bare.notes.join("\n"));
   // A guard ring under the pins: the port runs from the ring to the pin.
   const ring = buildEmJob(spiralInductorCell(pdk, { guardRing: true }).layout, pdk, { solver: "openems" });
   const xr = ring.files.find((f) => f.name.endsWith("_p1.xml"))!.content;
@@ -252,12 +283,33 @@ test("openEMS and Palace ports to ground end on the chip: on the nearest on-chip
   assert.ok(ring.notes.some((n) => /on-chip ground \(gnd/.test(n)));
   assert.ok(!ring.notes.some((n) => /contact on the silicon/.test(n)));
   // Palace: the ports' boxes too, and the python of both.
-  const pal = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "palace" });
+  const pal = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "palace", ports: toGround });
   const geo = JSON.parse(pal.files.find((f) => f.name === "geometry.json")!.content);
   for (const g of geo.ports) assert.ok(g.start[2] >= 0 && g.stop[2] >= 0, JSON.stringify(g));
   const py = bare.files.find((f) => f.name.endsWith("_openems.py"))!.content;
   for (const m of py.matchAll(/dict\(name="[^"]+", z0=[\d.]+, start=\[([^\]]+)\], stop=\[([^\]]+)\]/g)) {
     assert.ok(Number(m[1].split(",")[2]) >= 0 && Number(m[2].split(",")[2]) >= 0, m[0]);
+  }
+});
+
+test("a vertical port ends on the bottom of its pin's own stack, never running through the pin's vias and lower metal", () => {
+  for (const id of ["sky130", "gf180mcu", "ihp-sg13g2"]) {
+    const pdk = loadPdk(id);
+    {
+      // openEMS takes the same port geometry (portGeom), so Palace's geometry.json stands for both.
+      const job = buildEmJob(spiralInductorCell(pdk, {}).layout, pdk, { solver: "palace", ports: [{ name: "P1", plus: "p", minus: "ground" }, { name: "P2", plus: "n", minus: "ground" }] });
+      const geo = JSON.parse(job.files.find((f) => f.name === "geometry.json")!.content) as { ports: { name: string; start: number[]; stop: number[]; dir: string }[]; solids: { zUm: number; thicknessUm: number; points: [number, number][] }[] };
+      for (const p of geo.ports.filter((q) => q.dir === "z")) {
+        const [x1, x2] = [Math.min(p.start[0], p.stop[0]), Math.max(p.start[0], p.stop[0])];
+        const [y1, y2] = [Math.min(p.start[1], p.stop[1]), Math.max(p.start[1], p.stop[1])];
+        const [z1, z2] = [Math.min(p.start[2], p.stop[2]), Math.max(p.start[2], p.stop[2])];
+        const through = geo.solids.filter((s) => {
+          const xs = s.points.map((q) => q[0]), ys = s.points.map((q) => q[1]);
+          return Math.min(...xs) < x2 && Math.max(...xs) > x1 && Math.min(...ys) < y2 && Math.max(...ys) > y1 && s.zUm < z2 - 1e-6 && s.zUm + s.thicknessUm > z1 + 1e-6;
+        });
+        assert.deepEqual(through, [], `${id} ${p.name} runs through metal`);
+      }
+    }
   }
 });
 
@@ -273,16 +325,28 @@ test("Palace models every metal and via by its conductivity and thickness, not a
     const metalAttrs = new Set<number>(geo.solids.map((s: { attribute: number }) => s.attribute));
     for (const a of metalAttrs) assert.ok(cond.some((c) => c.Attributes.includes(a)), `${id}: attribute ${a} has a conductivity`);
     assert.ok(!cfg.Boundaries.PEC.Attributes.some((a: number) => metalAttrs.has(a)), `${id}: no metal is PEC`);
-    for (const s of geo.solids as { layer: string; attribute: number; thicknessUm: number; conductivitySm: number }[]) {
+    type S = { layer: string; attribute: number; thicknessUm: number; conductivitySm: number; points: [number, number][] };
+    const area = (p: [number, number][]) => Math.abs(p.reduce((a, [x, y], i) => a + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0)) / 2;
+    const perim = (p: [number, number][]) => p.reduce((a, [x, y], i) => a + Math.hypot(p[(i + 1) % p.length][0] - x, p[(i + 1) % p.length][1] - y), 0);
+    for (const s of geo.solids as S[]) {
       const c = cond.find((q) => q.Attributes.includes(s.attribute))!;
       assert.ok(Math.abs(c.Conductivity / s.conductivitySm - 1) < 1e-3);
       const own = st.layers[s.layer as keyof typeof st.layers];
-      if (own && c.Thickness !== undefined) {
-        assert.ok(Math.abs(c.Thickness - s.thicknessUm / 2) < 1e-6 && c.External === true, `${id} ${s.layer}: ${JSON.stringify(c)}`);
-        assert.ok(Math.abs(c.Conductivity / own.conductivitySm - 1) < 1e-3, `${id} ${s.layer}: from the stackup`);
-      }
+      if (own) assert.ok(Math.abs(c.Conductivity / own.conductivitySm - 1) < 1e-3, `${id} ${s.layer}: from the stackup`);
     }
-    assert.ok(cond.some((c) => c.Thickness !== undefined), `${id}: the metals carry their thickness`);
+    // Every face of the skin conducts σ·Thickness per square at DC (External doubles Thickness in
+    // Palace's finite-thickness impedance), so the skin's DC conductance is the conductor's: a metal
+    // along its top, bottom and sides (2A + P·t of skin for A·t of cross-section per unit length), a
+    // via up its sides (P against A).
+    for (const c of cond) {
+      const layer = (geo.solids as S[]).filter((s) => s.attribute === c.Attributes[0]);
+      const a = layer.reduce((x, s) => x + area(s.points), 0), p = layer.reduce((x, s) => x + perim(s.points), 0), t = layer[0].thicknessUm;
+      assert.equal(c.External, true, `${id} ${layer[0].layer}`);
+      const metal = stackupOf(pdk).layers[layer[0].layer as keyof typeof st.layers] !== undefined;
+      const [skin, section] = metal ? [2 * a + p * t, a * t] : [p, a];
+      assert.ok(Math.abs((c.Thickness! * skin) / section - 1) < 1e-6, `${id} ${layer[0].layer}: Thickness ${c.Thickness} against ${section / skin}`);
+      if (metal) assert.ok(c.Thickness! < t / 2 && c.Thickness! > t / 4, `${id} ${layer[0].layer}: near half the thickness on a trace wider than it is thick`);
+    }
     assert.ok(job.notes.some((n) => /finite-conductivity/.test(n)));
   }
 });

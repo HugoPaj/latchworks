@@ -1,0 +1,56 @@
+name: VACASK
+
+# Installs VACASK 0.3.4 (the release's Ubuntu package, pinned by its SHA-256) and runs
+# test/vacask-engine.test.ts on it with LATCHWORKS_VACASK_REQUIRED=1: the deck Latchworks writes
+# (core/simulator-vacask.ts: the ngspice netlist for VACASK's own reader, the analyses native), the
+# faults of that reader it works round, and SKY130's and GF180MCU's starter templates against
+# ngspice (so setup installs ngspice and both packages' models). Runs when the VACASK code changes,
+# and by hand.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - core/simulators.ts
+      - core/simulator-vacask.ts
+      - core/simulators.json
+      - core/netlist.ts
+      - test/vacask-engine.test.ts
+      - .github/workflows/vacask-verify.yml
+
+env:
+  VACASK_DEB: https://codeberg.org/arpadbuermen/VACASK/releases/download/_0.3.4/vacask_0.3.4_amd64.deb
+  VACASK_SHA256: 211cf53dbdd94af38240052f64ed376d5b011ffa3a2d83fa1cd449971038d817
+
+jobs:
+  engine:
+    name: VACASK engine tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install VACASK
+        run: |
+          curl -sSLf --retry 3 -o "$RUNNER_TEMP/vacask.deb" "$VACASK_DEB"
+          echo "$VACASK_SHA256  $RUNNER_TEMP/vacask.deb" | sha256sum -c -
+          sudo apt-get update
+          sudo apt-get install -y "$RUNNER_TEMP/vacask.deb"
+          vacask --version
+      - name: Cache ngspice and PDK models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/latchworks/engines
+            ~/.cache/latchworks/pdks
+          key: latchworks-vacask-verify-${{ hashFiles('tools/engines.lock.json', 'tools/setup.ts', 'pdks/sky130/**', 'pdks/gf180mcu/**') }}
+      - name: Install ngspice and the SKY130 and GF180MCU models
+        run: node tools/setup.ts sky130 gf180mcu --skip-avt --skip-signoff-tools --skip-yosys
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+      - name: VACASK engine tests
+        run: LATCHWORKS_VACASK_REQUIRED=1 node --test test/vacask-engine.test.ts test/differentiators.test.ts

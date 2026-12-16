@@ -174,7 +174,8 @@ pub fn simulate_xyce(root: &Path, pdk_id: &str, netlist: &str, job: Option<&str>
 /// Xyce's arguments: `-r out.raw` except for .HB and .LIN runs, which Xyce stops on
 /// ("-r and -a outputs are not supported for ... .HB, .LIN", OutputMgr::prepareOutput).
 pub fn xyce_args(netlist: &str) -> Vec<&'static str> {
-    if xyce_has(netlist, ".hb") || xyce_has(netlist, ".lin") {
+    // .HB and .LIN refuse -r; with .NOISE, -r takes the noise table into the raw file in place of .NOISE.prn.
+    if xyce_has(netlist, ".hb") || xyce_has(netlist, ".lin") || xyce_has(netlist, ".noise") {
         vec!["circuit.cir"]
     } else {
         vec!["-r", "out.raw", "circuit.cir"]
@@ -264,18 +265,39 @@ pub fn vacask_info() -> Value {
     json!({ "available": true, "command": exe.to_string_lossy(), "version": version })
 }
 
-pub(super) fn extract_vacask_analysis_name(netlist: &str) -> String {
-    for line in netlist.lines() {
-        let mut parts = line.split_whitespace();
-        if parts.next() == Some("analysis") {
-            if let Some(name) = parts.next() {
-                if plain_name(name) {
-                    return name.to_string();
-                }
-            }
+/// The deck's analyses in order (`analysis <name> <kind>`), each written by VACASK as `<name>.raw`.
+pub(super) fn vacask_analysis_names(netlist: &str) -> Vec<String> {
+    netlist
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            (parts.next() == Some("analysis")).then(|| parts.next()).flatten().filter(|n| plain_name(n)).map(str::to_string)
+        })
+        .collect()
+}
+
+/// The files the deck carries in `embed "<name>" <<<FILE ... >>>FILE` blocks (core/simulator-vacask.ts:
+/// the ngspice netlist it includes), written beside it: VACASK reads its includes before it would
+/// extract them itself.
+pub(super) fn write_vacask_embedded(dir: &Path, netlist: &str) -> Result<(), String> {
+    let mut lines = netlist.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.trim_end().strip_prefix("embed \"") else { continue };
+        let Some((name, tail)) = rest.split_once('"') else { continue };
+        if tail.trim() != "<<<FILE" || name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) || name.starts_with('.') {
+            continue;
         }
+        let mut text = String::new();
+        for l in lines.by_ref() {
+            if l.trim_end() == ">>>FILE" {
+                break;
+            }
+            text.push_str(l);
+            text.push('\n');
+        }
+        fs::write(dir.join(name), text).map_err(|e| format!("Could not write {name}: {e}"))?;
     }
-    "op1".to_string()
+    Ok(())
 }
 
 /// Runs a VACASK netlist (adapted in the UI or caller) using the user's VACASK binary.
@@ -304,6 +326,7 @@ pub fn simulate_vacask(root: &Path, pdk_id: &str, netlist: &str, job: Option<&st
 
 pub(super) fn run_vacask(dir: &Path, exe: &Path, netlist: &str, job: &Job) -> Result<(Vec<u8>, bool), Vec<u8>> {
     fs::write(dir.join("circuit.cir"), netlist).map_err(|e| fail(format!("Could not write the netlist: {e}"), ""))?;
+    write_vacask_embedded(dir, netlist).map_err(|e| fail(e, ""))?;
     let log_file = fs::File::create(dir.join("out.log")).map_err(|e| fail(format!("Could not write the log: {e}"), ""))?;
     let log_err = log_file.try_clone().map_err(|e| fail(format!("Could not write the log: {e}"), ""))?;
     let mut cmd = Command::new(exe);
@@ -319,23 +342,19 @@ pub(super) fn run_vacask(dir: &Path, exe: &Path, netlist: &str, job: &Job) -> Re
     if !status.success() {
         return Err(fail(format!("VACASK failed ({status})"), log));
     }
-    let expected = dir.join(format!("{}.raw", extract_vacask_analysis_name(netlist)));
-    let raw_file = if expected.is_file() {
-        expected
-    } else {
-        fs::read_dir(dir)
-            .ok()
-            .and_then(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.extension().and_then(|e| e.to_str()) == Some("raw") && p.is_file())
-            })
-            .unwrap_or(expected)
-    };
-    if !raw_file.is_file() {
-        return Err(fail("VACASK wrote no results. Check its log for the reason.", log));
+    // One raw file per analysis: joined in the deck's order into one file of several plots, as
+    // ngspice writes them (the window renames them to ngspice's names, normalizeVacaskPlots).
+    let mut joined = Vec::new();
+    for name in vacask_analysis_names(netlist) {
+        if let Ok(bytes) = fs::read(dir.join(format!("{name}.raw"))) {
+            joined.extend_from_slice(&bytes);
+        }
     }
+    if joined.is_empty() {
+        return Err(fail("VACASK finished without results: an analysis failed. Its log says which, and why.", log));
+    }
+    let raw_file = dir.join("results.raw");
+    fs::write(&raw_file, &joined).map_err(|e| fail(format!("Could not join the results: {e}"), log.clone()))?;
     result_frame(dir, &raw_file, log.clone(), seconds, false, eager_bytes()).map_err(|e| fail(e, log))
 }
 

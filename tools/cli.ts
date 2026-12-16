@@ -189,7 +189,8 @@ export async function runPlannedHeadless(planned: { netlist: string; stability?:
     warnings.push(...out.warnings);
     if (!out.ok) {
       const err = new Error(out.install ?? out.message) as Error & { log?: string; install?: boolean };
-      err.log = out.log;
+      // A run refused before it started has no log, and its message is the whole story.
+      if (out.log) err.log = out.log;
       err.install = !!out.install;
       throw err;
     }

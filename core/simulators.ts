@@ -7,6 +7,8 @@
 
 import { parseXyceHbFd, parseXyceHbTd, xyceHeaderColumns } from "./harmonic-balance.ts";
 import { parseEng } from "./format.ts";
+import { normalizeXyceRawPlots, xyceAnalysisNetlists, xyceAnalysisOf, xyceNoisePlots } from "./simulator-xyce.ts";
+import { adaptForVacask, bracedBehavioural, normalizeVacaskRawPlots, vacaskAnalyses, vacaskEmbeddedFiles } from "./simulator-vacask.ts";
 import type { Pdk } from "./pdk.ts";
 import SIMULATOR_META from "./simulators.json" with { type: "json" };
 import { parseTouchstone, portsFromFileName } from "./touchstone.ts";
@@ -292,6 +294,8 @@ function xyceOptions(line: string, warnings: string[]): string[] {
     else if (key === "vntol") nonlin.push(`deltaxtol=${v}`);
     else if (key === "method") timeint.push(`method=${v?.toLowerCase() === "gear" ? "gear" : "trap"}`);
     else if (key === "seed") out.push(`.options sampling seed=${v}`);
+    // Lengths in the package's units (SKY130's µm): Xyce reads ngspice's `scale` as a parser option.
+    else if (key === "scale") out.unshift(`.options parser scale=${v}`);
     // Newton step limits: Xyce's DC (nonlin) and transient (nonlin-tran) MAXSTEP.
     else if (key === "itl1") nonlin.push(`maxstep=${v}`);
     else if (key === "itl4") nonlinTran.push(`maxstep=${v}`);
@@ -405,21 +409,19 @@ export const XYCE_NOISE_FILE = "circuit.cir.NOISE.prn";
 /** The Touchstone S-parameter file Xyce writes for a 2-port `.lin` sweep. */
 export const XYCE_SP_FILE = "circuit.cir.s2p";
 
-/** Reads Xyce's `.NOISE.prn` table (`Index FREQ INOISE ONOISE ...`) into a Noise Spectral Density plot. */
-export function parseXyceNoisePrn(text: string): Plot {
+/**
+ * Reads Xyce's `.NOISE.prn` table (`Index FREQ INOISE ONOISE ...`, densities in V²/Hz) as ngspice's
+ * noise plots: the spectra in V/√Hz and the integrated totals (core/simulator-xyce.ts).
+ */
+export function parseXyceNoisePrn(text: string): Plot[] {
   const rows = text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
   const headAt = rows.findIndex((l) => /^(?:index\s+)?freq\b/i.test(l));
   if (headAt < 0) throw new Error("The Xyce noise output has no header line (Index FREQ INOISE ONOISE).");
   const cols = xyceHeaderColumns(rows[headAt]);
   const freqCol = cols.findIndex((c) => /^freq$/i.test(c));
   if (freqCol < 0) throw new Error("The Xyce noise output has no FREQ column.");
-  const sigCols = cols
-    .map((c, i) => {
-      const low = c.toLowerCase();
-      const name = low === "inoise" ? "inoise_spectrum" : low === "onoise" ? "onoise_spectrum" : low;
-      return { name, index: i, raw: low };
-    })
-    .filter((c) => c.index !== freqCol && c.raw !== "index");
+  // ngspice's order: the output noise first.
+  const sigCols = ["onoise", "inoise"].map((name) => ({ name, index: cols.findIndex((c) => c.toLowerCase() === name) })).filter((c) => c.index >= 0);
   if (!sigCols.length) throw new Error("The Xyce noise output has no INOISE/ONOISE columns.");
   const table: number[][] = [];
   for (const line of rows.slice(headAt + 1)) {
@@ -429,19 +431,10 @@ export function parseXyceNoisePrn(text: string): Plot {
     table.push(v);
   }
   if (!table.length) throw new Error("The Xyce noise output has a header but no values.");
-  return {
-    title: "Noise analysis",
-    name: "Noise Spectral Density",
-    variables: [
-      { name: "frequency", type: "frequency" },
-      ...sigCols.map((s) => ({ name: s.name, type: s.name.startsWith("i(") ? "current" : "voltage" })),
-    ],
-    points: table.length,
-    data: [
-      Float64Array.from(table, (r) => r[freqCol]),
-      ...sigCols.map((s) => Float64Array.from(table, (r) => r[s.index])),
-    ],
-  };
+  return xyceNoisePlots(
+    Float64Array.from(table, (r) => r[freqCol]),
+    sigCols.map((c) => ({ name: c.name, psd: Float64Array.from(table, (r) => r[c.index]) })),
+  );
 }
 
 export function touchstoneToSpPlot(text: string, portsHint?: number): Plot {
@@ -475,21 +468,50 @@ export function xyceTextPlots(files: Record<string, string>): Plot[] {
   const out: Plot[] = [];
   if (files[XYCE_HB_FD_FILE] !== undefined) out.push(parseXyceHbFd(files[XYCE_HB_FD_FILE]));
   if (files[XYCE_HB_TD_FILE] !== undefined) out.push(parseXyceHbTd(files[XYCE_HB_TD_FILE]));
-  if (files[XYCE_NOISE_FILE] !== undefined) out.push(parseXyceNoisePrn(files[XYCE_NOISE_FILE]));
+  if (files[XYCE_NOISE_FILE] !== undefined) out.push(...parseXyceNoisePrn(files[XYCE_NOISE_FILE]));
   for (const name of Object.keys(files).filter((f) => /^circuit\.cir\.s\d+p$/i.test(f)).sort()) out.push(touchstoneToSpPlot(files[name], portsFromFileName(name) ?? undefined));
   return out;
 }
 
-/** Xyce's command line for a netlist: `-r out.raw` except for .HB and .LIN runs, which Xyce refuses it for. */
+/**
+ * Xyce's command line for a netlist: `-r out.raw` except for .HB and .LIN runs, which Xyce refuses
+ * it for, and .NOISE, whose table `-r` would take into the raw file in place of `.NOISE.prn`.
+ */
 export function xyceCommandArgs(netlist: string): string[] {
-  return /^\.(hb|lin)\b/im.test(netlist) ? ["circuit.cir"] : ["-r", "out.raw", "circuit.cir"];
+  return /^\.(hb|lin|noise)\b/im.test(netlist) ? ["circuit.cir"] : ["-r", "out.raw", "circuit.cir"];
 }
 
 /** The raw file a Xyce run leaves: out.raw (from -r), circuit.cir.raw for a .LIN run's AC print, none for .HB. */
 export function xyceRawName(netlist: string): string | null {
-  if (/^\.hb\b/im.test(netlist)) return null;
+  if (/^\.(hb|noise)\b/im.test(netlist)) return null;
   if (/^\.lin\b/im.test(netlist)) return "circuit.cir.raw";
   return "out.raw";
+}
+
+/**
+ * Xyce holds each `.nodeset` node fixed in a first solve; a node a voltage source to ground already
+ * drives (an op-amp macro's output) is then fixed twice and the matrix is singular, so the operating
+ * point fails. ngspice pulls the node softly. The source sets such a node anyway: it is left out.
+ */
+function withoutDrivenNodesets(lines: string[]): void {
+  const driven = new Set<string>();
+  let depth = 0;
+  for (const l of lines) {
+    const low = l.trim().toLowerCase();
+    if (low.startsWith(".subckt")) depth++;
+    else if (low.startsWith(".ends")) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /^[vehb]/.test(low) && (low[0] !== "b" || /^\S+\s+\S+\s+\S+\s+v\s*=/.test(low))) {
+      const [, p, n] = low.split(/\s+/);
+      if (n === "0" || n === "gnd") driven.add(p);
+      else if (p === "0" || p === "gnd") driven.add(n);
+    }
+  }
+  if (!driven.size) return;
+  lines.forEach((l, i) => {
+    if (!/^\s*\.nodeset\b/i.test(l)) return;
+    const kept = [...l.matchAll(/v\(\s*([^)\s]+)\s*\)\s*=\s*(?:\{[^}]*\}|\S+)/gi)].filter((m) => !driven.has(m[1].toLowerCase())).map((m) => m[0]);
+    lines[i] = kept.length ? `.nodeset ${kept.join(" ")}` : "* .nodeset left out: each of its nodes is driven by a source";
+  });
 }
 
 export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
@@ -601,12 +623,11 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
       }
     }
     if (/^b/i.test(line)) {
+      // Xyce reads an expression with spaces only in braces (`V = a + b` stops at the first space).
       const problem = xyceBehavioralProblem(line);
-      if (problem) {
-        warnings.push(problem.warning);
-        out.push(problem.line);
-        continue;
-      }
+      if (problem) warnings.push(problem.warning);
+      out.push(bracedBehavioural(problem?.line ?? line));
+      continue;
     }
     if (low.startsWith(".sp ") || low === ".sp") {
       // Xyce computes S-parameters from an AC sweep with .lin and P ports.
@@ -641,6 +662,7 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
   // A bare .op writes nothing to the output file in Xyce; on its own, its DC print carries the operating point.
   if (hasOp && !prints.length && !hasHb) prints.push(".print dc format=raw v(*) i(*)");
   if (hasSp) warnings.push("S-parameters are written as a Touchstone file next to the netlist (circuit.cir.s2p).");
+  withoutDrivenNodesets(out);
   out.push(...[...new Set(prints)], ".end", "");
   if (!sawEnd) warnings.push("The netlist had no .end line; one was added.");
   return { engine: "xyce", netlist: out.join("\n"), warnings };
@@ -648,258 +670,20 @@ export function adaptForXyce(netlist: string, opts: AdaptOptions = {}): AdaptedN
 
 // ---------- VACASK ----------
 
+/** Why a package's models cannot run on this engine (`simulator.engines.<engine>.unsupported`), or null. */
+export function engineProblem(pdk: Pdk, engine: SimulatorEngine): string | null {
+  if (engine === "ngspice") return null;
+  const why = pdk.simulator.engines?.[engine]?.unsupported;
+  return why ? `${pdk.manifest?.name ?? pdk.id} cannot run on ${SIMULATOR_META[engine].label}: ${why} Choose ngspice under Simulate → Analyses → Advanced → Engine.` : null;
+}
+
 const VACASK_INSTALL =
   "VACASK is not installed (no `vacask` program on PATH). Get it from https://codeberg.org/arpadbuermen/VACASK " +
   "(release builds for Linux and Windows) and put `vacask` on PATH, or set LATCHWORKS_VACASK to its full path. " +
   "VACASK only uses compiled Verilog-A (OSDI) device models.";
 
-/** ngspice element letter -> VACASK built-in device. */
-const VACASK_PRIMITIVE: Record<string, { model: string; value?: string; ports: number }> = {
-  r: { model: "resistor", value: "r", ports: 2 },
-  c: { model: "capacitor", value: "c", ports: 2 },
-  l: { model: "inductor", value: "l", ports: 2 },
-  v: { model: "vsource", ports: 2 },
-  i: { model: "isource", ports: 2 },
-  e: { model: "vcvs", value: "gain", ports: 4 },
-  g: { model: "vccs", value: "gain", ports: 4 },
-};
-
-/** What the elements VACASK has no device for are, for the warning that leaves them out. */
-const VACASK_UNSUPPORTED: Record<string, string> = {
-  s: "voltage-controlled switch",
-  w: "current-controlled switch",
-  h: "current-controlled voltage source",
-  f: "current-controlled current source",
-  k: "inductor coupling",
-  t: "transmission line",
-  o: "lossy transmission line",
-  b: "behavioral source",
-  a: "XSPICE code model",
-};
-
-function vacaskSource(name: string, nodes: string[], rest: string, warnings: string[]): string {
-  const params: string[] = [];
-  const dc = /\bdc\s+([^\s]+)/i.exec(rest)?.[1];
-  const acm = /\bac\s+([^\s]+)(?:\s+([-+]?[0-9.][^\s]*))?/i.exec(rest);
-  const ac = acm?.[1];
-  const acPhase = acm?.[2];
-  const pulse = /\bpulse\s*\(([^)]*)\)/i.exec(rest)?.[1];
-  const sin = /\bsin\s*\(([^)]*)\)/i.exec(rest)?.[1];
-  const pwl = /\bpwl\s*\(([^)]*)\)/i.exec(rest)?.[1];
-  if (dc) params.push(`dc=${dc}`);
-  else if (/^[-+0-9.]/.test(rest.trim()) && !pulse && !sin && !pwl) params.push(`dc=${rest.trim().split(/\s+/)[0]}`);
-  if (ac) params.push(`mag=${ac}`);
-  // VACASK's AC phase is in degrees, as in SPICE.
-  if (ac && acPhase !== undefined && Number(acPhase) !== 0) params.push(`phase=${acPhase}`);
-  if (pulse) {
-    const [v1, v2, td, tr, tf, pw, per] = pulse.trim().split(/[\s,]+/);
-    params.push(`type="pulse"`, `val0=${v1}`, `val1=${v2}`, `delay=${td ?? 0}`, `rise=${tr ?? 0}`, `fall=${tf ?? 0}`, `width=${pw ?? 0}`, `period=${per ?? 0}`);
-  } else if (sin) {
-    const [vo, va, freq, td, theta, phase] = sin.trim().split(/[\s,]+/);
-    params.push(`type="sine"`, `sinedc=${vo}`, `ampl=${va}`, `freq=${freq}`, `delay=${td ?? 0}`, `damp=${theta ?? 0}`, `sinephase=${phase ?? 0}`);
-  } else if (pwl) {
-    params.push(`type="pwl"`, `wave=[${pwl.trim().split(/[\s,]+/).join(", ")}]`);
-  }
-  if (/\bportnum\b/i.test(rest)) warnings.push(`RF port ${name}: VACASK has no S-parameter analysis; it is kept as a plain source.`);
-  return `${name} (${nodes.join(" ")}) ${name[0].toLowerCase() === "i" ? "isource" : "vsource"} ${params.join(" ")}`.trim();
-}
-
-/** `k=v k2={expr}` -> `k=v k2=(expr)`, VACASK's expression syntax. */
-const vacaskParams = (s: string) => s.replace(/\{([^}]*)\}/g, "($1)").replace(/\s*=\s*/g, "=").trim();
-
-function vacaskAnalysis(line: string, index: number, warnings: string[]): string | null {
-  const p = line.split(/\s+/);
-  const kind = p[0].toLowerCase();
-  if (kind === ".op") return `  analysis op${index} op`;
-  if (kind === ".tran") {
-    const [step, stop] = [p[1], p[2]];
-    return `  analysis tran${index} tran step=${step} stop=${stop}${/\buic\b/i.test(line) ? " icmode=\"uic\"" : ""}`;
-  }
-  if (kind === ".ac") {
-    const [scale, points, start, stop] = p.slice(1);
-    const mode = scale.toLowerCase() === "lin" ? "lin" : scale.toLowerCase() === "oct" ? "oct" : "dec";
-    return `  analysis ac${index} ac from=${start} to=${stop} mode="${mode}" points=${points}`;
-  }
-  if (kind === ".dc") {
-    const [src, start, stop, step] = p.slice(1);
-    if (src.toLowerCase() === "temp") return `  sweep temp${index} option="temp" from=${start} to=${stop} step=${step}\n  analysis dc${index} op`;
-    if (p.length > 5) warnings.push("Nested DC sweeps: only the first variable was carried over to VACASK.");
-    return `  sweep s${index} instance="${src}" parameter="dc" from=${start} to=${stop} step=${step}\n  analysis dc${index} op`;
-  }
-  if (kind === ".noise") {
-    const out = /v\(([^)]*)\)/i.exec(line)?.[1] ?? "out";
-    const rest = line.replace(/^.*?v\([^)]*\)\s*/i, "").split(/\s+/);
-    const [input, scale, points, start, stop] = rest;
-    return `  analysis noise${index} noise out="${out}" in="${input}" from=${start} to=${stop} mode="${(scale ?? "dec").toLowerCase()}" points=${points}`;
-  }
-  if (kind === ".sp") {
-    warnings.push("S-parameter analysis (.sp) is not available in VACASK and was left out.");
-    return null;
-  }
-  return null;
-}
-
-export function adaptForVacask(netlist: string, opts: AdaptOptions = {}): AdaptedNetlist {
-  const warnings: string[] = [];
-  const out: string[] = [];
-  const analyses: string[] = [];
-  const globals: string[] = [];
-  const options: string[] = [];
-  let title = "";
-  let inControl = false;
-  let inSubckt: string | null = null;
-  for (const raw of joinContinuations(netlist)) {
-    const line = raw.trim();
-    const low = line.toLowerCase();
-    if (!title) {
-      title = line.replace(/^\*\s*/, "") || "circuit";
-      out.push(`// ${title}`, "ground 0");
-      continue;
-    }
-    if (inControl) {
-      if (low.startsWith(".endc")) inControl = false;
-      continue;
-    }
-    if (low.startsWith(".control")) {
-      inControl = true;
-      warnings.push("The .control block is ngspice-only and was left out.");
-      continue;
-    }
-    if (!line) continue;
-    if (line.startsWith("*")) {
-      out.push(`// ${line.slice(1).trim()}`);
-      continue;
-    }
-    if (low === ".end" || low.startsWith(".save") || low.startsWith(".probe")) continue;
-    if (low.startsWith(".lib") || low.startsWith(".include")) {
-      // PDK model libraries are written for ngspice. VACASK reads SPICE files through its
-      // converter; models must be OSDI.
-      const m = /^\.(lib|include)\s+("?)([^"\s]+)\2\s*(\S+)?/i.exec(line);
-      if (m) out.push(m[1].toLowerCase() === "lib" && m[4] ? `include "${m[3]}" section=${m[4]}` : `include "${m[3]}"`);
-      warnings.push(`Model library ${m?.[3] ?? line}: VACASK loads compiled OSDI models only; convert built-in SPICE models with VACASK's ng2vc tool first.`);
-      continue;
-    }
-    if (low.startsWith(".temp")) {
-      options.push(`temp=${line.split(/\s+/)[1]}`);
-      continue;
-    }
-    if (low.startsWith(".option")) {
-      for (const kv of line.replace(/^\.options?\s*/i, "").split(/\s+/).filter(Boolean)) {
-        const [k, v] = kv.split("=");
-        if (["reltol", "abstol", "vntol", "gmin"].includes(k.toLowerCase())) options.push(`${k.toLowerCase()}=${v}`);
-        else warnings.push(`Option ${kv} has no VACASK equivalent and was left out.`);
-      }
-      continue;
-    }
-    if (low.startsWith(".param")) {
-      out.push(`parameters ${vacaskParams(line.replace(/^\.param\s*/i, ""))}`);
-      continue;
-    }
-    if (low.startsWith(".global")) {
-      globals.push(...line.split(/\s+/).slice(1));
-      continue;
-    }
-    if (low.startsWith(".subckt")) {
-      const p = line.split(/\s+/);
-      inSubckt = p[1] ?? "?";
-      const at = p.findIndex((x) => x.toLowerCase() === "params:");
-      const ports = (at >= 0 ? p.slice(2, at) : p.slice(2)).filter((x) => !x.includes("="));
-      const params = (at >= 0 ? p.slice(at + 1) : p.slice(2).filter((x) => x.includes("="))).join(" ");
-      out.push(`subckt ${p[1]}(${ports.join(" ")})`);
-      if (params) out.push(`  parameters ${vacaskParams(params)}`);
-      continue;
-    }
-    if (low.startsWith(".ends")) {
-      inSubckt = null;
-      out.push("ends");
-      continue;
-    }
-    if ((low.startsWith(".ic") || low.startsWith(".nodeset")) && inSubckt) {
-      // VACASK takes them at the top level only, where these names are another subcircuit's.
-      warnings.push(`VACASK takes ${low.startsWith(".ic") ? "initial conditions" : "node sets"} at the top level only, so "${line}" inside subcircuit ${inSubckt} was left out. Give it on a top-level net, or run on ngspice.`);
-      continue;
-    }
-    if (low.startsWith(".ic") || low.startsWith(".nodeset")) {
-      const pairs = [...line.matchAll(/v\(([^)]+)\)\s*=\s*([^\s]+)/gi)].map((m) => `"${m[1]}"; ${m[2]}`);
-      options.push(`${low.startsWith(".ic") ? "ic" : "nodeset"}=[${pairs.join("; ")}]`);
-      continue;
-    }
-    if (low.startsWith(".model")) {
-      const p = line.split(/\s+/);
-      out.push(`model ${p[1]} ${p[2]} ${vacaskParams(p.slice(3).join(" ").replace(/[()]/g, " "))}`.trim());
-      continue;
-    }
-    if (low.startsWith(".pz ") || low === ".pz") {
-      warnings.push("Pole-zero analysis (.pz) is not available in VACASK and was left out. Choose ngspice under Advanced → Engine for poles and zeros.");
-      continue;
-    }
-    if (low.startsWith(".tran") || low.startsWith(".ac") || low.startsWith(".dc") || low.startsWith(".op") || low.startsWith(".noise") || low.startsWith(".sp")) {
-      if (opts.hb && low.startsWith(".tran")) {
-        warnings.push("VACASK has no harmonic balance in this release; the transient analysis was kept instead.");
-      }
-      const a = vacaskAnalysis(line, analyses.length + 1, warnings);
-      if (a) analyses.push(a);
-      continue;
-    }
-    if (line.startsWith(".")) {
-      warnings.push(`${line.split(/\s+/)[0]} is not supported by VACASK and was left out.`);
-      continue;
-    }
-    // Elements.
-    const letter = low[0];
-    const tokens = line.split(/\s+/);
-    const name = tokens[0];
-    if (letter === "x") {
-      const eq = tokens.findIndex((t, i) => i > 0 && t.includes("="));
-      const head = eq >= 0 ? tokens.slice(1, eq) : tokens.slice(1);
-      const model = head[head.length - 1];
-      const nodes = head.slice(0, -1);
-      const params = eq >= 0 ? vacaskParams(tokens.slice(eq).join(" ")) : "";
-      out.push(`${name} (${nodes.join(" ")}) ${model}${params ? ` ${params}` : ""}`);
-      continue;
-    }
-    if (letter === "v" || letter === "i") {
-      out.push(vacaskSource(name, tokens.slice(1, 3), tokens.slice(3).join(" "), warnings));
-      continue;
-    }
-    const prim = VACASK_PRIMITIVE[letter];
-    if (prim) {
-      const nodes = tokens.slice(1, 1 + prim.ports);
-      const value = tokens[1 + prim.ports];
-      const extra = tokens.slice(2 + prim.ports).join(" ");
-      out.push(`${name} (${nodes.join(" ")}) ${prim.model}${prim.value && value ? ` ${prim.value}=${value.replace(/[{}]/g, "")}` : ""}${extra ? ` ${vacaskParams(extra)}` : ""}`);
-      continue;
-    }
-    if (letter === "q") {
-      const eq = tokens.findIndex((t, i) => i > 0 && t.includes("="));
-      const head = eq >= 0 ? tokens.slice(1, eq) : tokens.slice(1);
-      // Support both 3-terminal (c b e model) and 4-terminal substrate BJTs (c b e s model).
-      const hasSub = head.length >= 5 && !/^([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?|off)$/i.test(head[4]);
-      const ports = hasSub ? 4 : 3;
-      const nodes = head.slice(0, ports);
-      const model = head[ports] ?? "";
-      const rest = [...head.slice(ports + 1), ...(eq >= 0 ? tokens.slice(eq) : [])];
-      out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(rest.join(" "))}`.trim());
-      continue;
-    }
-    if (letter === "m" || letter === "d" || letter === "n") {
-      const ports = letter === "d" ? 2 : 4;
-      const nodes = tokens.slice(1, 1 + ports);
-      const model = tokens[1 + ports];
-      out.push(`${name} (${nodes.join(" ")}) ${model} ${vacaskParams(tokens.slice(2 + ports).join(" "))}`.trim());
-      continue;
-    }
-    warnings.push(`Element ${name} (${VACASK_UNSUPPORTED[letter] ?? letter.toUpperCase()}) has no VACASK equivalent and was left out; the results will not include it. Choose ngspice under Advanced → Engine to simulate it.`);
-  }
-  if (globals.length) out.splice(2, 0, `global ${globals.filter((g) => g !== "0").join(" ")}`);
-  out.push("", "control");
-  if (options.length) out.push(`  options ${options.join(" ")}`);
-  if (opts.threads && opts.threads > 1) out.push(`  options nthreads=${Math.round(opts.threads)}`);
-  out.push(...analyses);
-  if (!analyses.length) warnings.push("No analysis could be carried over to VACASK.");
-  out.push("endc", "");
-  return { engine: "vacask", netlist: out.join("\n"), warnings };
-}
+// The deck itself: core/simulator-vacask.ts.
+export { adaptForVacask, normalizeVacaskRawPlots, vacaskAnalyses, vacaskEmbeddedFiles } from "./simulator-vacask.ts";
 
 // ---------- running an external engine ----------
 
@@ -1034,6 +818,8 @@ async function runExternal(
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `latchworks-${engine}-`));
   try {
     fs.writeFileSync(path.join(dir, "circuit.cir"), netlist);
+    // VACASK's deck carries the ngspice netlist it includes; it must be on disk before VACASK parses the deck.
+    if (engine === "vacask") for (const f of vacaskEmbeddedFiles(netlist)) fs.writeFileSync(path.join(dir, f.name), f.text);
     const started = performance.now();
     const proc = await spawnAsync(cp, command, args(dir), { cwd: dir, timeoutMs: (opts.timeout ?? 3600) * 1000, signal: opts.signal });
     const seconds = (performance.now() - started) / 1000;
@@ -1109,45 +895,95 @@ const xyceAdapter: SimulatorAdapter = {
     return { available: true, command, version: (v.stdout || v.stderr || "").trim().split("\n")[0] || undefined };
   },
   async run(netlist, pdk, opts = {}) {
-    const adapted = adaptForXyce(netlist, opts);
+    const refused = engineProblem(pdk, "xyce");
+    if (refused) return { ok: false, engine: "xyce", message: refused, log: "", netlist, warnings: [] };
     const found = await this.detect();
-    if (!found.available || !found.command) return { ok: false, engine: "xyce", message: "Xyce is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
-    const threads = Math.max(1, Math.round(opts.threads ?? 1));
-    const mpirun = threads > 1 ? await whichProgram(["mpirun", "mpiexec"]) : null;
-    if (threads > 1 && !mpirun) adapted.warnings.push("Multi-core Xyce needs MPI (mpirun); running on one core.");
-    const command = mpirun ?? found.command;
-    const hb = /^\.hb\s/im.test(adapted.netlist);
-    const hasNoise = /^\.noise\s/im.test(adapted.netlist);
-    const hasSp = /^\.lin\b/im.test(adapted.netlist);
-    // Xyce stops with "-r and -a outputs are not supported for ... .HB, .LIN" (OutputMgr::prepareOutput),
-    // so those runs go without -r: .HB writes its .prn tables, and .LIN its Touchstone file plus the
-    // AC sweep its `.print ac format=raw` line puts in circuit.cir.raw.
-    const xyceArgs = xyceCommandArgs(adapted.netlist);
-    const args = (_dir: string) => (mpirun ? ["-np", String(threads), found.command!, ...xyceArgs] : xyceArgs);
-    return runExternal("xyce", command, args, adapted, pdk, opts, xyceRawName(adapted.netlist), (ctx) => {
-      const extra: Plot[] = [];
-      if (hb) {
-        const fd = ctx.read(XYCE_HB_FD_FILE);
-        if (fd === null) throw new Error(`Xyce wrote no ${XYCE_HB_FD_FILE}. Check that this Xyce build has harmonic balance (Xyce 7.6 or later), or turn harmonic balance off.`);
-        extra.push(parseXyceHbFd(fd));
-        const td = ctx.read(XYCE_HB_TD_FILE);
-        if (td !== null) extra.push(parseXyceHbTd(td));
-      }
-      if (hasNoise) {
-        const noise = ctx.read(XYCE_NOISE_FILE);
-        if (noise !== null) extra.push(parseXyceNoisePrn(noise));
-      }
-      if (hasSp) {
-        const spFiles = ctx.listFiles().filter((f) => /^circuit\.cir\.s\d+p$/i.test(f)).sort();
-        for (const f of spFiles) {
-          const tsText = ctx.read(f);
-          if (tsText !== null) extra.push(touchstoneToSpPlot(tsText, portsFromFileName(f) ?? undefined));
-        }
-      }
-      return extra;
-    });
+    if (!found.available || !found.command) {
+      const adapted = adaptForXyce(netlist, opts);
+      return { ok: false, engine: "xyce", message: "Xyce is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
+    }
+    // One Xyce run per analysis (core/simulator-xyce.ts), one after another, joined in order.
+    const pieces = xyceAnalysisNetlists(netlist);
+    const hbAt = opts.hb ? Math.max(0, pieces.findIndex((n) => /^\.tran\b/im.test(n))) : -1;
+    const results: SimRunResult[] = [];
+    for (const [k, piece] of pieces.entries()) {
+      const r = await runXyceOnce(piece, pdk, k === hbAt || !opts.hb ? opts : { ...opts, hb: undefined }, found.command);
+      if (!r.ok) return pieces.length > 1 ? { ...r, warnings: [...new Set(results.flatMap((q) => q.warnings).concat(r.warnings))] } : r;
+      results.push(r);
+    }
+    if (results.length === 1) return results[0];
+    const done = results as Extract<SimRunResult, { ok: true }>[];
+    const files = Object.assign({}, ...done.map((r) => r.files ?? {}));
+    return {
+      ok: true,
+      engine: "xyce",
+      plots: done.flatMap((r) => r.plots),
+      log: done.map((r) => r.log).join("\n"),
+      seconds: done.reduce((t, r) => t + r.seconds, 0),
+      netlist: done.map((r) => r.netlist).join("\n"),
+      warnings: [...new Set(done.flatMap((r) => r.warnings))],
+      ...(Object.keys(files).length ? { files } : {}),
+    };
   },
 };
+
+/** One Xyce run of a netlist with one analysis, its results under ngspice's names. */
+async function runXyceOnce(netlist: string, pdk: Pdk, opts: SimRunOptions, program: string): Promise<SimRunResult> {
+  const adapted = adaptForXyce(netlist, opts);
+  const threads = Math.max(1, Math.round(opts.threads ?? 1));
+  const mpirun = threads > 1 ? await whichProgram(["mpirun", "mpiexec"]) : null;
+  if (threads > 1 && !mpirun) adapted.warnings.push("Multi-core Xyce needs MPI (mpirun); running on one core.");
+  const command = mpirun ?? program;
+  const hb = /^\.hb\s/im.test(adapted.netlist);
+  const hasNoise = /^\.noise\s/im.test(adapted.netlist);
+  const hasSp = /^\.lin\b/im.test(adapted.netlist);
+  // Xyce stops with "-r and -a outputs are not supported for ... .HB, .LIN" (OutputMgr::prepareOutput),
+  // so those runs go without -r: .HB writes its .prn tables, and .LIN its Touchstone file plus the
+  // AC sweep its `.print ac format=raw` line puts in circuit.cir.raw.
+  const xyceArgs = xyceCommandArgs(adapted.netlist);
+  const args = (_dir: string) => (mpirun ? ["-np", String(threads), program, ...xyceArgs] : xyceArgs);
+  const r = await runExternal("xyce", command, args, adapted, pdk, opts, xyceRawName(adapted.netlist), (ctx) => {
+    const extra: Plot[] = [];
+    if (hb) {
+      const fd = ctx.read(XYCE_HB_FD_FILE);
+      if (fd === null) throw new Error(`Xyce wrote no ${XYCE_HB_FD_FILE}. Check that this Xyce build has harmonic balance (Xyce 7.6 or later), or turn harmonic balance off.`);
+      extra.push(parseXyceHbFd(fd));
+      const td = ctx.read(XYCE_HB_TD_FILE);
+      if (td !== null) extra.push(parseXyceHbTd(td));
+    }
+    if (hasNoise) {
+      const noise = ctx.read(XYCE_NOISE_FILE);
+      if (noise !== null) extra.push(...parseXyceNoisePrn(noise));
+    }
+    if (hasSp) {
+      const spFiles = ctx.listFiles().filter((f) => /^circuit\.cir\.s\d+p$/i.test(f)).sort();
+      for (const f of spFiles) {
+        const tsText = ctx.read(f);
+        if (tsText !== null) extra.push(touchstoneToSpPlot(tsText, portsFromFileName(f) ?? undefined));
+      }
+    }
+    return extra;
+  });
+  if (!r.ok) return r;
+  const ignored = xyceIgnoredParameters(r.log);
+  return { ...r, plots: normalizeXyceRawPlots(r.plots, xyceAnalysisOf(netlist)), warnings: ignored ? [...r.warnings, ignored] : r.warnings };
+}
+
+/**
+ * The model parameters Xyce did not know and ignored ("No model parameter TNF2 found for model
+ * … of type PNP, parameter ignored"), which ngspice uses: those devices simulate differently.
+ */
+export function xyceIgnoredParameters(log: string): string | null {
+  const byModel = new Map<string, Set<string>>();
+  for (const m of log.replace(/\s+/g, " ").matchAll(/No model parameter (\S+) found for model (\S+) of type/gi)) {
+    const model = m[2].toLowerCase();
+    if (!byModel.has(model)) byModel.set(model, new Set());
+    byModel.get(model)!.add(m[1].toLowerCase());
+  }
+  if (!byModel.size) return null;
+  const list = [...byModel].map(([model, ps]) => `${model} (${[...ps].join(", ")})`).join("; ");
+  return `Xyce ignored model parameters it does not have, so these devices simulate differently from ngspice: ${list}. Choose ngspice for them.`;
+}
 
 const vacaskAdapter: SimulatorAdapter = {
   id: "vacask",
@@ -1164,19 +1000,21 @@ const vacaskAdapter: SimulatorAdapter = {
   },
   async run(netlist, pdk, opts = {}) {
     const adapted = adaptForVacask(netlist, opts);
+    const refused = engineProblem(pdk, "vacask");
+    if (refused) return { ok: false, engine: "vacask", message: refused, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
     const found = await this.detect();
     if (!found.available || !found.command) return { ok: false, engine: "vacask", message: "VACASK is not installed.", install: found.install, log: "", netlist: adapted.netlist, warnings: adapted.warnings };
-    // VACASK writes one raw file per analysis, named after it; read and concatenate all generated .raw files.
-    const declared = [...adapted.netlist.matchAll(/^\s*analysis\s+(\S+)/gm)].map((m) => `${m[1]}.raw`);
+    // VACASK writes one raw file per analysis, named after it: read them in the deck's order,
+    // under ngspice's names.
+    const analyses = vacaskAnalyses(adapted.netlist);
     return runExternal("vacask", found.command, () => ["circuit.cir"], adapted, pdk, opts, null, (ctx) => {
-      const onDisk = ctx.listFiles().filter((f) => f.toLowerCase().endsWith(".raw")).sort();
-      const ordered = [...new Set([...declared.filter((f) => onDisk.includes(f)), ...onDisk])];
+      const onDisk = ctx.listFiles().filter((f) => f.toLowerCase().endsWith(".raw"));
       const plots: Plot[] = [];
-      for (const file of ordered) {
+      for (const file of analyses.map((a) => `${a.name}.raw`).filter((f) => onDisk.includes(f))) {
         const bytes = ctx.readBytes(file);
         if (bytes && bytes.length > 0) plots.push(...ctx.parseRaw(bytes));
       }
-      return plots;
+      return normalizeVacaskRawPlots(plots, analyses);
     });
   },
 };

@@ -2834,6 +2834,11 @@
           }
         }
       }
+    },
+    "engines": {
+      "xyce": {
+        "unsupported": "Xyce 7.9 reads the unbraced l=l and w=w inside the package's MOSFET subcircuits as something other than the subcircuit's parameters, so no model bin fits."
+      }
     }
   },
   "rules": {

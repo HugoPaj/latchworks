@@ -7,7 +7,9 @@ import type { Pdk } from "../../core/pdk.ts";
 import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
 import type { EmJob, EmRun, EmTool, EmToolInfo } from "../../core/em-job.ts";
 import type { AddonResult, AddonsReport } from "../../core/addons.ts";
-import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
+import { normalizeVacaskPlots, vacaskAnalyses } from "../../core/simulator-vacask.ts";
+import { normalizeXycePlots, xyceAnalysisNetlists, xyceAnalysisOf } from "../../core/simulator-xyce.ts";
+import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceIgnoredParameters, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
 import { decodeFrame, type FrameColumn, type ResultHeader } from "../../core/wire.ts";
 import type { LocalMacroInfo, MacroManifest, MacroSignoffRecord } from "../../core/digital-macro.ts";
 import {
@@ -408,11 +410,30 @@ async function tauriBackend(): Promise<Backend> {
     },
     simulate: async (pdkId, netlist, job, engine) => {
       if (engine === "xyce") {
-        // Rewritten here for Xyce; the desktop backend runs the user's Xyce on it.
-        const adapted = adaptForXyce(netlist);
-        const out = decodeResult(await invokeBytes("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
-        const notes = adapted.warnings.length ? `Warnings (xyce):\n${adapted.warnings.join("\n")}\n\n` : "";
-        return { ...out, log: notes + out.log };
+        // Rewritten here for Xyce, one run per analysis (Xyce runs one), its results under
+        // ngspice's names (core/simulator-xyce.ts); the desktop backend runs the user's Xyce on each.
+        const warnings = new Set<string>();
+        const plots: PlotData[] = [];
+        const logs: string[] = [];
+        let seconds = 0;
+        for (const piece of xyceAnalysisNetlists(netlist)) {
+          const adapted = adaptForXyce(piece);
+          adapted.warnings.forEach((w) => warnings.add(w));
+          const out = decodeResult(await invokeBytes("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
+          const notes = warnings.size ? `Warnings (xyce):\n${[...warnings].join("\n")}\n\n` : "";
+          if (!out.ok) return { ...out, log: notes + [...logs, out.log].join("\n") };
+          logs.push(out.log);
+          const ignored = xyceIgnoredParameters(out.log);
+          if (ignored) warnings.add(ignored);
+          seconds += out.seconds ?? 0;
+          plots.push(
+            ...normalizeXycePlots(out.plots, xyceAnalysisOf(piece), (p) => p.vars, (p, name, vars, data) =>
+              data === p.data ? { ...p, name, vars } : { name, vars, points: data[0]?.length ?? 0, data },
+            ),
+          );
+        }
+        const notes = warnings.size ? `Warnings (xyce):\n${[...warnings].join("\n")}\n\n` : "";
+        return { ok: true, plots, log: notes + logs.join("\n"), seconds };
       }
       if (engine === "vacask") {
         // Rewritten here for VACASK; fall back gracefully if this desktop build lacks VACASK support.
@@ -420,7 +441,12 @@ async function tauriBackend(): Promise<Backend> {
         try {
           const out = decodeResult(await invokeBytes("simulate", { pdkId, netlist: adapted.netlist, job: job ?? null, engine }));
           const notes = adapted.warnings.length ? `Warnings (vacask):\n${adapted.warnings.join("\n")}\n\n` : "";
-          return { ...out, log: notes + out.log };
+          if (!out.ok) return { ...out, log: notes + out.log };
+          // VACASK's names and units as ngspice writes them (core/simulator-vacask.ts).
+          const plots = normalizeVacaskPlots(out.plots, vacaskAnalyses(adapted.netlist), (p) => p.vars, (p, name, vars, data) =>
+            data === p.data ? { ...p, name, vars } : { name, vars, points: data[0]?.length ?? 0, data },
+          );
+          return { ...out, plots, log: notes + out.log };
         } catch (e) {
           return {
             ok: false,

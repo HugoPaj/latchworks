@@ -308,6 +308,7 @@ mod tests {
         assert!(header["files"][XYCE_HB_TD_FILE].as_str().unwrap().contains("TIME"));
         assert_eq!(xyce_args(".HB 1e6\n"), vec!["circuit.cir"]);
         assert_eq!(xyce_args(".lin sparcalc=1\n"), vec!["circuit.cir"]);
+        assert_eq!(xyce_args(".noise v(out) v1 dec 5 1 1e6\n.print noise inoise onoise\n"), vec!["circuit.cir"]);
         assert_eq!(xyce_args(".tran 1n 1u\n.hbx\n"), vec!["-r", "out.raw", "circuit.cir"]);
         assert!(header["log"].as_str().unwrap().contains("Xyce done"));
 
@@ -345,6 +346,35 @@ mod tests {
         let (header, _) = wire::decode(&bad).unwrap();
         assert_eq!(header["ok"], false);
         assert!(header["message"].as_str().unwrap().contains("VACASK failed"));
+
+        // A deck as core/simulator-vacask.ts writes it: the ngspice body rides in an embed block,
+        // which must be on disk before VACASK reads its include, and one raw file per analysis,
+        // joined in the deck's order. The stand-in fails unless the body is there.
+        let raw = |plot: &str, var: &str, values: &[f64]| {
+            let mut b = format!("Title: t\nPlotname: {plot}\nFlags: real\nNo. Variables: 1\nNo. Points: {}\nVariables:\n\t0\t{var}\tvoltage\nBinary:\n", values.len()).into_bytes();
+            values.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+            b
+        };
+        fs::write(dir.join("first.raw"), raw("Operating Point", "out", &[0.5])).unwrap();
+        fs::write(dir.join("second.raw"), raw("Transient Analysis", "out", &[0.0, 1.0])).unwrap();
+        let src = dir.display();
+        crate::write_stand_in(&fake, &format!("#!/bin/sh\ngrep -q '^R1 in out 1k$' circuit.spice || exit 3\ncp '{src}/first.raw' op1.raw\ncp '{src}/second.raw' tran2.raw\n"));
+        let deck = "// t\nground 0\ninclude \"circuit.spice\" lang=ngspice\n\ncontrol\n  analysis tran2 tran step=1n stop=2n\n  analysis op1 op\nendc\n\nembed \"circuit.spice\" <<<FILE\n* t\nR1 in out 1k\n.end\n>>>FILE\n";
+        assert_eq!(vacask_analysis_names(deck), vec!["tran2", "op1"]);
+        let good = simulate_vacask(&dir, "none", deck, None);
+        let (header, _) = wire::decode(&good).unwrap();
+        assert_eq!(header["ok"], true, "{header}");
+        let names: Vec<_> = header["plots"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, vec!["Transient Analysis", "Operating Point"]);
+        // An embed block's name never leaves the folder.
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        write_vacask_embedded(&elsewhere, "embed \"../escape.spice\" <<<FILE\nx\n>>>FILE\nembed \".hidden\" <<<FILE\nx\n>>>FILE\n").unwrap();
+        assert!(!dir.join("escape.spice").exists() && !elsewhere.join(".hidden").exists());
+        // No raw file at all: what to read, not an empty result.
+        crate::write_stand_in(&fake, "#!/bin/sh\nexit 0\n");
+        let (header, _) = wire::decode(&simulate_vacask(&dir, "none", deck, None)).unwrap();
+        assert!(header["message"].as_str().unwrap().contains("finished without results"), "{header}");
         std::env::remove_var("LATCHWORKS_VACASK");
         let _ = fs::remove_dir_all(&dir);
     }

@@ -3,7 +3,7 @@
 
 import type { Analysis, SimOptions } from "../netlist.ts";
 import { MONTE_CARLO_MODE_LABELS, defaultMonteCarloMode, monteCarloMode, monteCarloModes, type Pdk } from "../pdk.ts";
-import { ENGINE_CAPABILITIES, type SimulatorEngine } from "../simulators.ts";
+import { ENGINE_CAPABILITIES, engineProblem, type SimulatorEngine } from "../simulators.ts";
 import type { Cell, SimSettings, SweepAxis } from "./types.ts";
 import { supplyNetName } from "./symbols.ts";
 import { defaultLoadPull, loadPullProblems } from "../rf-loadpull.ts";
@@ -407,6 +407,11 @@ export function simProblems(cell: Cell, pdk: Pdk, projectParams?: Record<string,
     if (!sim.tran) out.push({ tab: "tran", message: "Load-pull measures the steady state of a transient: turn the transient on and simulate for at least 20 periods of the fundamental." });
     for (const message of loadPullProblems(cell, sim.loadPull)) out.push({ tab: "tran", message });
     if (sim.sweep?.on || sim.mc?.on) out.push({ tab: "tran", message: "Load-pull steps the load itself: turn off the parameter sweep and Monte Carlo, or run them in another pass." });
+  }
+  const refused = engineProblem(pdk, simEngine(sim));
+  if (refused) out.push({ tab: "options", message: refused });
+  if (sim.sp?.on && !(ENGINE_CAPABILITIES[simEngine(sim)]?.sparam ?? true)) {
+    out.push({ tab: "sp", message: `S-parameters: ${simEngine(sim) === "vacask" ? "VACASK" : simEngine(sim)} has no S-parameter analysis Latchworks runs. Choose ngspice or Xyce under Advanced → Engine, or turn S-parameters off.` });
   }
   if (sim.temperature !== undefined && (sim.temperature < temp.min || sim.temperature > temp.max)) {
     out.push({ tab: "options", message: `Temperature: ${pdk.manifest.name} is characterised from ${temp.min} °C to ${temp.max} °C.` });

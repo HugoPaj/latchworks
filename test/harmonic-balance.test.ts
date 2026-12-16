@@ -12,7 +12,8 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { dbm, dbv, hbAmplitude, hbConversionGain, hbIip3, hbImd3, hbOip3, hbStems, hbThd, HB_PLOT_NAME, HB_TD_PLOT_NAME, parseXyceHbFd, parseXyceHbTd } from "../core/harmonic-balance.ts";
 import { loadPdk } from "../core/pdk-node.ts";
-import { adaptForVacask, adaptForXyce, parseXyceNoisePrn, SIMULATORS, XYCE_HB_FD_FILE, XYCE_HB_TD_FILE, XYCE_NOISE_FILE, XYCE_SP_FILE } from "../core/simulators.ts";
+import { adaptForVacask, adaptForXyce, engineProblem, parseXyceNoisePrn, SIMULATORS, xyceCommandArgs, xyceIgnoredParameters, XYCE_HB_FD_FILE, XYCE_HB_TD_FILE, XYCE_NOISE_FILE, XYCE_SP_FILE, type Plot } from "../core/simulators.ts";
+import { normalizeXyceRawPlots, xyceAnalysisNetlists, xyceAnalysisOf } from "../core/simulator-xyce.ts";
 import { decodeResult, type PlotData } from "../app/src/bridge.ts";
 import { encodeFrame } from "../core/wire.ts";
 import { simProblems } from "../core/model/analyses.ts";
@@ -264,8 +265,9 @@ test("adaptForXyce strips .pz and trnoise with warnings, includes i(*) in HB_PRI
     ".tran 1n 10n",
     ".end",
   ].join("\n"));
-  assert.match(vac.netlist, /^Q1 \(c b e sub\) npn13g2 nx=2 m=1$/m);
-  assert.match(vac.netlist, /^Q2 \(c b e\) pnp_lat m=1$/m);
+  // VACASK's own ngspice reader takes both bipolar forms, so they reach it as written.
+  assert.match(vac.netlist, /^Q1 c b e sub npn13g2 nx=2 m=1$/m);
+  assert.match(vac.netlist, /^Q2 c b e pnp_lat m=1$/m);
 });
 
 test("Xyce ingests .HB.TD.prn, .NOISE.prn, .s2p and VACASK concatenates all .raw files", { skip: process.platform === "win32" && "needs a shell script" }, async () => {
@@ -327,7 +329,11 @@ cp "${join(dir, "r2.raw")}" tran2.raw
     const rfRes = await SIMULATORS.xyce.run("* rf\nVP1 in 0 dc 0 portnum 1 z0 50\nVP2 out 0 dc 0 portnum 2 z0 50\nR1 in out 50\n.noise v(out) VP1 dec 5 1e3 1e6\n.sp dec 5 1e9 2e9\n.end\n", sky);
     assert.equal(rfRes.ok, true);
     if (rfRes.ok) {
-      assert.ok(rfRes.plots.some((p) => p.name === "Noise Spectral Density"));
+      // ngspice's noise plots: V/√Hz from Xyce's V²/Hz, and the totals.
+      const nz = rfRes.plots.find((p) => p.name === "Noise Spectral Density Curves")!;
+      assert.deepEqual(nz.variables.map((v) => v.name), ["frequency", "onoise_spectrum", "inoise_spectrum"]);
+      assert.ok(Math.abs(nz.data[1][0] - Math.sqrt(1e-7)) < 1e-12);
+      assert.ok(rfRes.plots.some((p) => p.name === "Integrated Noise"));
       assert.ok(rfRes.plots.some((p) => p.name === "SP Analysis"));
       assert.ok(rfRes.files?.[XYCE_NOISE_FILE]);
       assert.ok(rfRes.files?.[XYCE_SP_FILE]);
@@ -346,7 +352,7 @@ cp "${join(dir, "r2.raw")}" tran2.raw
     }
     // sanity check exported parsers directly
     assert.equal(parseXyceHbTd(tdText).points, 2);
-    assert.equal(parseXyceNoisePrn(noiseText).variables[1].name, "inoise_spectrum");
+    assert.deepEqual(parseXyceNoisePrn(noiseText).map((p) => p.name), ["Noise Spectral Density Curves", "Integrated Noise"]);
   } finally {
     if (beforeX === undefined) delete process.env.LATCHWORKS_XYCE;
     else process.env.LATCHWORKS_XYCE = beforeX;
@@ -354,4 +360,52 @@ cp "${join(dir, "r2.raw")}" tran2.raw
     else process.env.LATCHWORKS_VACASK = beforeV;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Xyce: one netlist per analysis, its results under ngspice's names, what its reader needs", () => {
+  // Xyce runs one analysis per netlist, and drops .op beside another.
+  const nl = "* t\nV1 in 0 dc 1 ac 1\nR1 in out 1k\n.op\n.ac dec 5 1 1e6\n.control\nop\n.endc\n.dc V1 0 1 0.5\n.end\n";
+  const pieces = xyceAnalysisNetlists(nl);
+  assert.equal(pieces.length, 3);
+  assert.deepEqual(pieces.map((p) => xyceAnalysisOf(p)), [{ kind: "op" }, { kind: "ac" }, { kind: "dc", sweeps: "v" }]);
+  assert.ok(pieces.every((p) => p.includes("R1 in out 1k") && p.includes(".control\nop\n.endc")));
+  assert.deepEqual(xyceAnalysisNetlists("* t\nR1 a 0 1\n.tran 1n 1u\n.end\n"), ["* t\nR1 a 0 1\n.tran 1n 1u\n.end\n"]);
+  assert.deepEqual(xyceAnalysisOf("* t\n.dc temp -40 125 5\n"), { kind: "dc", sweeps: "temp" });
+  // A continuation line on an analysis stays with that analysis when splitting.
+  const cont = xyceAnalysisNetlists("* t\nR1 a 0 1\n.op\n.dc V1 0 1 0.5\n+ V2 0 1 0.5\n.end\n");
+  assert.equal(cont.length, 2);
+  assert.ok(!cont[0].includes("+ V2") && cont[1].includes(".dc V1 0 1 0.5\n+ V2 0 1 0.5"));
+
+  const plot = (name: string, vars: string[], rows: number[][]): Plot => ({ title: "t", name, variables: vars.map((n) => ({ name: n, type: "voltage" })), points: rows[0].length, data: rows.map((r) => Float64Array.from(r)) });
+  const op = normalizeXyceRawPlots([plot("DC transfer characteristic", ["sweep", "out", "v1#branch", "x1:mid", "x1:v2#branch", "m:xm1:nfet_drainprime"], [[0], [0.5], [-1e-3], [0.2], [0], [0.1]])], { kind: "op" });
+  assert.equal(op[0].name, "Operating Point");
+  assert.deepEqual(op[0].variables.map((v) => v.name), ["v(out)", "i(v1)", "v(x1.mid)", "i(x1.v2)", "m:xm1:nfet_drainprime"]);
+  assert.deepEqual([...op[0].data[0]], [0.5]);
+  const dc = normalizeXyceRawPlots([plot("DC transfer characteristic", ["sweep", "out"], [[0, 1], [0, 0.5]])], { kind: "dc", sweeps: "i" });
+  assert.deepEqual(dc[0].variables.map((v) => v.name), ["i(i-sweep)", "v(out)"]);
+  const tran = normalizeXyceRawPlots([plot("Transient Analysis", ["time", "out"], [[0], [1]]), plot("SP Analysis", ["frequency", "s_1_1"], [[1], [0]])], { kind: "tran" });
+  assert.deepEqual(tran.map((p) => p.variables.map((v) => v.name)), [["time", "v(out)"], ["frequency", "s_1_1"]]);
+
+  // Noise as ngspice gives it: V/√Hz, the totals integrated; without -r, which would take the table.
+  const [spectra, totals] = parseXyceNoisePrn("Index FREQ INOISE ONOISE\n0 1 4e-18 1.6e-17\n1 10 4e-18 1.6e-17\nEnd of Xyce(TM) Simulation\n");
+  assert.deepEqual(spectra.variables.map((v) => v.name), ["frequency", "onoise_spectrum", "inoise_spectrum"]);
+  assert.ok(Math.abs(spectra.data[1][0] - 4e-9) < 1e-15);
+  assert.ok(Math.abs(totals.data[0][0] - Math.sqrt(1.6e-17 * 9)) < 1e-15);
+  assert.deepEqual(xyceCommandArgs("* t\n.noise v(out) V1 dec 5 1 1e6\n"), ["circuit.cir"]);
+
+  // ngspice's scale is Xyce's parser option; a spaced expression braced; a .nodeset on a node a
+  // source drives (which Xyce would fix twice, a singular matrix) left out.
+  const x = adaptForXyce("* t\n.option scale=1e-6\nBo gp 0 V = 0.9 + tanh(v(a))\nVs vdd 0 1.8\nR1 a 0 1k\n.nodeset v(a)=0.6 v(gp)=0.9 v(vdd)=1.8\n.op\n.end\n").netlist;
+  assert.match(x, /^\.options parser scale=1e-6$/m);
+  assert.match(x, /^Bo gp 0 V=\{0\.9 \+ tanh\(v\(a\)\)\}$/m);
+  assert.match(x, /^\.nodeset v\(a\)=0\.6$/m);
+
+  // Model parameters Xyce does not have are said, with the model.
+  assert.match(xyceIgnoredParameters(" No model parameter TNF2 found for model\n SKY130_PNP__MODEL of type PNP, parameter ignored.\n No model parameter TREF found for model\n SKY130_PNP__MODEL of type PNP, parameter ignored.\n")!, /sky130_pnp__model \(tnf2, tref\)/);
+  assert.equal(xyceIgnoredParameters("all fine"), null);
+
+  // Packages whose models Xyce cannot read refuse it with the reason.
+  assert.match(engineProblem(loadPdk("ihp-sg13g2"), "xyce")!, /cannot run on Xyce.*OSDI/);
+  assert.match(engineProblem(loadPdk("gf180mcu"), "xyce")!, /unbraced l=l/);
+  assert.equal(engineProblem(loadPdk("sky130"), "xyce"), null);
 });

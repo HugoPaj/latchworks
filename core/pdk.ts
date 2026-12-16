@@ -1268,6 +1268,11 @@ export interface Pdk {
        */
       mismatch?: { replace: [string, string][] };
     };
+    /**
+     * The other engines, when they cannot read this package's models: `unsupported` says why, and
+     * a run on that engine is refused with it (`engineProblem` in core/simulators.ts).
+     */
+    engines?: Partial<Record<"xyce" | "vacask", { unsupported?: string }>>;
   };
   /** Optional mapping used by the xschem exporter. */
   xschem?: {

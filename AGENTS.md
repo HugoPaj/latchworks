@@ -1315,10 +1315,22 @@ RF layout (pure, in `core/`):
   `mesh.py`) and FastHenry (`.inp`, with guard rings as closed loops and the PEX's substrate network
   and pin capacitances carried into the report) decks. A port to ground returns to the nearest
   on-chip ground (`groundNet`, a ground pin's net, a guard ring) by a short bridge, or to a contact
-  at the silicon surface with a note, never through the wafer; each port keeps its own `z0`
+  at the silicon surface with a note, never through the wafer (a vertical port ends on the bottom of its
+  pin's own stack of metals and vias, `stackBottom`, so it never runs through them); each port keeps its own `z0`
   (`zToS` / `sToZ` take one per port). `parseFastHenryZ` reads `Zc.mat` as S-parameters.
-  `emTouchstoneToCellModel` turns a result into a SPICE model and an `sparam` part. Palace has not
-  run here yet; the tests check its deck's structure (and that the Python parses).
+  `emTouchstoneToCellModel` turns a result into a SPICE model and an `sparam` part. With no on-chip ground
+  and no ports given, openEMS and Palace drive each conductor between its ends as FastHenry does
+  (`pinPairPorts`; a port to a contact on the silicon would see kilohms of spreading resistance), and
+  openEMS reads such a port back as the network between the pins, each referred to ground
+  (`terminalAdmittance`). Palace's deck cuts each conductor out of the mesh and gives its skin the
+  conductor's own DC conductance (`Thickness` A·t/(2A + P·t) for a metal, A/P for a via, with
+  `External`, which Palace 0.12 reads as twice the thickness); mesh.py keeps a port sheet's pieces
+  outside the conductors (`in_conductor`). `test/palace-engine.test.ts` (in `npm run test:engine`)
+  meshes SKY130's spiral with Gmsh and solves it with Palace: L within 8 % and R at 1 GHz within 5 % of
+  Grover's (−3 % and +1 % on Palace 0.12); skipped without Palace (LATCHWORKS_PALACE, else PATH;
+  LATCHWORKS_PALACE_NP) and Gmsh's Python (LATCHWORKS_GMSH_PYTHON, else python3) unless
+  `LATCHWORKS_PALACE_REQUIRED=1`. Palace has no prebuilt binary (Spack builds it), so no workflow
+  installs it.
 - openEMS (`core/em-openems.ts`, pure): CSXCAD XML openEMS runs itself, no Python
   (`openEmsDeckXml`: metals as `LinPoly` extrusions with their thickness meshed, lumped ports as
   openEMS's Python `AddLumpedPort` builds them, `smoothMeshLines` graded ≤ 1.5×), one
@@ -1872,7 +1884,37 @@ backend and CLI across commands: `save_custom_pdk`, `delete_custom_pdk`,
 Xyce via `LATCHWORKS_XYCE` or its add-on, and user's VACASK via `LATCHWORKS_VACASK`, passing HB
 tables in the result header's `files`), and `run_physical_tool` (`klayout`, `magic`,
 `netgen`, `yosys`, `openroad`). `test/harmonic-balance.test.ts` and `cargo test` use
-Xyce's own tables and stand-in binaries; nothing on this machine has run a real Xyce or VACASK.
+Xyce's own tables and stand-in binaries.
+
+Beyond HB, Xyce runs one analysis per netlist (with `.tran` and `.ac` it stops; with `.op` beside a
+sweep it writes the sweep alone), so a run is cut into one netlist per analysis
+(`xyceAnalysisNetlists` in `core/simulator-xyce.ts`, in the Xyce adapter and in the desktop bridge)
+and the plots joined. Its results come under ngspice's names (`normalizeXycePlots`: `out` →
+`v(out)`, `v1#branch` → `i(v1)`, `x1:mid` → `v(x1.mid)`, its one-point DC sweep → "Operating
+Point"; its device-internal nodes stay as Xyce names them), and noise from `.NOISE.prn` (written only
+without `-r`) in V/√Hz with the integrated totals (`parseXyceNoisePrn`, `xyceNoisePlots`). The adapter
+writes ngspice's `scale` as `.options parser scale`, braces a behavioural source's expression (Xyce
+reads an unbraced one only to its first space) and leaves out of `.nodeset` a node a voltage source to
+ground drives (Xyce fixes nodeset nodes in a first solve, and fixing one twice is a singular matrix);
+a model parameter Xyce ignores is a run warning (`xyceIgnoredParameters`: SKY130's PNP temperature
+parameters, so a bandgap's drift differs). A package whose models an engine cannot read says so in
+`simulator.engines.<xyce|vacask>.unsupported`, and `engineProblem` refuses the run with that reason
+(GF180MCU on Xyce: its MOSFET subcircuits' unbraced `l=l w=w`; IHP SG13G2 on Xyce: PSP 103 as OSDI,
+and on VACASK: `.if` blocks). `test/xyce-engine.test.ts` (in `npm run test:engine`; also in
+`xyce-verify.yml`) runs an RC through each analysis and SKY130's starter templates against ngspice.
+
+VACASK 0.3.4 reads ngspice netlists itself (`include "circuit.spice" lang=ngspice`), so
+`adaptForVacask` (`core/simulator-vacask.ts`) writes a native deck with the analyses and the
+ngspice netlist in an `embed` block, which both backends write out before starting VACASK
+(`vacaskEmbeddedFiles`; `write_vacask_embedded` in `sim/engines.rs`); VACASK writes one raw file per
+analysis, read in deck order (`vacask_analysis_names`) and renamed to ngspice's names and units
+(`normalizeVacaskPlots`: noise as V/√Hz with totals). Its reader's faults are worked round or said:
+a top-level PWL source written natively, integers past 2^31 in exponent form, `scale` a native option,
+an RF port as its source behind Z0, a behavioural expression braced, a pulse or sine whose first value
+is not its DC value warned (VACASK's operating point takes the first). `test/vacask-engine.test.ts`
+(in `npm run test:engine`) runs an RC, the worked-round faults, a DC sweep and every SKY130 and
+GF180MCU starter but the S-parameter ones against ngspice; skipped without VACASK unless
+`LATCHWORKS_VACASK_REQUIRED=1`.
 
 ## On-demand add-ons (openEMS, Xyce, Yosys WebAssembly)
 

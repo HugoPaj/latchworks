@@ -437,13 +437,14 @@ test("buildEmJob writes openEMS, Palace and FastHenry decks", () => {
   assert.match(py, /from CSXCAD import ContinuousStructure/);
   assert.match(py, /AddLinPoly/);
   assert.match(py, /AddLumpedPort/);
-  assert.equal(oe.ports.length, 2);
+  // No on-chip ground: one port across the coil.
+  assert.deepEqual(oe.ports.map((p) => [p.plus, p.minus]), [["p", "n"]]);
   assert.equal(oe.output, "e1_port_ut1");
   assert.ok(oe.files.some((f) => f.name === `${sp.name}_p1.xml`), "openEMS reads its XML directly");
   const pal = buildEmJob(sp, pdk, { solver: "palace" });
   const cfg = JSON.parse(pal.files.find((f) => f.name === "config.json")!.content);
   assert.equal(cfg.Problem.Type, "Driven");
-  assert.equal(cfg.Boundaries.LumpedPort.length, 2);
+  assert.equal(cfg.Boundaries.LumpedPort.length, 1);
   assert.equal(cfg.Solver.Driven.MaxFreq, 20);
   const geo = JSON.parse(pal.files.find((f) => f.name === "geometry.json")!.content);
   assert.ok(geo.solids.length > 3 && geo.solids.some((s: { points: number[][] }) => s.points.length > 4));
