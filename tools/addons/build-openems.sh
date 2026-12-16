@@ -71,7 +71,7 @@ case $os in
     "$here/linux-relocate.sh" "$out" "$out/lib" ;;
   macos)
     cp -L "$prefix"/lib/lib{fparser,CSXCAD,openEMS}*.dylib "$out/lib/" 2>/dev/null || true
-    "$here/../signoff-tools/macos-relocate.sh" "$out" "$out/lib" ;;
+    bash "$here/../signoff-tools/macos-relocate.sh" "$out" "$out/lib" ;;
   windows)
     # The DLLs beside the program: Windows looks there first.
     cp "$prefix"/bin/*.dll "$out/bin/" 2>/dev/null || true

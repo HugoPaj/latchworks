@@ -80,7 +80,7 @@ rm -rf "$out" && mkdir -p "$out/bin" "$out/lib"
 cp "$prefix/bin/Xyce" "$out/bin/"
 case $os in
   linux) "$here/linux-relocate.sh" "$out" "$out/lib" ;;
-  macos) "$here/../signoff-tools/macos-relocate.sh" "$out" "$out/lib" ;;
+  macos) bash "$here/../signoff-tools/macos-relocate.sh" "$out" "$out/lib" ;;
 esac
 rmdir "$out/lib" 2>/dev/null || true
 "$out/bin/Xyce" -capabilities | tee "$work/capabilities.txt"
