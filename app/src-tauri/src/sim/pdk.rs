@@ -117,6 +117,44 @@ pub(super) fn read_pdk(root: &Path, id: &str) -> Result<Value, String> {
     Err(format!("Could not read {}", bundled_file.display()))
 }
 
+/// The package's `symbols/<name>.json` and xschem `symbols/<name>.sym` files read into the
+/// package's `symbols` (an entry pdk.json gives itself wins), as `withSymbolFiles` in
+/// core/pdk-node.ts does: a `.json` parsed, a `.sym` as `{ "xschem": text, "file": ... }`, which
+/// the window reads (core/model/pdk-symbol.ts); a `.json` that does not parse as `{ "error", "file" }`.
+pub(super) fn with_symbol_files(pdk: &mut Value, package_dir: &Path) {
+    let dir = package_dir.join("symbols");
+    let Ok(entries) = fs::read_dir(&dir) else { return };
+    let mut files: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(n, _)| {
+            let Some((stem, ext)) = n.rsplit_once('.') else { return false };
+            (ext == "json" || ext == "sym") && !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+        })
+        .collect();
+    if files.is_empty() || !pdk.is_object() {
+        return;
+    }
+    files.sort();
+    if !pdk["symbols"].is_object() {
+        pdk["symbols"] = json!({});
+    }
+    for (name, path) in files {
+        let (stem, ext) = name.rsplit_once('.').unwrap();
+        if pdk["symbols"].get(stem).is_some() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let entry = if ext == "sym" {
+            json!({ "xschem": text, "file": format!("symbols/{name}") })
+        } else {
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|e| json!({ "error": format!("it is not valid JSON ({e})"), "file": format!("symbols/{name}") }))
+        };
+        pdk["symbols"][stem] = entry;
+    }
+}
+
 pub(super) fn plugin_paths(root: &Path, pdk: &Value, id: &str) -> Vec<PathBuf> {
     let ver = pdk["version"].as_str().unwrap_or("");
     let data = pdk_data_dir(root, id, ver);
@@ -144,7 +182,8 @@ pub fn list_pdks(root: &Path) -> Result<Vec<Value>, String> {
     let ids: Vec<String> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for id in ids {
-        let pdk = read_pdk(root, &id)?;
+        let mut pdk = read_pdk(root, &id)?;
+        with_symbol_files(&mut pdk, &root.join("pdks").join(&id));
         let installed = pdk_installed(root, &pdk, &id);
         out.push(json!({ "pdk": pdk, "installed": installed, "custom": false }));
     }
@@ -168,6 +207,7 @@ pub fn list_pdks(root: &Path) -> Result<Vec<Value>, String> {
                     continue;
                 }
                 fill_custom_pdk_defaults(&mut pdk);
+                with_symbol_files(&mut pdk, &custom_dir.join(&id));
                 let installed = pdk_installed(root, &pdk, &id);
                 out.push(json!({ "pdk": pdk, "installed": installed, "custom": true }));
             }
@@ -188,12 +228,20 @@ pub(super) fn is_unsafe_spice_line(line: &str) -> bool {
     })
 }
 
+/// The PDK package format this build reads up to; core/model/project-format.ts PDK_FORMAT_VERSION.
+const PDK_FORMAT_VERSION: u32 = 0;
+
 pub(super) fn validate_custom_pdk_value(d: &Value) -> Result<(), String> {
     let obj = d.as_object().ok_or("A PDK package must be a JSON object.")?;
     let mut errors = Vec::new();
     let format = obj.get("format").and_then(|v| v.as_str()).unwrap_or("");
-    if !format.starts_with("latchworks.pdk/") {
-        errors.push("format: must be \"latchworks.pdk/0\"".to_string());
+    // The package format this build reads up to (PDK_FORMAT_VERSION in core/model/project-format.ts).
+    match format.strip_prefix("latchworks.pdk/").map(|v| v.parse::<u32>()) {
+        Some(Ok(v)) if v > PDK_FORMAT_VERSION => {
+            return Err(format!("This PDK package needs a newer Latchworks (format {v}; this version reads up to {PDK_FORMAT_VERSION}). Update Latchworks to load it."));
+        }
+        Some(Ok(_)) => {}
+        _ => errors.push(format!("format: must be \"latchworks.pdk/{PDK_FORMAT_VERSION}\"")),
     }
     let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
     if !safe_custom_pdk_id(id) {

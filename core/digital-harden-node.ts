@@ -19,6 +19,7 @@ import { parseLiberty, subsetLiberty, type LibertyLibrary } from "./macro-char.t
 import type { StaCorner } from "./digital-sta.ts";
 import { importHardenedMacro, parseCdlSubckts, pickMacroFolderFiles, type MacroImportResult } from "./digital-macro.ts";
 import { asyncResetPorts, defaultSdc, firstVerilogModule } from "./yosys-wasm.ts";
+import { librelaneRunViews, poweredVerilogToCdl, type LibrelaneViews } from "./librelane.ts";
 import { describeYosys, findYosys, runYosysEquiv, runYosysSynth, YOSYS_MISSING, type YosysEngine } from "./yosys-wasm-node.ts";
 import type { YosysStat } from "./yosys-wasm.ts";
 
@@ -248,4 +249,57 @@ export function importMacroFolder(dir: string, pdk: LoadedPdk, opts: { cell?: st
     ...(cfg ? { nwellHaloUm: cfg.nwellHaloNm / 1000 } : {}),
   });
   return { ...r, notes };
+}
+
+/** The `final/` folder of a LibreLane run given as the run (`runs/<tag>`), its `final/`, or the design folder (its newest run). */
+export function librelaneFinalDir(dir: string): string {
+  const root = resolve(dir);
+  if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`There is no folder ${root}. Give the LibreLane run folder (runs/<tag>), its final/ folder, or the design folder.`);
+  if (existsSync(join(root, "gds")) && existsSync(join(root, "lef"))) return root;
+  if (existsSync(join(root, "final"))) return join(root, "final");
+  const runs = join(root, "runs");
+  if (existsSync(runs)) {
+    const done = readdirSync(runs)
+      .map((t) => join(runs, t, "final"))
+      .filter((f) => existsSync(f))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    if (done.length) return done[0];
+  }
+  throw new Error(`${root} holds no finished LibreLane run (no final/ folder). Give runs/<tag> of a run that finished, then import again.`);
+}
+
+const listTree = (root: string, rel = ""): string[] =>
+  readdirSync(join(root, rel)).flatMap((n) => {
+    const p = rel ? `${rel}/${n}` : n;
+    return statSync(join(root, p)).isDirectory() ? listTree(root, p) : [p];
+  });
+
+/**
+ * A LibreLane run's final views as a macro (`--librelane`): GDS, LEF, the typical corner's Liberty
+ * and the powered Verilog netlist written as CDL against the package's standard cells
+ * (`poweredVerilogToCdl`), checked by `importHardenedMacro` like any macro folder. `spef` is the
+ * nominal extraction, saved beside the macro.
+ */
+export function importLibrelaneRun(runDir: string, pdk: LoadedPdk, opts: { cell?: string; parentGroundNet?: string } = {}): MacroImportResult & { notes: string[]; spef?: string; final: string; views?: LibrelaneViews } {
+  const final = librelaneFinalDir(runDir);
+  const views = librelaneRunViews(listTree(final), opts.cell);
+  const notes: string[] = [`Read LibreLane's ${views.design} from ${final}: ${views.gds}, ${views.lef}, ${views.lib}, ${views.pnl}${views.spef ? `, ${views.spef}` : ""}.`];
+  const cfg = pdk.layout?.stdCells;
+  const cellCdl = cfg ? readTechFile(pdk, cfg.cdl) : null;
+  if (!cellCdl) throw new Error(cfg ? `The package's standard-cell CDL (${cfg.cdl}) is not installed, so the powered netlist cannot be written as CDL. Run \`npm run setup\`, then import again.` : `${pdk.manifest?.name ?? pdk.id} declares no standard-cell library (layout.stdCells), so a LibreLane netlist on it cannot be checked. Import onto the package the run used.`);
+  const cells = parseCdlSubckts(new TextDecoder().decode(cellCdl));
+  const cdl = poweredVerilogToCdl(readFileSync(join(final, views.pnl), "utf8"), cells);
+  const r = importHardenedMacro({
+    cellName: views.design,
+    pdkId: pdk.id,
+    gds: new Uint8Array(readFileSync(join(final, views.gds))),
+    lef: readFileSync(join(final, views.lef), "utf8"),
+    cdl,
+    lib: readFileSync(join(final, views.lib), "utf8"),
+    qualifiedCells: cfg!.qualifiedCells,
+    availableCdlSubckts: cells.map((s) => s.name),
+    ...(opts.parentGroundNet ? { parentGroundNet: opts.parentGroundNet } : {}),
+    nwellHaloUm: cfg!.nwellHaloNm / 1000,
+  });
+  return { ...r, notes, final, views, ...(views.spef ? { spef: readFileSync(join(final, views.spef), "utf8") } : {}) };
 }

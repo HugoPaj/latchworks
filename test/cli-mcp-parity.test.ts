@@ -38,6 +38,8 @@ const PARITY: Record<string, Command> = {
       description: { tool: "build_tapeout_bundle", arg: "description" },
       uses: { tool: "build_tapeout_bundle", arg: "uses" },
       clock: { tool: "build_tapeout_bundle", arg: "clockMHz" },
+      util: "utilization",
+      die: "dieUm",
     },
   },
   migrate: { tool: "migrate_pdk", flags: { out: { why: "migrate_pdk keeps the migrated project as an experiment (mode experiment) or applies it to the project (mode apply); the CLI writes a new folder instead." }, "no-scale-voltages": "scaleVoltages", "keep-widths": "keepWidths" } },
@@ -96,6 +98,7 @@ const PARITY: Record<string, Command> = {
       delete: { op: "remove_view", field: "id" },
     },
   },
+  pins: { tool: "pin_versions", flags: { freeze: "action", clear: "action" } },
   pdk: { why: "pdk check reads a package's files before it is installed; get_pdk_devices lists an installed package's devices." },
 };
 

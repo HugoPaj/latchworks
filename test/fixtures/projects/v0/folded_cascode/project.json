@@ -1,0 +1,16 @@
+{
+  "format": "latchworks.project/0",
+  "name": "folded_cascode",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxqbyuow29sc",
+      "name": "folded_cascode",
+      "file": "cells/folded_cascode.cell.json"
+    }
+  ]
+}

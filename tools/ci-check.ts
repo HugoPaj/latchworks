@@ -9,7 +9,9 @@
 //      PDK's DRC and LVS decks, and each result, read as the app reads it, is clean; when the
 //      build bundles FastHenry, it solves each PDK's spiral and the result is a passive network;
 //   5. `mcp --selftest-yosys`: the MCP server executable synthesises with the Yosys bundled in
-//      resources/yosys (no add-on, no LATCHWORKS_YOSYS), so a broken Yosys package fails here.
+//      resources/yosys (no add-on, no LATCHWORKS_YOSYS), so a broken Yosys package fails here;
+//   6. `cli`: the headless CLI from the installed app checks a bundled PDK, starts a project and
+//      checks it, with the CLI's exit codes (0, and 2 for a folder with no project).
 //
 //   node tools/ci-check.ts <path to the latchworks program> [output folder]
 
@@ -26,8 +28,9 @@ if (!existsSync(exe)) {
   process.exit(2);
 }
 mkdirSync(out, { recursive: true });
-// The app must work from what it ships with: point the build cache somewhere empty.
-const base = { ...process.env, LATCHWORKS_CACHE: join(out, "no-cache") };
+// The app must work from what it ships with: point the build cache somewhere empty. The installed
+// app checks for no update here (app/src-tauri/src/updater.rs).
+const base = { ...process.env, LATCHWORKS_CACHE: join(out, "no-cache"), LATCHWORKS_NO_UPDATE: "1" };
 let failed = false;
 
 function check(name: string, args: string[], env: NodeJS.ProcessEnv, report: string) {
@@ -54,7 +57,44 @@ check("window self-check", [], { ...base, LATCHWORKS_UI_SMOKE: smoke }, smoke);
 await agentCheck();
 signoffCheck();
 yosysCheck();
+cliCheck();
 process.exit(failed ? 1 : 0);
+
+/** `latchworks cli …` runs the CLI (tools/cli.ts) from the installed app: same commands, flags, JSON and exit codes. */
+function cliCheck() {
+  const started = Date.now();
+  const env: NodeJS.ProcessEnv = { ...base };
+  delete env.LATCHWORKS_RESOURCES;
+  const folder = join(out, "cli-project");
+  rmSync(folder, { recursive: true, force: true });
+  const run = (args: string[]) => spawnSync(exe, ["cli", ...args], { env, encoding: "utf8", timeout: 300_000 });
+  const json = (text: string | null) => {
+    try {
+      return JSON.parse(text ?? "");
+    } catch {
+      return null;
+    }
+  };
+  const steps: { name: string; ok: boolean; res: ReturnType<typeof run> }[] = [];
+  const pdk = run(["pdk", "check", "sky130", "--json"]);
+  steps.push({ name: "cli pdk check sky130 --json", ok: pdk.status === 0 && json(pdk.stdout)?.ok === true, res: pdk });
+  const made = run(["new", folder, "--pdk", "sky130"]);
+  steps.push({ name: "cli new --pdk sky130", ok: made.status === 0 && existsSync(join(folder, "project.json")), res: made });
+  const checked = run(["check", folder, "--json"]);
+  steps.push({ name: "cli check --json", ok: checked.status === 0 && json(checked.stdout)?.ok === true, res: checked });
+  const missing = run(["check", join(out, "no-such-project")]);
+  steps.push({ name: "cli check on a folder with no project exits 2", ok: missing.status === 2 && /no project\.json/.test(missing.stderr ?? ""), res: missing });
+  const ok = steps.every((s) => s.ok);
+  console.log(`--- CLI in the app: ${ok ? "PASS" : "FAIL"} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  for (const s of steps) {
+    console.log(`${s.ok ? "ok  " : "FAIL"} ${s.name} (exit ${s.res.status ?? s.res.signal})`);
+    if (!s.ok) {
+      if (s.res.error) console.log(String(s.res.error));
+      console.log(((s.res.stdout ?? "") + (s.res.stderr ?? "")).slice(-4000));
+    }
+  }
+  if (!ok) failed = true;
+}
 
 /** The bundled Yosys synthesises from inside the installed MCP server executable (`latchworks mcp --selftest-yosys`). */
 function yosysCheck() {

@@ -70,7 +70,8 @@ export type Modal =
   | "agent"
   | "runs"
   | "gds-import"
-  | "addons";
+  | "addons"
+  | "updates";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";
 

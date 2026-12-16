@@ -1,0 +1,12 @@
+{
+  "format": "latchworks.cell/0",
+  "id": "buf-id",
+  "name": "buf",
+  "sim": {"tran":false,"stop":0.000001,"step":1e-9,"op":true,"stb":{"on":true,"probe":"IP1","scale":"dec","points":20,"start":10,"stop":10000000000}},
+  "views": [{"id":"vx","name":"model","kind":"spice","code":".subckt buf a y\nR1 a y 1k\n.ends"}],
+  "drcWaivers": [
+    {"key":"k2","rule":"met1.1","message":"width"}
+  ],
+  "parts": [],
+  "wires": []
+}

@@ -165,9 +165,12 @@ jobs:
           path: yosys-wasm-any.tar.gz
           if-no-files-found: error
 
+  # Only when every build passed: a release is never added to afterwards (a new build goes into
+  # addons-v2), so publishing with one platform's archive missing would leave that platform without
+  # the add-on until the next release.
   publish:
     name: Publish to the prerelease
-    if: ${{ !cancelled() && inputs.publish && inputs.parts == 'all' }}
+    if: ${{ inputs.publish && inputs.parts == 'all' }}
     needs: [openems, xyce, yosys]
     runs-on: ubuntu-24.04
     permissions:
@@ -187,7 +190,10 @@ jobs:
             echo "$ADDONS_RELEASE exists already: publish a new build as the next release." >&2
             exit 1
           fi
-          ls dist/yosys-wasm-any.tar.gz dist/openems-*.tar.gz dist/xyce-*.tar.gz
+          # Every archive core/addons.json names, or nothing is published.
+          for f in yosys-wasm-any openems-linux-x64 openems-darwin-arm64 openems-win32-x64 xyce-linux-x64 xyce-darwin-arm64; do
+            test -s "dist/$f.tar.gz" || { echo "dist/$f.tar.gz is missing: build it again before publishing." >&2; exit 1; }
+          done
           gh release create "$ADDONS_RELEASE" dist/*.tar.gz --prerelease --target "$GITHUB_SHA" \
             --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION, Yosys WebAssembly)" \
             --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later), Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION) and Yosys compiled to WebAssembly (ISC, YoWASP's @yowasp/yosys, https://codeberg.org/YoWASP/yosys). Each archive's MANIFEST lists its sources. Not an app release."

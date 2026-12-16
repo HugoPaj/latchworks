@@ -4,6 +4,8 @@ import { Welcome } from "./screens/Welcome.tsx";
 import { FolderPicker } from "./ui/FolderPicker.tsx";
 import { PanelBoundary } from "./ui/ErrorBoundary.tsx";
 import { RecoveryPrompt } from "./ui/RecoveryPrompt.tsx";
+import { UpdatePrompt } from "./ui/UpdatePrompt.tsx";
+import { startUpdates } from "./update-store.ts";
 import { actions, projectTabs, useApp } from "./store.ts";
 import { startWindowBus } from "./window-bus.ts";
 import { installDesktopLifecycle, openLaunchProject } from "./desktop-lifecycle.ts";
@@ -19,6 +21,16 @@ export function App() {
   // The close guard (save, then ask about running jobs or a live session), the browser's leave
   // warning, and dropped project folders, GDS/OASIS and xschem files.
   useEffect(() => installDesktopLifecycle(), []);
+  // Updates: on start and once a day, in the main window of the desktop app (update-store.ts).
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    let gone = false;
+    void startUpdates().then((off) => (gone ? off() : (stop = off)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -47,6 +59,7 @@ export function App() {
       {(!project || backstage) && <PanelBoundary panel="start" label="start screen"><Welcome /></PanelBoundary>}
       <PanelBoundary panel="folder-picker" label="folder picker"><FolderPicker /></PanelBoundary>
       <PanelBoundary panel="recovery" label="crash recovery" className="panel-crash-float"><RecoveryPrompt /></PanelBoundary>
+      <PanelBoundary panel="update" label="update prompt" className="panel-crash-float"><UpdatePrompt /></PanelBoundary>
       {toast && <Toast text={toast} />}
     </>
   );

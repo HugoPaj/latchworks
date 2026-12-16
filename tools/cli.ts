@@ -7,7 +7,7 @@
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz]
+//   node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|lyp|librelane|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--util 0.5] [--die WxH]
 //   node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths]
 //   node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 //   node tools/cli.ts padring <projectDir> [--cell name] [--pads S:analog:in,E:vdd,...] [--die WxH] [--supply net] [--ground net] [--no-seal] [--check id,...] [--no-cache] [--out dir] [--save | --remove] [--json]
@@ -19,10 +19,11 @@
 //   node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fasthenry|rlc] [--fstart GHz] [--fstop GHz] [--points n] [--out dir] [--export-only] [--no-substrate-c] [--insert cell [--model physical|sparam] [--connect pin=net,...]] [--json]
 //   node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--via-fence] [--bend] [--fingers n] [--freq GHz] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 //   node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
-//   node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+//   node tools/cli.ts import-macro <projectDir> (--dir <macroDir> | --librelane <runDir>) [--cell name] [--ground net] [--save] [--json]
 //   node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco]
 //                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 //   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
+//   node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
 //   node tools/cli.ts pdk check <pdkId | packageDir> [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
@@ -67,7 +68,9 @@ import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessCo
 import { coreForWrapper, layoutCore, wrapperName, wrapsCore } from "../core/layout-core.ts";
 import { harnessSubmissionProblems, pinUsesProblem } from "../core/harness-submission.ts";
 import { emptyCell, runMagicScript } from "../core/tcl-magic.ts";
-import { hardenRtl, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
+import { hardenRtl, importLibrelaneRun, importMacroFolder, stdCellsMissing } from "../core/digital-harden-node.ts";
+import { klayoutLayerProperties } from "../core/klayout-lyp.ts";
+import { librelaneCommand, librelaneDesign } from "../core/librelane.ts";
 import { macroModelView, projectMacroCells, projectMacroPrechecks, provideMacroFiles, writeMacroDir } from "../core/digital-macro-node.ts";
 import { signoffMacro } from "./macro-signoff.ts";
 import { VIEW_KIND_LABEL, defaultCellView, spicePorts, verilogPorts } from "../core/model/cell-views.ts";
@@ -77,7 +80,10 @@ import type { PlotData } from "../app/src/bridge.ts";
 import { runChecks, undrivenInputsNote, type Issue } from "../core/model/checks.ts";
 import { baseSubcktName, benchSources, layoutCircuit, toCircuit } from "../core/model/circuit.ts";
 import { blockViewRows, configuredForRun, isEmptyViewConfig } from "../core/model/view-config.ts";
-import { fromFiles, toFiles } from "../app/src/model/files.ts";
+import { readProjectFiles, toFiles } from "../app/src/model/files.ts";
+import { migrationNotice, NewerFormatError } from "../core/model/project-format.ts";
+import { describeVersions, frozenPins, pinProblems, type PinProblem, type RunVersions } from "../core/version-pins.ts";
+import { runningVersions, signoffVersions, simulationVersions } from "../core/versions-node.ts";
 import { projectHardenInput, RTL_DIR } from "../app/src/model/digital-files.ts";
 import { pruneStaleRtl, rtlFolderFiles } from "./rtl-folder.ts";
 import { plotKind } from "../app/src/model/results.ts";
@@ -121,10 +127,42 @@ export function readProjectDir(dir: string): Project {
   }
   // The digital workspace's RTL and constraints (rtl/<name>, app/src/model/digital-files.ts).
   for (const [name, path] of rtlFolderFiles(root)) files[`${RTL_DIR}/${name}`] = readFileSync(path, "utf8");
-  return fromFiles(files);
+  let read: ReturnType<typeof readProjectFiles>;
+  try {
+    read = readProjectFiles(files);
+  } catch (e) {
+    // A project from a newer Latchworks is a setup problem (exit 2), said with the version it needs.
+    if (e instanceof NewerFormatError) throw new UsageError(e.message);
+    throw e;
+  }
+  // An older format read in: the first save of this folder keeps the old files (core/model/project-format.ts).
+  if (read.backup && read.migration) pendingBackups.set(root, { files: read.backup, from: read.migration.from });
+  else pendingBackups.delete(root);
+  return read.project;
+}
+
+/** Folders read in an older format and not saved since: the backup their first save writes. */
+const pendingBackups = new Map<string, { files: Record<string, string>; from: number }>();
+/** What saves said that the caller has not passed on yet (the backup of a migrated project). */
+const saveNotices: string[] = [];
+
+/** The notices of the saves since the last call (once each): the CLI prints them, the MCP server adds them to its reply. */
+export function takeSaveNotices(): string[] {
+  return saveNotices.splice(0);
 }
 
 export function writeProjectDir(dir: string, project: Project, opts: { prune?: boolean } = {}): string[] {
+  // The first save of a folder read in an older format keeps its old files first, then says so once.
+  const pending = pendingBackups.get(resolve(dir));
+  if (pending) {
+    for (const [name, text] of Object.entries(pending.files)) {
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    pendingBackups.delete(resolve(dir));
+    saveNotices.push(migrationNotice(pending.from));
+  }
   const files = toFiles(project);
   // project.json last: a cell file that cannot be written leaves the folder as it was, not listing a file it lacks.
   for (const [name, text] of Object.entries(files).sort(([a], [b]) => Number(a === "project.json") - Number(b === "project.json"))) {
@@ -337,7 +375,10 @@ const USAGE = `Latchworks CLI
           a saved hardened macro alone (macros/<name>/, its GDS as saved) through the package's DRC and LVS decks (or
           --check), LVS against the standard cells' netlist and the macro's CDL; the result is kept in macros/<name>/signoff.json
   density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--json]
+  export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|lyp|librelane|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--util 0.5] [--die WxH] [--json]
+          lyp: the package's layers as KLayout layer properties (<pdk>.lyp, colours and names for a GDS export);
+          librelane: the Digital workspace's RTL as a LibreLane design folder (config.json, src/, the SDC, pin_order.cfg)
+          with --top, --clock MHz and the outline, --util (share of the core) or --die WxH µm
   migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths] [--json]
   import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
   import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
@@ -366,8 +407,9 @@ const USAGE = `Latchworks CLI
   script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
           runs a Tcl script with Magic's layout commands (def read, box, paint, label, port, save, gds write,
           lef write, ...) on the cell's layout, or on an empty cell; relative paths start from the current folder
-  import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+  import-macro <projectDir> (--dir <macroDir> | --librelane <runDir>) [--cell name] [--ground net] [--save] [--json]
           checks a macro hardened elsewhere (<cell>.gds, .lef, .cdl, .lib, optional .v) against the project's PDK;
+          --librelane reads a LibreLane run's final views (GDS, LEF, Liberty, SPEF, the powered netlist as CDL);
           --save writes it to macros/<cell>/ with its manifest and content hash; --ground is the parent layout's ground
   harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4]
           [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
@@ -380,6 +422,9 @@ const USAGE = `Latchworks CLI
           lists a cell's views, or adds one (replacing the one of that id): a .subckt, a post-layout netlist or a Verilog
           module from a file, or with --macro the hardened macro's XSPICE model (view "xspice"); a cell with no schematic
           netlists its view, so a block of it simulates through it. The cell is created when it does not exist.
+  pins    <projectDir> [--freeze | --clear] [--json]
+          the versions the project is pinned to and what differs here (exit 1 when something does); --freeze
+          ("Tapeout freeze") pins this Latchworks, the installed PDK, simulators and sign-off programs; --clear unpins
   pdk check <pdkId | packageDir> [--json]
           checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
           and, when installed, the files it names; exit 1 on any error
@@ -447,6 +492,11 @@ function load(dir: string) {
   return { project, pdk, env: { pdk, project } as Env };
 }
 
+/** The project's pins (core/version-pins.ts) that what is installed here does not meet; empty when it pins nothing. */
+async function pinsHere(project: Project, pdk: LoadedPdk): Promise<PinProblem[]> {
+  return project.pins ? pinProblems(project, await runningVersions(project, pdk)) : [];
+}
+
 function pickCells(project: Project, name: string | true | undefined): Cell[] {
   if (typeof name !== "string") return project.cells;
   const cell = project.cells.find((c) => c.name.toLowerCase() === name.toLowerCase());
@@ -479,15 +529,18 @@ function tapeoutTopCell(project: Project): Cell {
   throw new UsageError(`A tapeout bundle is of one top cell, and ${roots.length ? roots.map((c) => c.name).join(", ") : "no cell"} could be it. Name it with --cell.`);
 }
 
-function cmdCheck(a: Args, io: Io): number {
-  const { project, env } = load(a.dir);
+async function cmdCheck(a: Args, io: Io): Promise<number> {
+  const { project, pdk, env } = load(a.dir);
   const cells = pickCells(project, a.flags.cell);
   const result = cells.map((cell) => ({ cell: cell.name, issues: runChecks(cell, env) }));
+  // The project's pinned versions against what is installed here: warnings, never errors.
+  const pins = await pinsHere(project, pdk);
   const errors = result.reduce((n, r) => n + r.issues.filter((i) => i.severity === "error").length, 0);
-  const warnings = result.reduce((n, r) => n + r.issues.filter((i) => i.severity === "warning").length, 0);
+  const warnings = result.reduce((n, r) => n + r.issues.filter((i) => i.severity === "warning").length, 0) + pins.length;
   if (a.flags.json) {
-    io.out.push(JSON.stringify({ ok: errors === 0, project: project.name, pdk: project.pdk.id, errors, warnings, cells: result.map((r) => ({ cell: r.cell, issues: r.issues.map((i: Issue) => ({ id: i.id, severity: i.severity, title: i.title, fix: i.fix })) })) }, null, 2));
+    io.out.push(JSON.stringify({ ok: errors === 0, project: project.name, pdk: project.pdk.id, errors, warnings, ...(pins.length ? { pins } : {}), cells: result.map((r) => ({ cell: r.cell, issues: r.issues.map((i: Issue) => ({ id: i.id, severity: i.severity, title: i.title, fix: i.fix })) })) }, null, 2));
   } else {
+    for (const p of pins) io.out.push(`project: warning ${p.title}\n          ${p.fix}`);
     for (const r of result) {
       io.out.push(`${r.cell}: ${r.issues.length ? `${r.issues.filter((i) => i.severity === "error").length} errors, ${r.issues.filter((i) => i.severity === "warning").length} warnings` : "OK"}`);
       for (const i of r.issues) io.out.push(`  ${i.severity === "error" ? "ERROR  " : "warning"} ${i.title}\n          ${i.fix}`);
@@ -495,6 +548,37 @@ function cmdCheck(a: Args, io: Io): number {
     io.out.push(`${errors} errors, ${warnings} warnings in ${result.length} ${result.length === 1 ? "cell" : "cells"}`);
   }
   return errors ? 1 : 0;
+}
+
+/**
+ * The project's version pins (core/version-pins.ts): shown with what differs here, set from what is
+ * installed now (--freeze, "Tapeout freeze"), or removed (--clear). Exit 1 when shown pins differ.
+ */
+async function cmdPins(a: Args, io: Io): Promise<number> {
+  const { project, pdk } = load(a.dir);
+  if (a.flags.freeze && a.flags.clear) throw new UsageError("--freeze sets the pins and --clear removes them: give one.");
+  let next = project;
+  if (a.flags.freeze) {
+    const running = await runningVersions(project, pdk, { everything: true });
+    // The PDK's own pin is the project's pdk.version: frozen to the installed package too.
+    next = { ...project, pdk: { id: project.pdk.id, version: pdk.version }, pins: frozenPins(running, new Date().toISOString()) };
+  } else if (a.flags.clear) {
+    const { pins: _gone, ...rest } = project;
+    next = rest;
+  }
+  if (next !== project) writeProjectDir(resolve(a.dir), next);
+  const problems = a.flags.freeze || a.flags.clear ? [] : await pinsHere(next, pdk);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: problems.length === 0, pdk: next.pdk, pins: next.pins ?? null, problems, ...(a.flags.freeze ? { frozen: true } : a.flags.clear ? { cleared: true } : {}) }, null, 2));
+  else {
+    const p = next.pins;
+    if (!p) io.out.push(`${next.name}: no versions pinned${a.flags.clear ? " (cleared)" : ""}. Pin them with --freeze before a tapeout.`);
+    else {
+      io.out.push(`${next.name}: ${a.flags.freeze ? "frozen to" : "pinned to"} Latchworks ${p.app ?? "(any)"}, ${next.pdk.id} ${next.pdk.version}${p.frozenAt ? ` (frozen ${p.frozenAt})` : ""}`);
+      for (const [k, v] of Object.entries({ ...p.simulators, ...p.tools })) io.out.push(`  ${k.padEnd(10)} ${v}`);
+    }
+    for (const x of problems) io.out.push(`warning: ${x.title} ${x.fix}`);
+  }
+  return problems.length ? 1 : 0;
 }
 
 /**
@@ -651,8 +735,12 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       report.push({ cell: cell.name, ok: false, message: (e as Error).message, ...(f ? { reason: f.reason, fix: f.fix, log: f.log } : {}) });
     }
   }
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failed, engine, corner, pdk: pdk.id, cells: report }, null, 2));
+  // What made the runs (core/version-pins.ts), and the pins they do not meet.
+  const versions = await simulationVersions(project, pdk, typeof a.flags.engine === "string" ? engine : (cells[0].sim.engine ?? "ngspice"));
+  const pins = await pinsHere(project, pdk);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failed, engine, corner, pdk: pdk.id, versions, ...(pins.length ? { pins } : {}), cells: report }, null, 2));
   else {
+    for (const p of pins) io.out.push(`warning: ${p.title} ${p.fix}`);
     for (const r of report) {
       if (!r.ok) {
         io.out.push(`${r.cell}: FAILED — ${r.message}${r.reason ? `: ${r.reason}` : ""}`);
@@ -761,7 +849,13 @@ async function cmdSignoff(a: Args, io: Io): Promise<number> {
   }
   if (!out.length) throw new UsageError("No cell has devices to lay out. Draw a schematic with transistors first.");
   if (!all.length && !a.flags.json) io.out.push(`The ${pdk.manifest.name} package declares no sign-off decks, so only the built-in checks ran.`);
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log, ...r }) => (r.status === "failed" && log ? { ...r, log: simLogExcerpt(log, 15) } : r)) })) }, null, 2));
+  // What made the reports (each report lists its own programs too), and the pins they do not meet.
+  const versions = signoffVersions(pdk, out.flatMap((c) => c.reports.flatMap((r) => r.tools ?? [])));
+  const pins = await pinsHere(project, pdk);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing && !missing, pdk: pdk.id, versions, ...(pins.length ? { pins } : {}), cells: out.map((c) => ({ ...c, reports: c.reports.map(({ log, ...r }) => (r.status === "failed" && log ? { ...r, log: simLogExcerpt(log, 15) } : r)) })) }, null, 2));
+  else {
+    for (const p of pins) io.out.push(`warning: ${p.title} ${p.fix}`);
+  }
   return failing ? 1 : missing ? 2 : 0;
 }
 
@@ -923,7 +1017,12 @@ async function cmdVerify(a: Args, io: Io): Promise<number> {
       for (const r of runs.filter((x) => x.status === "failed")) io.out.push(`  run failed: ${r.label}: ${r.message}`);
     }
   }
-  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing, pdk: pdk.id, cells: results }, null, 2));
+  const versions = await simulationVersions(project, pdk, flagEngine ?? benches[0].cell.sim.engine ?? "ngspice");
+  const pins = await pinsHere(project, pdk);
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: !failing, pdk: pdk.id, versions, ...(pins.length ? { pins } : {}), cells: results }, null, 2));
+  else {
+    for (const p of pins) io.out.push(`warning: ${p.title} ${p.fix}`);
+  }
   return missingEngine && results.every((r) => r.runs > 0) && failing ? 2 : failing ? 1 : 0;
 }
 
@@ -950,10 +1049,13 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
   const { project, pdk, env } = load(a.dir);
   const format = a.flags.format;
   const out = a.flags.out;
-  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds" && format !== "oasis" && format !== "lef" && format !== "lib" && format !== "tapeout") {
-    throw new UsageError("--format must be spice, xschem, cace, gds, oasis, lef, lib or tapeout.");
+  if (format !== "spice" && format !== "xschem" && format !== "cace" && format !== "gds" && format !== "oasis" && format !== "lef" && format !== "lib" && format !== "lyp" && format !== "librelane" && format !== "tapeout") {
+    throw new UsageError("--format must be spice, xschem, cace, gds, oasis, lef, lib, lyp, librelane or tapeout.");
   }
   if (typeof out !== "string") throw new UsageError("--out <dir> is required.");
+  if ((a.flags.util !== undefined || a.flags.die !== undefined) && format !== "librelane") throw new UsageError("--util and --die set the outline LibreLane hardens to: use them with --format librelane.");
+  // The package's layers for KLayout, and the Digital workspace's RTL for LibreLane: not per cell.
+  if (format === "lyp" || format === "librelane") return exportProjectWide(format, a, io, project, pdk);
   if (a.flags.signoff && format !== "tapeout") throw new UsageError("--signoff runs the foundry decks for the tapeout bundle: use it with --format tapeout.");
   const minutes = a.flags.timeout === undefined ? 60 : Number(a.flags.timeout);
   if (!Number.isFinite(minutes) || minutes <= 0) throw new UsageError(`--timeout takes the minutes each deck may run, like --timeout 120 (got "${String(a.flags.timeout)}").`);
@@ -1016,8 +1118,9 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
         if (usesProblem) throw new UsageError(`--uses: ${usesProblem}`);
         // --signoff: the package's DRC and LVS decks on this layout, for the precheck.
         const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
-        const signoff = a.flags.signoff
-          ? (await runDecks(buildSignoffJobs(decks.map((c) => c.check), { pdk, layout, circuit }), pdk, minutes * 60_000, a)).map((r, i) => {
+        const deckReports = a.flags.signoff ? await runDecks(buildSignoffJobs(decks.map((c) => c.check), { pdk, layout, circuit }), pdk, minutes * 60_000, a) : undefined;
+        const signoff = deckReports
+          ? deckReports.map((r, i) => {
               // A deck that could not run (its program missing, a timeout) is a setup problem, not a finding.
               if (r.status !== "ran") throw new UsageError(`${decks[i].title} did not run: ${r.summary}${r.fix ? ` ${r.fix}` : ""}`);
               return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
@@ -1043,6 +1146,8 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
           ...(uses ? { pinUses: uses } : {}),
           ...(clockMHz !== undefined ? { clockHz: clockMHz * 1e6 } : {}),
           ...(signoff?.length ? { signoff } : {}),
+          // What made it: this app, the PDK, the cell's simulator and the decks' programs (core/version-pins.ts).
+          versions: { ...(await simulationVersions(project, pdk, cell.sim.engine ?? "ngspice")), ...(deckReports ? { tools: signoffVersions(pdk, deckReports.flatMap((r) => r.tools ?? [])).tools } : {}) },
         });
         if (a.flags.unpack) {
           // The files themselves (a shuttle's project repository takes them as they are).
@@ -1084,6 +1189,55 @@ async function cmdExport(a: Args, io: Io): Promise<number> {
   }
   if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: [...new Set(written)], ...(prechecks.length ? { precheck: prechecks } : {}), ...(notes.length ? { notes } : {}) }, null, 2));
   else io.out.push(...[...new Set(written)].map((f) => `wrote ${f}`), ...notes.map((n) => `note: ${n}`), `${new Set(written).size} files`);
+  return 0;
+}
+
+/** `export --format lyp|librelane`: files of the package or the project's RTL, written once. */
+function exportProjectWide(format: "lyp" | "librelane", a: Args, io: Io, project: Project, pdk: LoadedPdk): number {
+  const outRoot = resolve(a.flags.out as string);
+  let files: Record<string, string>;
+  const notes: string[] = [];
+  let run: string | undefined;
+  if (format === "lyp") files = { [`${pdk.id}.lyp`]: klayoutLayerProperties(pdk) };
+  else {
+    const input = projectHardenInput(project.digital);
+    if (!input) throw new UsageError("The project has no RTL in its Digital workspace. Write or import the Verilog there (rtl/), then export again.");
+    const top = typeof a.flags.top === "string" ? a.flags.top : input.top;
+    if (!top) throw new UsageError("No top module found in the RTL. Name it with --top <module>.");
+    const num = (k: string) => (a.flags[k] === undefined ? undefined : Number(a.flags[k]));
+    const clockMHz = num("clock") ?? project.digital?.clockMHz;
+    if (clockMHz !== undefined && !(clockMHz > 0)) throw new UsageError("--clock takes the clock's frequency in MHz, a number above 0 (for example --clock 50).");
+    const util = num("util");
+    if (util !== undefined && !(util > 0 && util < 1)) throw new UsageError(`--util is the cells' share of the core, between 0 and 1, like --util 0.5 (got ${String(a.flags.util)}).`);
+    let dieUm: [number, number] | undefined;
+    if (a.flags.die !== undefined) {
+      const m = /^\s*([0-9.]+)\s*(?:[xX×]\s*([0-9.]+))?\s*$/.exec(String(a.flags.die));
+      const w = m ? Number(m[1]) : NaN, h = m?.[2] ? Number(m[2]) : w;
+      const problem = Number.isFinite(w) && Number.isFinite(h) ? dieSizeProblem(w, h) : "it is not a size";
+      if (problem) throw new UsageError(`--die takes the outline in µm, W or WxH like --die 100x80 (${problem}).`);
+      dieUm = [w, h];
+    }
+    if (util !== undefined && dieUm) throw new UsageError("Give the outline one way: --util (sized from the cells) or --die WxH (fixed).");
+    try {
+      const d = librelaneDesign({ pdk, verilog: input.verilog, top, ...(input.sdc ? { sdc: input.sdc } : {}), ...(clockMHz !== undefined ? { clockMHz } : {}), ...(util !== undefined ? { utilization: util } : {}), ...(dieUm ? { dieUm } : {}) });
+      files = d.files;
+      notes.push(...d.notes);
+      run = librelaneCommand(d.config);
+    } catch (e) {
+      throw new UsageError((e as Error).message);
+    }
+  }
+  const written: string[] = [];
+  for (const [path, text] of Object.entries(files)) {
+    const dest = resolve(outRoot, path);
+    const rel = relative(outRoot, dest);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new UsageError(`Refusing to write ${path} outside the output folder.`);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, text);
+    written.push(dest);
+  }
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: true, format, files: written, ...(run ? { run } : {}), ...(notes.length ? { notes } : {}) }, null, 2));
+  else io.out.push(...written.map((f) => `wrote ${f}`), ...notes.map((n) => `note: ${n}`), ...(run ? [`run it in ${outRoot}: ${run}`] : []), `${written.length} files`);
   return 0;
 }
 
@@ -1995,10 +2149,13 @@ export function writeMacroOut(dir: string, manifest: MacroManifest, files: Macro
  */
 function cmdImportMacro(a: Args, io: Io): number {
   const { pdk } = load(a.dir);
-  if (typeof a.flags.dir !== "string") throw new UsageError("Say where the macro is: --dir <folder holding <cell>.gds, .lef, .cdl and .lib>.");
-  let r: ReturnType<typeof importMacroFolder>;
+  const fromRun = typeof a.flags.librelane === "string";
+  if (fromRun && a.flags.dir !== undefined) throw new UsageError("Give the macro one way: --dir <macro folder> or --librelane <run folder>.");
+  if (!fromRun && typeof a.flags.dir !== "string") throw new UsageError("Say where the macro is: --dir <folder holding <cell>.gds, .lef, .cdl and .lib>, or --librelane <LibreLane run folder>.");
+  let r: ReturnType<typeof importMacroFolder> & { spef?: string };
+  const opts = { ...(typeof a.flags.cell === "string" ? { cell: a.flags.cell } : {}), ...(typeof a.flags.ground === "string" ? { parentGroundNet: a.flags.ground } : {}) };
   try {
-    r = importMacroFolder(a.flags.dir, pdk, { ...(typeof a.flags.cell === "string" ? { cell: a.flags.cell } : {}), ...(typeof a.flags.ground === "string" ? { parentGroundNet: a.flags.ground } : {}) });
+    r = fromRun ? importLibrelaneRun(a.flags.librelane as string, pdk, opts) : importMacroFolder(a.flags.dir as string, pdk, opts);
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
@@ -2007,7 +2164,7 @@ function cmdImportMacro(a: Args, io: Io): number {
     else io.err.push(`Import refused: ${r.error}`, `  ${r.fix}`);
     return 1;
   }
-  const saved = a.flags.save ? writeMacroDir(resolve(a.dir), r.manifest, r.files) : null;
+  const saved = a.flags.save ? writeMacroDir(resolve(a.dir), r.manifest, r.files, r.spef !== undefined ? { spef: r.spef } : {}) : null;
   const behavioral = r.behavioral.ok ? { ok: true } : { ok: false, reason: r.behavioral.reason, fix: r.behavioral.fix };
   if (a.flags.json) io.out.push(JSON.stringify({ ok: true, ...macroSummary(r.manifest), warnings: r.warnings, notes: r.notes, behavioralSim: behavioral, saved }, null, 2));
   else {
@@ -2188,7 +2345,8 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "pdk") code = cmdPdk(a, io);
       else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
       else if (a.cmd === "new") code = cmdNew(a, io);
-      else if (a.cmd === "check") code = cmdCheck(a, io);
+      else if (a.cmd === "check") code = await cmdCheck(a, io);
+      else if (a.cmd === "pins") code = await cmdPins(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
       else if (a.cmd === "signoff") code = await cmdSignoff(a, io);
@@ -2216,6 +2374,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
     io.err.push(e instanceof UsageError ? e.message : internal ? `Internal error: ${(e as Error).message} (at ${(e as Error).stack?.split("\n")[1]?.trim() ?? "?"}). Please report it with the command that gave it.` : `Error: ${(e as Error).message}`);
     code = e instanceof UsageError ? 2 : 1;
   }
+  for (const n of takeSaveNotices()) io.err.push(`note: ${n}`);
   return { code, stdout: io.out.join("\n") + (io.out.length ? "\n" : ""), stderr: io.err.join("\n") + (io.err.length ? "\n" : "") };
 }
 

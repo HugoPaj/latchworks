@@ -33,6 +33,7 @@ const AgentConnectBody = lazyNamed(() => import("./AgentConnectModal.tsx"), "Age
 const RunHistoryBody = lazyNamed(() => import("./RunHistoryDialog.tsx"), "RunHistoryBody");
 const GdsImportBody = lazyNamed(() => import("./GdsImport.tsx"), "GdsImportBody");
 const AddonsBody = lazyNamed(() => import("./Addons.tsx"), "AddonsBody");
+const UpdatesBody = lazyNamed(() => import("./UpdatePrompt.tsx"), "UpdatesBody");
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string; floating?: boolean; windowName?: string }) {
   return (
@@ -444,5 +445,6 @@ export function Modals() {
   if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><Lazy><RunHistoryBody /></Lazy></Shell>;
   if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><Lazy><GdsImportBody /></Lazy></Shell>;
   if (modal === "addons") return <Shell title="Add-ons" wide><Lazy><AddonsBody /></Lazy></Shell>;
+  if (modal === "updates") return <Shell title="Updates"><Lazy><UpdatesBody /></Lazy></Shell>;
   return null;
 }

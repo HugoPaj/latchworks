@@ -4038,6 +4038,7 @@
     },
     "stdCells": {
       "libraryName": "gf180mcu_fd_sc_mcu7t5v0",
+      "librelane": { "pdk": "gf180mcuD" },
       "site": {
         "name": "GF018hv5v_mcu_sc7",
         "width": 560,

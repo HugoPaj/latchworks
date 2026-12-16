@@ -37,6 +37,8 @@ import {
 } from "./model/run-history.ts";
 import { activeTestbench } from "./model/testbenches.ts";
 import { uid, type Project } from "../../core/model/types.ts";
+import type { RunVersions } from "../../core/version-pins.ts";
+import { pdkOf } from "./store/derived.ts";
 import { useSpecs } from "./specs-run.ts";
 import { actions, setResultHolder, useApp } from "./store.ts";
 
@@ -56,6 +58,23 @@ setResultHolder(() => heldResultIds(get()));
 let counter = 0;
 let specCounter = 0;
 
+/** The simulators' versions as the backend reports them, asked once (the first runs may record none). */
+let simulatorVersions: Record<string, string | null> | null = null;
+let askedSimulators = false;
+
+/** What a run of `project` on `engine` is made with, for its record (core/version-pins.ts). */
+function versionsOf(project: Project, engine: string): RunVersions {
+  if (!askedSimulators) {
+    askedSimulators = true;
+    void backend()
+      .then((b) => b.listSimulators())
+      .then((list) => void (simulatorVersions = Object.fromEntries(list.map((x) => [x.id, x.available ? (x.version ?? null) : null]))))
+      .catch(() => {});
+  }
+  const pdk = pdkOf(project);
+  return { app: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev", pdk: { id: project.pdk.id, version: pdk?.version ?? project.pdk.version }, simulator: { engine, version: simulatorVersions?.[engine] ?? null } };
+}
+
 function drop(dropped: WaveRun[]) {
   if (!dropped.length) return;
   const gone = new Set(dropped.map((w) => w.id));
@@ -68,7 +87,7 @@ function drop(dropped: WaveRun[]) {
 /** Keeps the run that has just finished. */
 export function recordWaveRun(r: { cellId: string; plots: PlotData[]; sweep: WaveRun["sweep"]; ran: WaveRun["ran"]; seconds: number; project: Project; at?: number }) {
   const at = r.at ?? Date.now();
-  const run: WaveRun = { id: uid("run"), cellId: r.cellId, at, name: defaultRunName(++counter, at), pinned: false, plots: r.plots, sweep: r.sweep, ran: r.ran, seconds: r.seconds, project: r.project, size: plotsSize(r.plots) };
+  const run: WaveRun = { id: uid("run"), cellId: r.cellId, at, name: defaultRunName(++counter, at), pinned: false, plots: r.plots, sweep: r.sweep, ran: r.ran, seconds: r.seconds, project: r.project, size: plotsSize(r.plots), versions: versionsOf(r.project, r.ran?.engine ?? "ngspice") };
   const out = addWaveRun(get(), run);
   set({ waves: out.history.waves, specs: out.history.specs });
   drop(out.dropped);
@@ -159,7 +178,7 @@ useSpecs.subscribe((s, prev) => {
   const project = useApp.getState().project;
   const cell = project?.cells.find((c) => c.id === s.cellId);
   if (!project || !cell) return;
-  recordSpecRun({ cellId: cell.id, at: s.at, testbench: activeTestbench(cell), measurements: cell.specs?.measurements ?? [], runs: s.runs, project });
+  recordSpecRun({ cellId: cell.id, at: s.at, testbench: activeTestbench(cell), measurements: cell.specs?.measurements ?? [], runs: s.runs, project, versions: versionsOf(project, cell.sim.engine ?? "ngspice") });
 });
 
 // ---------- kept in the project folder ----------

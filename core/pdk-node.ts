@@ -7,6 +7,7 @@ import type { Pdk, PdkPlugin } from "./pdk.ts";
 import { validateCustomPdk } from "./pdk-migrate.ts";
 import { createHash } from "node:crypto";
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from "node:zlib";
+import { symbolsFromFiles } from "./model/pdk-symbol.ts";
 import { foundryFileMismatch, PACK_OVER_BYTES, PACKED_SUFFIX, pinnedTechFileSha256, registerFoundryLoader } from "./foundry-cells.ts";
 
 const BUNDLED_PDK_IDS = ["sky130", "gf180mcu", "ihp-sg13g2"] as const;
@@ -167,6 +168,18 @@ export function readTechFile(pdk: Pick<LoadedPdk, "id" | "dataDir" | "sources">,
   return bytes;
 }
 
+/**
+ * The package's `symbols/<name>.json` and xschem `symbols/<name>.sym` files read into
+ * `symbols` (core/model/pdk-symbol.ts); an entry pdk.json gives itself wins.
+ */
+export function withSymbolFiles<T extends Pdk>(pdk: T, packageDir: string): T {
+  const dir = join(packageDir, "symbols");
+  if (!existsSync(dir)) return pdk;
+  const files: Record<string, string> = {};
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isFile() && /\.(json|sym)$/.test(e.name)) files[e.name] = readFileSync(join(dir, e.name), "utf8");
+  return Object.keys(files).length ? { ...pdk, symbols: symbolsFromFiles(files, pdk.symbols) } : pdk;
+}
+
 /** Lets the GDS exporter read the package's foundry cells (`layout.cells`) from its installed tech folder. */
 function withFoundryCells(pdk: LoadedPdk): LoadedPdk {
   registerFoundryLoader(pdk.id, (file) => readTechFile(pdk, file));
@@ -181,7 +194,7 @@ export function loadPdk(id: string): LoadedPdk {
     const pdk = JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk;
     if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
     const res = resourcesRoot();
-    return withFoundryCells({ ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) });
+    return withFoundryCells(withSymbolFiles({ ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) }, bundledDir));
   }
   const customDir = safeChildDir(customPdksDir(), id);
   const customFile = join(customDir, "pdk.json");
@@ -189,7 +202,7 @@ export function loadPdk(id: string): LoadedPdk {
     const checked = validateCustomPdk(readFileSync(customFile, "utf8"));
     if (!checked.ok) throw new Error(`Custom PDK "${id}" is invalid: ${checked.errors.join("; ")}`);
     if (checked.pdk.id !== id) throw new Error(`Custom PDK folder "${id}" declares id "${checked.pdk.id}"`);
-    return withFoundryCells({ ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) });
+    return withFoundryCells(withSymbolFiles({ ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) }, customDir));
   }
   throw new Error(`No PDK package named "${id}" (looked for ${bundledFile} and ${customFile})`);
 }

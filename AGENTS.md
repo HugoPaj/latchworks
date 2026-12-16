@@ -46,9 +46,15 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | App in a browser with a dev backend | `cd app && npm run backend` and `npm run dev` |
 | Desktop app | `cd app && npx tauri dev` |
 | README and website screenshots (needs `npm run dev` and `npm run backend`) | `cd app && node test/readme-screenshots.ts` |
-| MCP server executable (into app resources, Node 26) | `node tools/build-mcp.ts` |
+| MCP server executable (into app resources, Node 26; also `latchworks cli`) | `node tools/build-mcp.ts` |
+| Save this project format's fixtures, before bumping it (docs/compatibility.md) | `node tools/format-fixtures.ts` |
+| One part of the IIC-OSIC-TOOLS job inside that image (docs/iic-osic-tools.md) | `bash tools/iic-osic-tools-ci.sh <part>` |
 
 New unit suites must be added to the `test` script in `package.json`; CI runs exactly that.
+`test:engine` runs six files at a time, the slowest first, so a new engine suite goes in its list
+by how long it takes. `test/signoff-engine.test.ts` runs there one package per file
+(`test/signoff-engine-<pdk>.test.ts` through `onPdk` in `test/engine-pdk.ts`; IHP's pad ring
+apart, `LATCHWORKS_SIGNOFF_PART=padring|other`); alone, it runs every package.
 
 ## Headless CLI
 
@@ -61,7 +67,7 @@ node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klay
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 node tools/cli.ts density <projectDir> [--cell name] [--die µm] [--fill [--save]] [--out dir] [--json]
-node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--json]
+node tools/cli.ts export  <projectDir> --format spice|xschem|cace|gds|oasis|lef|lib|lyp|librelane|tapeout --out <dir> [--cell name] [--shuttle id] [--unpack] [--signoff [--timeout minutes] [--no-cache]] [--top name] [--title t] [--author a] [--description d] [--uses pin=what,...] [--clock MHz] [--util 0.5] [--die WxH] [--json]
 node tools/cli.ts migrate <projectDir> --to <pdkId> --out <dir> [--no-scale-voltages] [--keep-widths] [--json]
 node tools/cli.ts import-gds <file.gds|file.oas> --pdk <pdkId> [--cell name] [--map 81/4=MET2,...] [--json]
 node tools/cli.ts import-gds <file.gds|file.oas> --project <dir> --into <cell> [--cell name] [--map ...] [--save] [--json]
@@ -75,8 +81,9 @@ node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fa
 node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] [--via-fence] [--bend] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts pdk check <pdkId | packageDir> [--json]
+node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
-node tools/cli.ts import-macro <projectDir> --dir <macroDir> [--cell name] [--ground net] [--save] [--json]
+node tools/cli.ts import-macro <projectDir> (--dir <macroDir> | --librelane <runDir>) [--cell name] [--ground net] [--save] [--json]
 node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 ```
 
@@ -129,6 +136,29 @@ metal (a foundry pin stub shorter than the rule, standing on its rail, is part o
 (`rules.wideSpacing`, IHP's M1.e/Mn.e: only past 1 µm of parallel run). The post-route ECO counts
 recovery, removal and clock-gating violations too: a block that fails them does not harden, and the
 fix names the reset's `set_false_path` or input delay.
+
+LibreLane both ways (`core/librelane.ts`, pure; the config keys are LibreLane 3's, checked against
+`hpretl/iic-osic-tools:2026.12`'s LibreLane 3.1). Out: `export --format librelane` (MCP `export_design`
+`librelane` with `top`, `clockMHz`, `utilization` or `dieUm`; the Digital workspace's Output →
+LibreLane, `librelaneExport` in `app/src/model/librelane-export.ts`, a zip of `<top>/`) writes
+`librelaneDesign`: `config.json` (LibreLane's PDK and library names from the package's
+`layout.stdCells.librelane`, the outline from `--util` or `--die`, the power grid's pitch, width and
+supply names from `stdCells.powerGrid`, `RT_MAX_LAYER`), `src/` (the RTL as `hardenInput` gathers it),
+the SDC (the project's, else `defaultSdc` with a false path from each asynchronous reset; `sdcClock`
+reads its clock back) and `pin_order.cfg` (inputs west, outputs east, as Harden places them;
+`rtlModulePorts`), with the command to run (`librelaneCommand`) and notes. In: `import-macro --librelane <runDir>` (MCP
+`import_hardened_macro` `librelane`; `importLibrelaneRun` in `core/digital-harden-node.ts`) reads
+`runs/<tag>/final/` (`librelaneRunViews`: a run folder, its `final/`, or the design folder's newest
+run), writes the powered netlist (`pnl/<design>.pnl.v`) as CDL against the package's standard
+cells (`poweredVerilogToCdl`, pins in the cells' CDL order) and checks it with
+`importHardenedMacro`; `--save` keeps the nominal SPEF beside the macro. `test/librelane.test.ts`
+(the config, the CDL, the fixture `test/fixtures/librelane/` from a real LibreLane run of a SKY130
+counter in the image), `app/test/librelane-export.test.ts`, and `test/librelane-engine.test.ts` (in
+`npm run test:engine`: the fixture imported and signed off clean by Magic DRC and Netgen LVS, two
+flop inputs swapped failing LVS; with LibreLane (`LATCHWORKS_LIBRELANE`, else PATH, with `PDK_ROOT`)
+a project's RTL exported, hardened, imported and signed off, its inputs on the west edge; skipped
+without the tools unless `LATCHWORKS_SIGNOFF_REQUIRED=1` / `LATCHWORKS_LIBRELANE_REQUIRED=1`, which
+the `librelane` part of `tools/iic-osic-tools-ci.sh` sets). OpenROAD alone is not driven.
 
 A project's macros: `listMacroDirs` / `readMacroViews` / `writeMacroDir` (core/digital-macro-node.ts)
 behind the dev backend's `listMacros`, `readMacro`, `writeMacro`, `importMacro` and `hardenDigital`
@@ -244,6 +274,39 @@ inputs swapped failing LVS (`test/macro-parent-fixture.ts`); `test/dev-backend-m
 `new` starts a project (the PDK's default corner, one empty cell `top`), keeping any RTL already in
 the folder's `rtl/` as the project's; every other command on a folder without `project.json` says to run it.
 
+The installed app runs the same CLI as `latchworks cli <command> …` (`cli` in `main.rs` starts the
+bundled `resources/mcp/latchworks-mcp` with `cli` and the arguments; its entry in `tools/build-mcp.ts`
+calls `runCli`), with the same flags, output and exit codes; `tools/ci-check.ts` runs `cli pdk check
+sky130 --json`, `cli new` and `cli check` on every OS.
+
+Formats and pins (docs/compatibility.md). A project folder is one format, `latchworks.project/<n>`
+in project.json and `latchworks.cell/<n>` in each cell file (`PROJECT_FORMAT_VERSION`, and
+`PDK_FORMAT_VERSION` for `latchworks.pdk/<n>`, also in `app/src-tauri/src/sim/pdk.rs`, in
+`core/model/project-format.ts`). Every reader goes through `migrateProjectFiles` (pure: the app's
+`readProjectFiles` in `app/src/model/files.ts`, which the CLI's `readProjectDir`, the MCP folder
+store and the dev backend's files all reach): an older folder runs the migration chain
+(`PROJECT_MIGRATIONS`, `n` to `n + 1` over the whole file map) in memory, and its first save writes
+the files it was opened from to `.latchworks/backup/<n>/` (`projectBackupFiles`, with a README and a
+`.gitignore`) and says so once (`migrationNotice`: the app's toast, the CLI's `note:` line, the MCP
+reply through `takeSaveNotices`); a newer folder, or a newer cell file in it, is refused
+(`NewerFormatError`, exit 2), as is a newer PDK package (`migratePdkData` in `validateCustomPdk`).
+Today's chain is the identity. `test/fixtures/projects/v<n>/` holds every starter template and the
+every-field project as format `n` saved them, with their checks (`node tools/format-fixtures.ts`,
+which refuses to write over a version); `test/project-format.test.ts` opens each through the app's
+loader, the CLI and the MCP server and holds it to those checks, and fails when the format's version
+moves without its migration and fixtures (a stand-in chain, `useProjectFormatChain`, exercises the
+migration, backup and notice in every reader). `Project.pins` (`app` a version range, `simulators`
+and `tools` by name, `frozenAt`; `readPins`) with the project's `pdk.version` are checked against
+what is installed (`pinProblems` in `core/version-pins.ts`; `runningVersions` in
+`core/versions-node.ts` asks only what is pinned): a warning of `cli check`, `sim`, `verify`,
+`signoff` and their MCP tools, a toast when the app opens the project, exit 1 of `cli pins`.
+`cli pins --freeze` and MCP `pin_versions` `freeze` ("Tapeout freeze", `frozenPins`) pin this
+Latchworks, the installed PDK and every simulator and program that reports a version; `--clear`
+removes them. Every result records what made it (`RunVersions`): `versions` in the CLI's and MCP's
+sim, verify and sign-off JSON, the app's run history (`WaveRun.versions`, `SpecRun.versions`), each
+`SignoffReport.tools` (`withTools` in `core/physical-tools.ts`, `with_tools` in `signoff.rs`: each
+program's version and where it was found) and the tapeout manifest's `versions`.
+
 Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 The flags each command takes are read from the usage text above (`COMMAND_FLAGS` in `tools/cli.ts`),
 so a flag the command does not take is refused with exit 2 before it runs, naming the nearest one
@@ -307,6 +370,23 @@ installed (`pdkFileReferences`; missing data is a warning to run `npm run setup`
 cells in their LEF and each harness frame against its template (`harnessFrameProblems`). Each
 finding has a severity, a JSON path, a message and a fix; exit 1 on any error. Tests:
 `test/pdk-check.test.ts`.
+
+Symbols in the package (docs/pdk-package-format.md, Symbols): a device's `symbol` names an entry of
+`Pdk.symbols`, read from `<package>/symbols/<name>.json` (`PdkSymbolDef`: shapes, pins, box, name and
+value slots) or an xschem `<name>.sym` (`readXschemSymbol` in `core/model/pdk-symbol.ts`, pure: lines,
+boxes, polygons, arcs, `B 5` pins, `@name` and the first other `@` text as the slots), merged in by
+`withSymbolFiles` (`core/pdk-node.ts`; `with_symbol_files` in `app/src-tauri/src/sim/pdk.rs` for the
+desktop's package list; `tools/bundle.ts` copies the folder). `deviceSymbol` (memoized per package)
+matches the symbol's pins to the device's by name, else by role, case-blind; a device without one,
+or whose symbol is broken or lacks a device pin, keeps its kind's drawing. Every consumer reads it:
+`localPins` / `localBox` / `sideLabels` in `core/model/symbols.ts` (connectivity, label placement),
+the canvas (`drawShapes` in `app/src/model/symbols-draw.ts`), `renderSchematicSvg` (`shapesSvg`) and
+the xschem export and import (`xsPins`: an xschem symbol of the same name keeps its own pin points).
+`symbolProblems` (`pdk check`, over the files in `core/pdk-check-node.ts`): a broken symbol, a device
+naming one the package lacks or missing a device pin are errors, a symbol pin the device lacks a
+warning. Tests: `test/pdk-symbols.test.ts` (a custom package with an xschem and a JSON symbol through
+the loader, connectivity under rotation, the SVG, labels, MCP, xschem both ways and `pdk check`),
+`app/test/pdk-symbol-draw.test.ts`, `cargo test` (`custom_pdk_save_list_and_delete_roundtrip`).
 
 ## Tcl scripting (Magic's layout commands)
 
@@ -839,6 +919,16 @@ by SREF, also in the flattened GDS the decks get. `tools/setup.ts` installs the 
 source's `subset` cuts a library down to the named structures). `test/foundry-cells.test.ts`
 covers it with stand-in GDS; the bipolar tests in `test/signoff-engine.test.ts` run the
 foundry decks.
+
+Ways out (docs/leaving-latchworks.md: each format another tool reads, with the test that proves
+it). `export --format lyp` (MCP `export_design` `lyp`) writes the package's layers as KLayout layer
+properties (`klayoutLayerProperties` in `core/klayout-lyp.ts`, pure: every GDS pair the export can
+write, drawn, pin and label purposes, derived and device masks, fill, named and coloured as in the
+editor). `test/ways-out.test.ts` holds the files, and `test/ways-out-engine.test.ts` (in
+`npm run test:engine`) has real KLayout open a GDS with its `.lyp` (every shape's layer named) and real
+Magic read the `.mag` a Tcl script saves (`port` lines with direction and use: `port <n> <dirs>
+[<use> <class>]`) and save it back line for line; skipped without the tools unless
+`LATCHWORKS_SIGNOFF_REQUIRED=1`.
 
 `core/oasis.ts` writes and reads OASIS over the same library model as `core/gds.ts`;
 `test/oasis-engine.test.ts` has KLayout read each file next to the GDSII and compare them
@@ -2055,9 +2145,34 @@ the prerelease and prints the pins to put in `core/addons.json`. A new build goe
 release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, no network) and
 `cargo test` (`addons::tests`).
 
+## Updates (signed, with a prompt)
+
+The desktop app updates itself through Tauri's updater plugin (`app/src-tauri/src/updater.rs`:
+`updater_info`, `check_update`, `download_update`, `install_update`, `open_release_page`). It is off
+while `plugins.updater.pubkey` in `tauri.conf.json` is the placeholder (`PUBKEY_PLACEHOLDER`), with
+`LATCHWORKS_NO_UPDATE` set (`tools/ci-check.ts` sets it), in a debug build, or with Help → Updates →
+Check for updates off. Channels: `stable` (the default; releases without a prerelease suffix) and
+`latest` (every release), each a `latest.json` on the `updater-<channel>` prerelease. The main window
+checks on start and once a day (`checkDue`), downloads in the background (the plugin verifies the
+signature) and shows "Latchworks X is ready" with the release notes, Restart now (saves and asks about
+running jobs first: `quitReason` in `desktop-lifecycle.ts`), Later and Skip this version
+(`app/src/ui/UpdatePrompt.tsx` over `app/src/update-store.ts`; the pure part, `app/src/model/updates.ts`,
+names an open project whose `pins.app` the new version would leave, `pinnedAgainst`). On Linux only the
+AppImage installs itself (`install_kind` reads the bundle type Tauri patches into the binary); a `.deb`
+or `.rpm` install reads the AppImage's entry and is told to download from the release page. Settings
+are this window's `localStorage` (`latchworks.updates`). `build.yml` signs only when the
+`TAURI_SIGNING_PRIVATE_KEY` secret is set and the app has a real public key (`createUpdaterArtifacts`
+through `tauri.updater.conf.json`; the SignPath-signed Windows installer signed again with `tauri signer
+sign`; the macOS `.app.tar.gz` named with version and architecture), and its release job writes
+`latest.json` (`tools/updater-manifest.ts` over `core/updater-manifest.ts`: `{os}-{arch}-{installer}`
+keys, `linux-<arch>-appimage` alone on Linux) onto the release and each channel's prerelease
+(`channelsOf`); without the secret it skips all of it. Tests: `app/test/updates.test.ts`,
+`test/updater-manifest.test.ts`, `cargo test` (`updater::tests`, including that the shipped
+config's key is the placeholder or a minisign public key).
+
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 40 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 41 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`; a relative `outDir` starts at the
 output folder, `--out` else `<project>/tapeout`, as each tool's description says); one item given where the
@@ -2101,7 +2216,9 @@ schematic's, and `run_analog_lint` simulates again rather than read post-layout 
 runs the package's decks on the cell's layout as it stands, as `cli signoff` (`checks`, `dieUm`,
 `fill`, `timeoutMinutes`, `cache`; `runDecks` in `mcp-tools-layout.ts`, shared with
 `generate_and_verify_layout`), recording the result for `build_tapeout_bundle` when no die or fill was
-added. `import_xschem` imports xschem schematics as `cli import-xschem` does (`readXschemFiles` and
+added. `pin_versions` shows the project's version pins with what differs here, freezes them or
+clears them, as `cli pins` does; the run, matrix and sign-off replies carry `versions` and any `pins`
+that differ. `import_xschem` imports xschem schematics as `cli import-xschem` does (`readXschemFiles` and
 `importXschemInto` in `tools/xschem-import.ts`): `paths` and `lib` inside the project folder, or
 `sources` as text.
 `import_gds` reads a GDSII or OASIS file (`file`, relative to the project folder, or `gdsBase64`)

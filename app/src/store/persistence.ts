@@ -7,6 +7,7 @@ import type { RunControl } from "../model/run.ts";
 import { toFiles } from "../model/files.ts";
 import { syncLayoutsFromProject } from "../model/layout-store.ts";
 import type { Cell, Project } from "../../../core/model/types.ts";
+import { migrationNotice } from "../../../core/model/project-format.ts";
 import { get, set } from "./state.ts";
 import { actions } from "../store.ts";
 
@@ -86,6 +87,18 @@ export function remember(dir: string, project: Project) {
 
 // ---------- saving ----------
 
+/**
+ * Folders opened in an older format and not saved since: the files their first save writes beside
+ * the project's (the old ones, under .latchworks/backup/<version>/), and the version they came from.
+ */
+const pendingBackups = new Map<string, { files: Record<string, string>; from: number }>();
+
+/** Remembers that the next save to `dir` keeps the files it was opened from (app/src/model/files.ts readProjectFiles). */
+export function rememberBackup(dir: string, backup: Record<string, string> | null, from: number | undefined) {
+  if (backup && from !== undefined) pendingBackups.set(dir, { files: backup, from });
+  else pendingBackups.delete(dir);
+}
+
 export function setOutsideChangeHandler(fn: typeof runtime.outsideChange) {
   runtime.outsideChange = fn;
 }
@@ -109,7 +122,13 @@ async function runSave(retry: boolean): Promise<void> {
   if (!project || !dir) return;
   set({ saveState: "saving" });
   try {
-    await (await backend()).writeProject(dir, toFiles(project));
+    // The first save of a project opened in an older format keeps its old files, and says so once.
+    const backup = pendingBackups.get(dir);
+    await (await backend()).writeProject(dir, backup ? { ...backup.files, ...toFiles(project) } : toFiles(project));
+    if (backup) {
+      pendingBackups.delete(dir);
+      actions.toast(migrationNotice(backup.from));
+    }
     if (runtime.projectEpoch !== epoch) return;
     runtime.onDisk = { dir, project };
     if (get().project === project) {

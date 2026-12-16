@@ -7,6 +7,7 @@ import { eng } from "../format.ts";
 import { evalExpr } from "../expr.ts";
 import { evalParamExpr, resolveDesignVars } from "../subckt.ts";
 import { sparamPorts } from "./sparam.ts";
+import { deviceSymbol } from "./pdk-symbol.ts";
 import { fallbackPorts, orderPorts, portSourceOf, PORT_SOURCE_LABEL, type PortSource } from "./cell-views.ts";
 import type { Cell, CustomSymbol, Part, PinDir, Project, SymbolPreset, SymbolShape, Wave } from "./types.ts";
 
@@ -464,6 +465,9 @@ export function localPins(part: Part, env: Env): Pin[] {
   switch (part.kind) {
     case "device": {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
+      // The package's own symbol when it has one (core/model/pdk-symbol.ts), else the kind's.
+      const sym = deviceSymbol(env.pdk, dev);
+      if (sym) return sym.pins.map((p) => ({ ...p }));
       // A device this PDK does not have keeps the transistor outline, so its wires stay put.
       return dev ? devicePins(dev) : [{ name: "g", x: -30, y: 0 }, { name: "d", x: 0, y: -30 }, { name: "s", x: 0, y: 30 }, { name: "b", x: 20, y: 0 }];
     }
@@ -534,6 +538,8 @@ function localBox(part: Part, env: Env): Box {
   switch (part.kind) {
     case "device": {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
+      const sym = deviceSymbol(env.pdk, dev);
+      if (sym) return { ...sym.box };
       if (dev && isTwoPin(dev.kind)) return { x1: -12, y1: -30, x2: hasRole(dev, "substrate") ? 20 : 12, y2: 30 };
       return { x1: -30, y1: -30, x2: 20, y2: 30 };
     }
@@ -715,10 +721,13 @@ export function sideLabels(part: Part, env: Env): { at: LabelSpots; name: string
   switch (part.kind) {
     case "device": {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
-      // Clear of the symbol and selection frame: further out when it has a pin on that side.
-      tx = dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 18 : 26;
+      const sym = deviceSymbol(env.pdk, dev);
       name = part.name;
       sub = dev ? deviceSummary(dev, resolvedPartParams(part, env)) : "";
+      // A package symbol's own text slots, where it has them.
+      if (sym?.text.name) return { at: { name: sym.text.name, sub: sym.text.value ?? [sym.text.name[0], sym.text.name[1] + 12.5] }, name, sub };
+      // Clear of the symbol and selection frame: further out when it has a pin on that side.
+      tx = sym ? Math.max(Math.abs(sym.box.x1), Math.abs(sym.box.x2)) + 6 : dev && isTwoPin(dev.kind) && !hasRole(dev, "substrate") ? 18 : 26;
       break;
     }
     case "vsource":

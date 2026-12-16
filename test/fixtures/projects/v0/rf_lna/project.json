@@ -1,0 +1,16 @@
+{
+  "format": "latchworks.project/0",
+  "name": "rf_lna",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxqbyup4dxuz",
+      "name": "rf_lna",
+      "file": "cells/rf_lna.cell.json"
+    }
+  ]
+}

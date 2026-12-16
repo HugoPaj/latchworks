@@ -4737,6 +4737,7 @@
     },
     "stdCells": {
       "libraryName": "sky130_fd_sc_hd",
+      "librelane": { "pdk": "sky130A" },
       "site": {
         "name": "unithd",
         "width": 460,

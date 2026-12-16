@@ -1260,6 +1260,10 @@ button.primary.sim { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Crash recovery (ui/RecoveryPrompt.tsx) */
 .dialog.recovery-dialog { width: min(520px, 92vw); }
+.dialog.update-dialog { width: min(560px, 92vw); }
+.update-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.update-body p { margin: 0; }
+.update-notes { margin: 0; max-height: 300px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sheet); font: inherit; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .recovery-body { display: flex; flex-direction: column; gap: 8px; }
 .recovery-body p { margin: 0; }
 .recovery-dir { word-break: break-all; }

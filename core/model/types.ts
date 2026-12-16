@@ -518,6 +518,24 @@ export interface Project {
    * in `macros/<cell>/` and are matched to it by hash (core/digital-macro.ts `evaluateMacroSyncState`).
    */
   macros?: Record<string, ProjectMacroEntry>;
+  /**
+   * The versions work on this project must reproduce with (core/version-pins.ts): a run on others
+   * warns, naming what differs. Set by "Tapeout freeze" (`cli pins --freeze`, MCP `pin_versions`);
+   * the PDK's own version is `pdk.version`.
+   */
+  pins?: ProjectPins;
+}
+
+/** Versions a project is pinned to; each left out is not pinned. */
+export interface ProjectPins {
+  /** The Latchworks version or a range of them: `0.3.23`, `>=0.3.23 <0.4.0`, `^0.3.23`, `~0.3.23`. */
+  app?: string;
+  /** Simulator engine (ngspice, xyce, vacask) to the version it reports. */
+  simulators?: Record<string, string>;
+  /** Sign-off and EM program (magic, klayout, netgen, fasthenry, openems) to its version. */
+  tools?: Record<string, string>;
+  /** When the pins were set from what was installed (ISO time). */
+  frozenAt?: string;
 }
 
 /** A macro as the project and the shared document hold it (manifest and placement abstract): never its GDS or its routing. */

@@ -1,0 +1,14 @@
+{
+  "miller_opamp": [
+    "warning no-layout"
+  ],
+  "top": [
+    "error float-b1-in",
+    "error float-b1-out",
+    "error float-b2-a",
+    "error float-b2-y",
+    "error no-ground",
+    "warning stale-view-b1"
+  ],
+  "buf": []
+}

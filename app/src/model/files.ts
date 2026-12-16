@@ -7,6 +7,8 @@ import { readProjectMacros } from "../../../core/digital-macro.ts";
 import { readDrcWaivers } from "../../../core/drc-waivers.ts";
 import { withEvaluatedLiterals } from "../../../core/model/expr-literals.ts";
 import { isSafeRtlFileName, readRtlFiles, RTL_DIR, rtlFilesFromFolder } from "./digital-files.ts";
+import { currentCellFormat, currentProjectFormatVersion, migrateProjectFiles, projectBackupFiles, type ProjectMigration } from "../../../core/model/project-format.ts";
+import { readPins } from "../../../core/version-pins.ts";
 
 /**
  * Each cell's file, from its name: letters, digits, `_` and `-`, at most 80 of them, and apart from
@@ -58,7 +60,7 @@ function cellJson(view: Cell): string {
   const rows = (items: unknown[]) => (items.length ? `[\n${items.map((i) => `    ${JSON.stringify(i)}`).join(",\n")}\n  ]` : "[]");
   return [
     "{",
-    `  "format": "latchworks.cell/0",`,
+    `  "format": ${JSON.stringify(currentCellFormat())},`,
     `  "id": ${JSON.stringify(cell.id)},`,
     `  "name": ${JSON.stringify(cell.name)},`,
     ...(cell.sim ? [`  "sim": ${JSON.stringify(cell.sim)},`] : []),
@@ -123,7 +125,8 @@ export function toFiles(drawn: Project): Record<string, string> {
   const files: Record<string, string> = {};
   const fileOf = cellFileNames(project.cells);
   const index = {
-    format: project.format,
+    // A save is always in this build's format (an older project read in is migrated, core/model/project-format.ts).
+    format: `latchworks.project/${currentProjectFormatVersion()}`,
     name: project.name,
     pdk: project.pdk,
     corner: project.corner,
@@ -137,6 +140,8 @@ export function toFiles(drawn: Project): Record<string, string> {
     ...(digitalJson(project.digital) ? { digital: digitalJson(project.digital) } : {}),
     // The macros' manifests and placement abstracts (never their files, which stay in macros/<cell>/).
     ...(readProjectMacros(project.macros) ? { macros: readProjectMacros(project.macros) } : {}),
+    // The versions the project is pinned to (core/version-pins.ts); left out until frozen.
+    ...(readPins(project.pins) ? { pins: readPins(project.pins) } : {}),
   };
   files["project.json"] = JSON.stringify(index, null, 2) + "\n";
   for (const cell of project.cells) files[fileOf.get(cell)!] = cellJson(cell);
@@ -153,9 +158,36 @@ function testbenchFields(c: { sim?: unknown; specs?: unknown; testbench?: unknow
   return fields;
 }
 
+/** A project read from its folder's files, with how it was brought to this build's format. */
+export interface ReadProject {
+  project: Project;
+  /** Set when the folder was saved in an older format and migrated in memory. */
+  migration: ProjectMigration | null;
+  /**
+   * With `migration`: the files the first save writes beside the project's (the old files under
+   * `.latchworks/backup/<version>/`), then forgets; core/model/project-format.ts `projectBackupFiles`.
+   */
+  backup: Record<string, string> | null;
+}
+
+/**
+ * Reads a project folder's files (every reader: the app, the CLI, the MCP server). An older format
+ * is migrated in memory (`migration`, `backup` for the first save); a newer one is refused with the
+ * version it needs.
+ */
+export function readProjectFiles(files: Record<string, string>): ReadProject {
+  const migration = migrateProjectFiles(files);
+  const migrated = migration.from < migration.to;
+  return { project: parseProjectFiles(migration.files), migration: migrated ? migration : null, backup: migrated ? projectBackupFiles(files, migration.from, migration.to) : null };
+}
+
+/** A project from its folder's files (see readProjectFiles). */
 export function fromFiles(files: Record<string, string>): Project {
+  return readProjectFiles(files).project;
+}
+
+function parseProjectFiles(files: Record<string, string>): Project {
   const index = JSON.parse(files["project.json"]);
-  if (index.format !== "latchworks.project/0") throw new Error("This folder was saved by a newer version of Latchworks.");
   const cells: Cell[] = index.cells.map((entry: { id: string; name: string; file: string }) => {
     const text = files[entry.file];
     if (!text) throw new Error(`The project lists "${entry.name}" but ${entry.file} is missing.`);
@@ -190,5 +222,6 @@ export function fromFiles(files: Record<string, string>): Project {
     ...comments,
     ...(readDigital(index.digital, files) ? { digital: readDigital(index.digital, files) } : {}),
     ...(readProjectMacros(index.macros) ? { macros: readProjectMacros(index.macros) } : {}),
+    ...(readPins(index.pins) ? { pins: readPins(index.pins) } : {}),
   });
 }

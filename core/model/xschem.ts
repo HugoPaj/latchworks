@@ -10,6 +10,7 @@ import { defaultAcInput, MAX_RUNS, sweepValues, toAnalyses } from "./analyses.ts
 import { connectivity } from "./connectivity.ts";
 import { usedCells } from "./circuit.ts";
 import type { Pdk, PdkDevice } from "../pdk.ts";
+import { deviceSymbol } from "./pdk-symbol.ts";
 import { cellPorts, localPins, partBox, partPins, PASSIVE_DEFAULT, supplyNetName, type Box, type Env } from "./symbols.ts";
 import { defaultSim, GRID, isElectrical, isPassive, isSource, snap, uid, type Cell, type CellView, type DcRange, type ExternalSubckt, type FrequencyRange, type Part, type Project, type Wave, type Wire } from "./types.ts";
 
@@ -36,8 +37,17 @@ const XS_SWITCH: Record<string, [number, number]> = { P: [0, -30], M: [0, 30], C
 /** xschem's own symbols for the ideal parts. */
 const XS_IDEAL = { vsource: "vsource", isource: "isource", res: "res", cap: "capa", ind: "ind" } as const;
 
-function xsPins(dev: PdkDevice, override?: Record<string, [number, number]>): Record<string, [number, number]> {
-  if (override) return override;
+const xsSymBase = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.sym$/i, "").toLowerCase();
+
+/**
+ * Where the pins of the xschem symbol `xsSymbol` that stands for a device are: the package's
+ * `xschem.devices[id].pins`, else the package's own symbol when it was read from that same
+ * `.sym` (core/model/pdk-symbol.ts), else where xschem symbols of the kind usually have them.
+ */
+function xsPins(dev: PdkDevice, override?: Record<string, [number, number]>, pdk?: Pick<Pdk, "symbols">, xsSymbol?: string): Record<string, [number, number]> {
+  if (override) return { ...override };
+  const sym = pdk && xsSymbol ? deviceSymbol(pdk, dev) : null;
+  if (sym?.xschem && xsSymBase(sym.xschem) === xsSymBase(xsSymbol!)) return Object.fromEntries(sym.pins.map((p) => [p.name, [p.x, p.y] as [number, number]]));
   const out: Record<string, [number, number]> = {};
   for (const pin of dev.pins) {
     const at = XS_ROLE[dev.kind][pin.role];
@@ -208,7 +218,7 @@ function cellSch(cell: Cell, env: Env, top: boolean): string {
       const xsNet = (pin: string) => (netOf(part, pin) === "0" ? "GND" : netOf(part, pin));
       const attrs = map.attrs.replace(/\{([^}]+)\}/g, (_, body: string) => (body.startsWith("net.") ? xsNet(body.slice(4)) : fmt(evalExpr(body, params))));
       out.push(`C {${map.symbol}} ${x} ${y} 0 0 {name=${part.name}\n${attrs}}`);
-      for (const [pin, [px, py]] of Object.entries(xsPins(dev, map.pins))) label(x + px, y + py, netOf(part, pin));
+      for (const [pin, [px, py]] of Object.entries(xsPins(dev, map.pins, pdk, map.symbol))) label(x + px, y + py, netOf(part, pin));
     } else if (isSource(part.kind) && top) {
       // The source the AC or noise analysis is driven from gets the small-signal stimulus, as in the editor.
       const value = sourceValue(part.wave ?? { type: "dc", v: 0 }, part.ac ?? (part.name === acInput ? { mag: 1, phase: 0 } : undefined), env);
@@ -1212,7 +1222,7 @@ export function importXschem(files: Record<string, string>, pdk: Pdk, opts: Xsch
         for (const [attr, pin] of attrNetPins(template)) if (attrLower[attr]) nets[pin] = attrLower[attr];
         const part: Part = { id: uid("p"), kind: "device", device: dev.id, x: lx, y: ly, rot, flip, name: name || "M1", params: devParams };
         parts.push(part);
-        const xsMap = xsPins(dev, xsOverride);
+        const xsMap = xsPins(dev, xsOverride, pdk, comp.sym);
         for (const pin of Object.keys(nets)) if (!xsMap[pin]) xsMap[pin] = [0, 0];
         pinsAt(part, xsMap, nets);
         continue;

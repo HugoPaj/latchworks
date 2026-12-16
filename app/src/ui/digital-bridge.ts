@@ -41,6 +41,8 @@ export const useDigitalFlow = create<{
   cancel: (() => void) | null;
   download: (() => void) | null;
   netlist: (() => void) | null;
+  /** Saves the RTL as a LibreLane design folder (`<top>-librelane.zip`). */
+  librelane: (() => void) | null;
   pickTemplate: ((id: string) => void) | null;
   setClockMHz: ((mhz: number) => void) | null;
   setLeftOpen: ((open: boolean) => void) | null;
@@ -74,6 +76,7 @@ export const useDigitalFlow = create<{
   cancel: null,
   download: null,
   netlist: null,
+  librelane: null,
   pickTemplate: null,
   setClockMHz: null,
   setLeftOpen: (leftOpen) => set({ leftOpen }),

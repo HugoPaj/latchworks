@@ -167,6 +167,8 @@ for (const id of ids) {
   checkInstalled(pdk);
   mkdirSync(join(out, "pdks", id), { recursive: true });
   cpSync(join(pdk.packageDir, "pdk.json"), join(out, "pdks", id, "pdk.json"));
+  // The package's device symbols (core/model/pdk-symbol.ts), read in by the app's list_pdks.
+  if (existsSync(join(pdk.packageDir, "symbols"))) cpSync(join(pdk.packageDir, "symbols"), join(out, "pdks", id, "symbols"), { recursive: true });
   cpSync(join(pdk.dataDir, "models"), join(out, "pdk-data", id, "models"), {
     recursive: true,
     filter: (src) => !src.endsWith(".installed"),

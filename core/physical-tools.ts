@@ -9,6 +9,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, re
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { delimiter, join } from "node:path";
 import type { SignoffJob, SignoffRun, SignoffStepResult } from "./signoff.ts";
+import type { ToolVersion } from "./version-pins.ts";
 import { EM_TOOL_INFO, EM_TOOLS, type EmJob, type EmRun, type EmStepResult, type EmTool, type EmToolInfo } from "./em-job.ts";
 import { bundledTool, launchCommand, TECH_LINK, techNeedsLink, type ToolLaunch } from "./signoff-tools.ts";
 import { addonLaunch } from "./addons-node.ts";
@@ -213,10 +214,27 @@ function signoffCacheFor(job: SignoffJob, opts: SignoffRunOptions, launches: (To
   }
 }
 
-/** The run, kept for next time when it finished cleanly. */
-function kept(job: SignoffJob, cache: { dir: string; key: string } | null, run: SignoffRun): SignoffRun {
+/** The run, kept for next time when it finished cleanly, with the programs that made it. */
+function kept(job: SignoffJob, cache: { dir: string; key: string } | null, run: SignoffRun, launches: (ToolLaunch | null)[]): SignoffRun {
   if (cache && signoffRunCacheable(job, run)) writeCachedSignoffRun(cache.dir, cache.key, run);
-  return run;
+  return withTools(run, job, launches);
+}
+
+/**
+ * Each step's program, with the version its tool.json gives (null for one found on PATH or through
+ * LATCHWORKS_<TOOL>, which a run never starts just to ask: `signoffVersions` in
+ * core/versions-node.ts asks those once), as the run's record (core/version-pins.ts).
+ */
+function withTools(run: SignoffRun, job: SignoffJob, launches: (ToolLaunch | null)[]): SignoffRun {
+  const seen = new Set<string>();
+  const tools: ToolVersion[] = [];
+  job.steps.forEach((s, i) => {
+    const l = launches[i];
+    if (!l || seen.has(s.tool)) return;
+    seen.add(s.tool);
+    tools.push({ tool: s.tool, version: l.version, source: l.source });
+  });
+  return tools.length ? { ...run, tools } : run;
 }
 
 /**
@@ -231,7 +249,7 @@ export function runSignoffJob(job: SignoffJob, opts: SignoffRunOptions): Signoff
   const launches = job.steps.map((s) => toolLaunch(s.tool, opts.path));
   const cache = signoffCacheFor(job, opts, launches);
   const hit = cache && readCachedSignoffRun(cache.dir, cache.key);
-  if (hit) return hit;
+  if (hit) return withTools(hit, job, launches);
   const steps: SignoffStepResult[] = [];
   let run: ReturnType<typeof prepareSignoffRun> | null = null;
   try {
@@ -251,7 +269,7 @@ export function runSignoffJob(job: SignoffJob, opts: SignoffRunOptions): Signoff
       steps.push({ tool: step.tool, code: timedOut ? null : r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : ""), ...(timedOut ? { timedOutMin: limit / 60_000 } : {}) });
       if (r.error) break;
     }
-    return kept(job, cache, { steps, outputs: readSignoffOutputs(job, run.dir) });
+    return kept(job, cache, { steps, outputs: readSignoffOutputs(job, run.dir) }, launches);
   } finally {
     if (run) removeSignoffRun(run.dir, run.links);
   }
@@ -268,7 +286,7 @@ export async function runSignoffJobAsync(job: SignoffJob, opts: SignoffRunOption
   const launches = job.steps.map((s) => toolLaunch(s.tool, opts.path));
   const cache = signoffCacheFor(job, opts, launches);
   const hit = cache && readCachedSignoffRun(cache.dir, cache.key);
-  if (hit) return hit;
+  if (hit) return withTools(hit, job, launches);
   const steps: SignoffStepResult[] = [];
   let run: ReturnType<typeof prepareSignoffRun> | null = null;
   let cancelled = false;
@@ -296,7 +314,7 @@ export async function runSignoffJobAsync(job: SignoffJob, opts: SignoffRunOption
       }
       if (r.code === null) break;
     }
-    return kept(job, cache, { steps, outputs: cancelled ? {} : readSignoffOutputs(job, run.dir), ...(cancelled ? { cancelled: true } : {}) });
+    return kept(job, cache, { steps, outputs: cancelled ? {} : readSignoffOutputs(job, run.dir), ...(cancelled ? { cancelled: true } : {}) }, launches);
   } catch (e) {
     return { steps: [...steps, { tool: job.steps[0]?.tool ?? "magic", code: null, stdout: "", stderr: `Could not set up the run: ${(e as Error).message}` }], outputs: {} };
   } finally {

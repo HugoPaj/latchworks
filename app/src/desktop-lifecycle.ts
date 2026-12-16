@@ -291,7 +291,13 @@ async function flushBeforeClose(): Promise<void> {
   await settleWithin(actions.flushSave(), 8000, "");
 }
 
-/** Does what the dropped files ask: open a project, import GDS/OASIS as the layout, import xschem cells. */
+/** Saves, then says what quitting now would lose (null when nothing): Restart now on an update asks it. */
+export async function quitReason(): Promise<string | null> {
+  await flushBeforeClose();
+  return closeGuardReason(await guardInput());
+}
+
+/** Does what the dropped files ask:open a project, import GDS/OASIS as the layout, import xschem cells. */
 export async function handleDrop(paths: readonly string[], read: (path: string) => Promise<Uint8Array | null>): Promise<void> {
   const { useApp, actions, derived } = await import("./store.ts");
   const plan = classifyDrops(paths);

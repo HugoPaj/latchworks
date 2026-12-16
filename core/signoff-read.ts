@@ -175,16 +175,28 @@ export function parseNetgenReport(text: string, check: SignoffCheck = "lvs-netge
       if (a) sch.add(a[1]);
       if (b) lay.add(b[1]);
     }
-    // A net of one name paired with a net of another in the mismatch fragments ("Net: out |Net: in"): a terminal on the wrong net.
+    // A net paired with another in the mismatch fragments ("Net: out |Net: in"): a terminal on the wrong net. Netgen
+    // 1.5.336 pairs nets of one name and lists what each side reaches beneath ("  cell/pin = n"): the net connects
+    // differently when those lists differ. Nets that only stand beside them in a fragment list the same on both sides.
     const netPart = text.slice(Math.max(0, text.search(/^NET mismatches/m)), text.search(/^DEVICE mismatches/m) > 0 ? text.search(/^DEVICE mismatches/m) : undefined);
-    if (/^NET mismatches/m.test(text))
-      for (const l of netPart.split(/\r?\n/)) {
-        const pair = /^Net: (\S+)\s*\|Net: (\S+)\s*$/.exec(l);
-        if (pair && pair[1] !== pair[2]) {
+    if (/^NET mismatches/m.test(text)) {
+      const rows = netPart.split(/\r?\n/);
+      for (let i = 0; i < rows.length; i++) {
+        const pair = /^Net: (\S+)\s*\|Net: (\S+)\s*$/.exec(rows[i]);
+        if (!pair) continue;
+        const left: string[] = [], right: string[] = [];
+        // Netgen's columns are 43 characters, then "|"; a pin may hold a "|" itself ("(1|3)").
+        for (let j = i + 1; j < rows.length && /^\s/.test(rows[j]); j++) {
+          const l = rows[j].slice(0, 43), r = rows[j].slice(44);
+          if (l.trim()) left.push(l.trim());
+          if (r.trim()) right.push(r.trim());
+        }
+        if (pair[1] !== pair[2] || left.sort().join("\n") !== right.sort().join("\n")) {
           lay.add(pair[1]);
           sch.add(pair[2]);
         }
       }
+    }
     if (sch.size || lay.size) add(`These nets connect differently in the layout and the schematic: ${[...new Set([...lay, ...sch])].join(", ")}.`, "Check what each of these nets reaches in the layout (the report lists the pins on each side): a wire to the wrong pad or pin, an open or a short. Fix it and run LVS again.");
     if (/failed pin matching/i.test(text)) {
       // The top cell's pin table is the last one: "name |(no matching pin)" is a layout pin the
@@ -304,7 +316,9 @@ export function magicLoadProblem(job: SignoffJob, run: SignoffRun): string | nul
 
 /** Turns a finished run into a report: findings with a place and a fix, or why the check could not run. */
 export function readSignoffRun(job: SignoffJob, run: SignoffRun): SignoffReport {
-  const report = readJobRun(job, run);
+  const read = readJobRun(job, run);
+  // The programs that made it (core/version-pins.ts), carried into the report.
+  const report = run.tools ? { ...read, tools: run.tools } : read;
   return run.reused ? { ...report, reused: run.reused, summary: `${report.summary.replace(/\.$/, "")} (not run again: same inputs as the run of ${runTime(run.reused.at)}).` } : report;
 }
 

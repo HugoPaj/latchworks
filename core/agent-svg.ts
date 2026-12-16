@@ -7,8 +7,9 @@ import type { AnalogLintReport } from "./analog-lint.ts";
 import type { OpValues } from "./oppoint.ts";
 import { connectivity } from "./model/connectivity.ts";
 import { localPins, partBox, partPins, sideLabels, supplyNetName, toWorld, type Env } from "./model/symbols.ts";
+import { deviceSymbol } from "./model/pdk-symbol.ts";
 import { labelInputs, placeLabels } from "./model/label-place.ts";
-import type { Cell, Part } from "./model/types.ts";
+import type { Cell, Part, SymbolShape } from "./model/types.ts";
 
 const esc = (s: string) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -64,12 +65,35 @@ export interface SchematicSvgOptions {
 
 const REGION_COLOR: Record<string, string> = { saturation: "#3ddc84", triode: "#ffb020", subthreshold: "#5fb3ff", cutoff: "#9aa3b2" };
 
+/** A package symbol's or custom block symbol's shapes as SVG, in its own coordinates. */
+function shapesSvg(shapes: SymbolShape[], ink: string): string {
+  return shapes
+    .map((s) => {
+      switch (s.type) {
+        case "line":
+          return `<line x1="${s.x1}" y1="${s.y1}" x2="${s.x2}" y2="${s.y2}"/>`;
+        case "rect":
+          return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="4"/>`;
+        case "circle":
+          return `<circle cx="${s.cx}" cy="${s.cy}" r="${s.r}"/>`;
+        case "polygon":
+          return `<polygon points="${s.points.map(([x, y]) => `${x},${y}`).join(" ")}"/>`;
+        case "text":
+          return `<text x="${s.x}" y="${s.y}" font-size="10" text-anchor="middle" dominant-baseline="middle" stroke="none" fill="${ink}">${esc(s.text)}</text>`;
+      }
+    })
+    .join("");
+}
+
 /** The body of a part in its own coordinates (origin at the part's position). */
 function symbolBody(part: Part, env: Env, ink: string): string {
   const L = (x1: number, y1: number, x2: number, y2: number) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
   switch (part.kind) {
     case "device": {
       const dev = env.pdk.devices.find((d) => d.id === part.device);
+      // The package's own symbol, as the canvas draws it.
+      const sym = deviceSymbol(env.pdk, dev);
+      if (sym) return shapesSvg(sym.shapes, ink);
       const kind = dev?.kind ?? "nmos";
       if (kind === "nmos" || kind === "pmos") {
         const p = kind === "pmos";

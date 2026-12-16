@@ -360,6 +360,11 @@ test("black-box LVS of the chip: every ring cell a closed box with its abstract'
   assert.equal(kind.clean, false);
   assert.ok(kind.findings.some((f) => f.message === `${structureOf("io_vccd")}: 2 in the layout, 1 in the schematic.`), JSON.stringify(kind.findings.map((f) => f.message)));
   assert.ok(kind.findings.some((f) => f.message === `${structureOf("io_vssd")}: none in the layout, 1 in the schematic.`));
+  // The input pad on the output's net, from Netgen 1.5.336 (IIC-OSIC-TOOLS 2026.12), which pairs nets of one name
+  // and lists their different pins beneath ("Net: in |Net: in"), where 1.5.272 wrote "(no matching net)".
+  const net = readSignoffRun(job, ranWith(job, { "layout.spice": "* extracted", "lvs.txt": readFileSync(new URL("./fixtures/signoff/netgen-blackbox-ownpad-wrong-net.txt", import.meta.url), "utf8") }));
+  assert.equal(net.clean, false);
+  assert.deepEqual(net.findings.map((f) => f.message), ["These nets connect differently in the layout and the schematic: out, in."]);
   // The opened-up netlist (the tapeout's) takes its subcircuits from all the package's files.
   const open = padRingCircuit(circuit, chip, sky);
   assert.equal(open.instances.length, circuit.instances.length + chip.refs!.filter((r) => /^(CORNER|FILL|PAD|LINK)_/.test(r.id)).length);

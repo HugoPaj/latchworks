@@ -32,7 +32,7 @@ export function fixture(): Project {
     testbench: "default",
     testbenches: [{ name: "default", sim: amp.sim, ...(amp.specs ? { specs: amp.specs } : {}) }, tb2],
     viewConfig: { [`cell:amp-id`]: "vx", [`inst:X9`]: "vb" },
-    layout: { name: "amp", shapes: [] } as never,
+    layout: { name: "amp", shapes: [], labels: [], pins: [], devices: [], terminals: [], ports: [] } as never,
     layoutConstraints: [{ id: "c1", kind: "matched", devices: ["M1", "M2"] }] as never,
     drcWaivers: [{ key: "k1", rule: "met1.2", message: "spacing" }],
   };
@@ -51,8 +51,9 @@ export function fixture(): Project {
     params: { vref: "0.6" },
     libraries: [{ id: "l1", name: "buf", ports: ["a", "y"], raw: ".subckt buf a y\nXP y a vdd vdd sky130_fd_pr__pfet_01v8 w=1 l=0.15\n.ends" }],
     cells: [cell, top, buf],
-    comments: [{ id: "cm1", text: "check the bias" } as never],
-    digital: { files: [{ name: "ctr.v", text: "module ctr(); endmodule" }], top: "ctr" } as never,
-    macros: { ctr: { manifest: { cellName: "ctr" } } as never },
+    comments: [{ id: "cm1", anchor: { kind: "net", cell: "amp-id", net: "tail" }, author: "Ada", text: "check the bias", at: "2026-12-16T00:00:00.000Z" }],
+    digital: { files: { "ctr.v": "module ctr(); endmodule\n" }, top: "ctr" } as never,
+    macros: { ctr: { manifest: { schemaVersion: 1, cellName: "ctr", contentHash: "0123abcd" } } as never },
+    pins: { app: ">=0.3.23 <0.4.0", simulators: { ngspice: "47" }, tools: { magic: "8.3.709", klayout: "0.30.14" }, frozenAt: "2026-12-16T00:00:00.000Z" },
   };
 }

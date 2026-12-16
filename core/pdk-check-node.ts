@@ -4,12 +4,13 @@
 // template. Missing data is a warning that says to run setup, never an error.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { emptyLayoutProblems, harnessFrameProblems } from "./harness.ts";
 import type { Pdk } from "./pdk.ts";
 import { checkPdk, pdkCheckReport, pdkFileReferences, pathKey, stdCellNames, type PdkCheckReport, type PdkFinding } from "./pdk-check.ts";
-import { cacheRoot, listPdkIds, loadPdk, pdksDir, pluginPath, resourcesRoot, type LoadedPdk } from "./pdk-node.ts";
+import { cacheRoot, listPdkIds, loadPdk, pdksDir, pluginPath, resourcesRoot, withSymbolFiles, type LoadedPdk } from "./pdk-node.ts";
+import { symbolProblems } from "./model/pdk-symbol.ts";
 import { PACKED_SUFFIX } from "./foundry-cells.ts";
 
 export interface PdkPackageCheck extends PdkCheckReport {
@@ -53,6 +54,13 @@ export function checkPdkPackage(file: string): PdkPackageCheck {
     pdk = JSON.parse(text) as Pdk;
   } catch {}
   if (!pdk || typeof pdk.id !== "string" || typeof pdk.version !== "string") return { ...pdkCheckReport(pure.id, findings), file, installed: false };
+  // The symbols again with the package's symbols/ files read in, as the loaders read them.
+  if (Array.isArray(pdk.devices) && existsSync(join(dirname(file), "symbols"))) {
+    const isSymbolPath = (path: string) => /^symbols\./.test(path) || /^devices\[\d+\]\.symbol$/.test(path);
+    const withFiles = withSymbolFiles(pdk, dirname(file));
+    const devices = pdk.devices.filter((d) => d && typeof d.id === "string" && Array.isArray(d.pins));
+    findings.splice(0, findings.length, ...findings.filter((x) => !isSymbolPath(x.path)), ...symbolProblems({ symbols: withFiles.symbols, devices }));
+  }
   const dataDir = dataDirOf(pdk, file);
   const installed = existsSync(dataDir);
   if (!installed) {

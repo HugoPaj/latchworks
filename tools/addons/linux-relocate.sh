@@ -2,7 +2,8 @@
 # Makes the ELF programs and libraries under <dir> relocatable: every shared library they load
 # that is not part of the C runtime (glibc, libstdc++, libgcc) is copied into <lib dir> and every
 # file finds it through a $ORIGIN rpath (patchelf). The C runtime stays the system's: build on
-# the oldest glibc the add-on should run on (ubuntu-22.04 for the release builds).
+# the oldest glibc the add-on should run on: the app's own Linux build's (ubuntu-24.04 in
+# build.yml, as in addons.yml and signoff-tools.yml).
 #
 #   tools/addons/linux-relocate.sh <dir> <lib dir>
 set -euo pipefail

@@ -12,7 +12,8 @@
 // Needs the decks (`npm run setup`) and the programs on PATH (or LATCHWORKS_MAGIC /
 // LATCHWORKS_KLAYOUT / LATCHWORKS_NETGEN). A check whose program is not installed is
 // skipped; set LATCHWORKS_SIGNOFF_REQUIRED=1 to fail instead.
-// Select PDKs with LATCHWORKS_PDKS=sky130,gf180mcu (default: all packages).
+// Select PDKs with LATCHWORKS_PDKS=sky130,gf180mcu (default: all packages), and the pad ring tests
+// alone or everything else with LATCHWORKS_SIGNOFF_PART=padring or other.
 
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -58,8 +59,13 @@ const KNOWN_PAD_RING: Record<string, string> = {};
 
 const ids = process.env.LATCHWORKS_PDKS ? process.env.LATCHWORKS_PDKS.split(",") : listPdkIds();
 const required = !!process.env.LATCHWORKS_SIGNOFF_REQUIRED;
+// LATCHWORKS_SIGNOFF_PART=padring runs only the pad ring tests, =other everything else (unset: all), so
+// `npm run test:engine` runs a package's pad ring beside its other tests (test/engine-pdk.ts).
+const part = process.env.LATCHWORKS_SIGNOFF_PART;
+const ringIds = !part || part === "padring" ? ids : [];
+const otherIds = !part || part === "other" ? ids : [];
 
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
   const cell = inverterCell(pdk);
@@ -113,7 +119,7 @@ for (const id of ids) {
 // Last"): the same inverter is clean and the same errors are caught as from the usual folder.
 // Magic splits its search paths at spaces; without the job's own link it loads no rules and
 // reports a clean run, and the reader fails that run.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const checks = signoffChecks(pdk).filter((c) => c.tools.some((t) => t === "magic" || t === "netgen") && c.kind !== "density");
   if (!checks.length) continue;
@@ -190,7 +196,7 @@ function assertSignedOff(pdk: Pdk, layout: LayoutCell, check: string, rep: Retur
   assert.ok(rep.findings.every((f) => f.foundryRecorded), what);
 }
 
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const passives = signoffPassives(pdk);
   if (!passives.length) continue;
@@ -237,7 +243,7 @@ for (const id of ids) {
 // A binary-weighted MIM DAC drawn as one 2D common-centroid array (layout-cap-array.ts): its
 // plates stand closer to each other than in a row of separate devices, so the foundries' MIM
 // rules (bottom-plate spacing, MIM to unrelated metal) must hold on every DRC deck.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const cap = pdk.devices.find((d) => d.kind === "capacitor" && pdk.layout?.devices?.[d.id]?.mim && deviceSignoff(pdk, d.id).ready);
   if (!cap) continue;
@@ -273,7 +279,7 @@ const wrongDevice: Record<string, { device: string; drawn: Record<string, number
   ],
   gf180mcu: [{ device: "sc_diode", drawn: {}, wrong: {}, swap: true, what: "a schematic Schottky diode turned round" }],
 };
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const controls = (wrongDevice[id] ?? []).filter((k) => pdk.layout?.devices?.[k.device]?.signoff);
   if (!controls.length) continue;
@@ -308,7 +314,7 @@ for (const id of ids) {
 
 // Every signed-off transistor other than the package's default pair (threshold, voltage and
 // native flavours): alone at m=2, and all of them beside an inverter driven by its output.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const mos = pdk.devices.filter((d) => (d.kind === "nmos" || d.kind === "pmos") && d.id !== pdk.defaultDevices.nmos && d.id !== pdk.defaultDevices.pmos && pdk.layout?.devices?.[d.id]?.signoff);
   if (!mos.length) continue;
@@ -359,7 +365,7 @@ function blocks(pdk: Pdk): Circuit {
   return { ...b, name: "blocks", ports: ["a", "b", "c", "z"], instances: [{ id: "X1", block: sub, nets: ["a", "b", "y1"] }, { id: "X2", block: sub, nets: ["y1", "c", "y2"] }, ...own] as Circuit["instances"] };
 }
 
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const circuit = blocks(pdk);
   const layout = generateLayoutFromCell(circuit, { pdk }, { ports: circuit.ports, name: "blocks" });
@@ -388,7 +394,7 @@ for (const id of ids) {
 
 // Fixed foundry cells (the bipolars): written as the foundry's own GDS structures, moved, turned
 // and mirrored with their routing, next to a transistor; every deck must still pass.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const bjts = pdk.devices.filter((d) => (d.kind === "npn" || d.kind === "pnp") && pdk.layout?.devices?.[d.id]?.cell && pdk.layout.devices[d.id].signoff);
   if (!bjts.length) continue;
@@ -439,7 +445,7 @@ for (const id of ids) {
 
 // Foundry device cells compared as closed boxes (`layout.lvsBlackBox.fromPins`): Netgen must
 // still catch a terminal on the wrong net and a device of the wrong kind, for that reason.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const decls = lvsBlackBoxDecls(pdk);
   const boxedDevices = pdk.devices.filter((d) => {
@@ -495,7 +501,7 @@ for (const id of ids) {
 // Chip finishing: the inverter in a 120 µm die, filled to the package's density limits, must be
 // clean in the density deck and stay clean in every DRC and LVS deck (fill changes no net); a
 // gate on a long metal-1 wire must be flagged by every antenna deck, the generated inverter not.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const cell = inverterCell(pdk);
   const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [cell] };
@@ -584,7 +590,7 @@ for (const id of ids) {
  * the seal ring and the bond pads, given to each deck flattened with the foundry's I/O cells.
  * Needs the I/O cells installed (`npm run setup <pdk>`).
  */
-for (const id of ids) {
+for (const id of ringIds) {
   const pdk = loadPdk(id);
   if (!pdk.layout?.padRing) continue;
   const project: Project = { format: "latchworks.project/0", name: "t", pdk: { id: pdk.id, version: pdk.version }, corner: pdk.simulator.ngspice.defaultCorner, cells: [] };
@@ -854,7 +860,7 @@ for (const id of ids) {
 // inverter placed in it with two pins wired goes through every DRC and LVS deck clean, and a
 // record that names the pins the other way round (the schematic the decks get swaps them) must
 // fail every LVS deck.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const harnessId = Object.keys(pdk.layout?.harnesses ?? {})[0];
   if (!harnessId) continue;
@@ -888,7 +894,7 @@ for (const id of ids) {
 
 // The command line's tapeout export runs the package's DRC and LVS decks with --signoff and hands
 // their results to the precheck, whose foundry sign-off item passes then instead of warning.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const absent = [...new Set(signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs").flatMap((c) => c.tools))].filter((t) => !toolPath(t));
   test(`[${id}] cli export --format tapeout --signoff: the decks' results reach the precheck`, { skip: absent.length && !required ? `${absent.join(", ")} not installed` : false, timeout: 1_800_000 }, async () => {
@@ -914,7 +920,7 @@ for (const id of ids) {
 
 // MCP signoff: the decks on the cell's layout as it stands (generated, then a saved one with a
 // spacing error), as cli signoff runs them.
-for (const id of ids) {
+for (const id of otherIds) {
   const pdk = loadPdk(id);
   const decks = signoffChecks(pdk).filter((c) => c.kind === "drc" || c.kind === "lvs");
   const absent = [...new Set(decks.flatMap((c) => c.tools.filter((t) => !toolPath(t))))];

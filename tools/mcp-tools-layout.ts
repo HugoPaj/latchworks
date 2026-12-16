@@ -2,6 +2,8 @@
 // post-layout simulation), ranking parasitic nets, editing the layout, density and fill, and
 // the pad ring, and reading a GDS or OASIS file in.
 
+import type { ToolVersion } from "../core/version-pins.ts";
+import { signoffVersions } from "../core/versions-node.ts";
 import { layoutCore, rewrapCore } from "../core/chip-rewrap.ts";
 import { coreForWrapper, wrapperName } from "../core/layout-core.ts";
 import { harnessCore, harnessesOf, harnessNote, placeInHarness, suggestHarnessConnections } from "../core/harness.ts";
@@ -25,7 +27,7 @@ import { joinProbeNets, probeJoinedNets } from "../core/chip-parts.ts";
 import { rawSubcktPorts } from "../core/layout-macro.ts";
 import type { Cell, Project } from "../core/model/types.ts";
 import { runPlannedHeadless } from "./cli.ts";
-import { benchSpecsWithLayout, specBenchOf, type McpServer, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
+import { benchSpecsWithLayout, pinsNote, specBenchOf, type McpServer, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, simulateCell, measureByName, macroCellsOf, withMacroFiles, pdkOf, resolveInputFile } from "./mcp-core.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
@@ -154,6 +156,8 @@ export interface DeckOut {
   note?: string;
   findings: Record<string, unknown>[];
   more?: number;
+  /** The programs that made it and their versions (core/version-pins.ts). */
+  tools?: ToolVersion[];
 }
 
 /**
@@ -179,7 +183,7 @@ export async function runDecks(server: McpServer, pdk: LoadedPdk, layout: Layout
   return built.map((b): DeckOut => {
     if (!b.job) return b.failed!;
     const r = readSignoffRun(b.job, runs[jobs.indexOf(b.job)]);
-    return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}) };
+    return { check: r.check, status: r.status, clean: r.clean, summary: r.summary, ...(r.fix ? { fix: r.fix } : {}), ...(r.note ? { note: r.note } : {}), findings: r.findings.slice(0, 12).map((v) => ({ rule: v.rule, message: v.message, ...(v.bbox ? { atUm: [v.bbox.x1 / 1000, v.bbox.y1 / 1000, v.bbox.x2 / 1000, v.bbox.y2 / 1000], ...findingPlace(layout, v.rule, v.bbox, pdk) } : {}), ...(v.foundryCell ? { insideFoundryCell: v.foundryCell } : {}), fix: v.fix })), ...(r.findings.length > 12 ? { more: r.findings.length - 12 } : {}), ...(r.tools ? { tools: r.tools } : {}) };
   });
 }
 
@@ -376,6 +380,8 @@ export const layoutTools: ToolDef[] = [
         decks,
         ...(notes.length ? { notes } : {}),
         ...(missing ? { missing: "A deck's program is not installed: each such deck says what to install." } : {}),
+        versions: signoffVersions(t.pdk, decks.flatMap((d) => d.tools ?? [])),
+        ...(await pinsNote(t.project, t.pdk)),
       },
     };
   }),

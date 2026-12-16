@@ -40,6 +40,7 @@ const ENTRY = `
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { main } from "./tools/mcp-server.ts";
+import { runCli } from "./tools/cli.ts";
 import { describeYosys, findYosys, runYosysScript } from "./core/yosys-wasm-node.ts";
 const args = process.argv.slice(2);
 // The version a hardened macro's toolchain records (core/digital-harden-node.ts appVersion): the
@@ -56,11 +57,18 @@ if (args[0] === "--selftest-yosys") {
   process.stdout.write(JSON.stringify({ ok: r.ok && cells > 0, engine: engine ? describeYosys(engine) : null, source: engine?.kind === "wasm" ? engine.info.source : engine?.launch.source ?? null, dir: engine?.kind === "wasm" ? engine.info.dir : null, contentSha256: engine?.kind === "wasm" ? engine.info.contentSha256 : null, cells, ...(r.ok ? {} : { error: r.error, fix: r.fix }) }) + "\\n");
   process.exit(r.ok && cells > 0 ? 0 : 1);
 }
+const isCli = args[0] === "cli";
 if (!existsSync(join(process.env.LATCHWORKS_RESOURCES, "pdks")) && !args.includes("--help") && !args.includes("-h")) {
-  process.stderr.write("[latchworks-mcp] No PDKs found in " + process.env.LATCHWORKS_RESOURCES + ". Start the copy installed with Latchworks (in its resources/mcp folder), or set LATCHWORKS_RESOURCES to the app's resources folder.\\n");
+  process.stderr.write((isCli ? "" : "[latchworks-mcp] ") + "No PDKs found in " + process.env.LATCHWORKS_RESOURCES + ". Start the copy installed with Latchworks (in its resources/mcp folder), or set LATCHWORKS_RESOURCES to the app's resources folder.\\n");
   process.exit(2);
 }
-await main(args);
+if (isCli) {
+  // \`latchworks cli <command> …\` (E1): the headless CLI (tools/cli.ts), the same commands, flags and exit codes.
+  const r = await runCli(args.slice(1));
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  process.exitCode = r.code;
+} else await main(args);
 `;
 
 type Esbuild = typeof import("esbuild");

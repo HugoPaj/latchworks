@@ -1,0 +1,77 @@
+{
+  "format": "latchworks.project/0",
+  "name": "miller_opamp",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "annotate": "region",
+  "params": {
+    "vref": "0.6"
+  },
+  "libraries": [
+    {
+      "id": "l1",
+      "name": "buf",
+      "ports": [
+        "a",
+        "y"
+      ],
+      "raw": ".subckt buf a y\nXP y a vdd vdd sky130_fd_pr__pfet_01v8 w=1 l=0.15\n.ends"
+    }
+  ],
+  "cells": [
+    {
+      "id": "amp-id",
+      "name": "miller_opamp",
+      "file": "cells/miller_opamp.cell.json"
+    },
+    {
+      "id": "top-id",
+      "name": "top",
+      "file": "cells/top.cell.json"
+    },
+    {
+      "id": "buf-id",
+      "name": "buf",
+      "file": "cells/buf.cell.json"
+    }
+  ],
+  "comments": [
+    {
+      "id": "cm1",
+      "anchor": {
+        "kind": "net",
+        "cell": "amp-id",
+        "net": "tail"
+      },
+      "author": "Ada",
+      "text": "check the bias",
+      "at": "2026-12-16T00:00:00.000Z"
+    }
+  ],
+  "digital": {
+    "top": "ctr"
+  },
+  "macros": {
+    "ctr": {
+      "manifest": {
+        "schemaVersion": 1,
+        "cellName": "ctr",
+        "contentHash": "0123abcd"
+      }
+    }
+  },
+  "pins": {
+    "app": ">=0.3.23 <0.4.0",
+    "simulators": {
+      "ngspice": "47"
+    },
+    "tools": {
+      "magic": "8.3.709",
+      "klayout": "0.30.14"
+    },
+    "frozenAt": "2026-12-16T00:00:00.000Z"
+  }
+}

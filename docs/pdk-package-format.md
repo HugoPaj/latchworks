@@ -13,11 +13,12 @@ tests simulate with each of them on Windows, macOS and Linux.
 sky130/
   pdk.json              manifest, supplies, devices, simulator setup, check rules, sources
   sources.lock.json     SHA-256 of every file the package downloads
+  symbols/              optional device symbols: <name>.json, or an xschem <name>.sym
 ```
 
 Licences and acknowledgements shown in the app's About dialog come from `manifest`.
-Symbols are not in the package yet: the editor draws one NMOS and one PMOS symbol from
-each device's `kind`.
+A device draws the package's own symbol when it names one (`symbol`, see Symbols below);
+otherwise the editor draws a generic symbol from its `kind`.
 
 Installed data lives outside the package, in the app's data folder, keyed by PDK id
 and version so two versions can coexist and a project can pin one:
@@ -161,7 +162,8 @@ for; spec runs use `min`, `nominal` and `max` as the low, nominal and high suppl
   deck extracts the device in another form than the model takes it (SKY130 diodes come
   out of Magic as subcircuits with `area` in µm² and `perim` in µm; the GF180MCU
   resistors are read by its KLayout deck as `R` elements with `W`, `L` and `PAR`).
-- `symbol` (Phase 2) will point at an SVG in `symbols/` with pin anchor points.
+- `symbol` (optional) names the package's symbol for the device, a key of `symbols` (see
+  Symbols). Left out, the device is drawn from its `kind`.
 
 #### Kinds of device
 
@@ -348,6 +350,50 @@ the slope of the drain current between two operating points.
 
 Ideal resistors, capacitors, inductors and sources are plain SPICE elements and need no
 declaration.
+
+#### Symbols
+
+A device that names a `symbol` is drawn with it everywhere: the schematic canvas, the SVG an
+agent sees (`renderSchematicSvg`), the places of its name and size (`placeLabels`), the pin
+positions wires join at (connectivity, and so the netlist) and xschem export. A symbol comes from
+`symbols` in pdk.json, or from a file in the package's `symbols/` folder, `<name>.json` or an
+xschem `<name>.sym`, which the loaders read in (`withSymbolFiles` in `core/pdk-node.ts`,
+`with_symbol_files` in the desktop app's `sim/pdk.rs`); an entry in pdk.json wins over a file of
+the same name. Units are the editor's: the 10-unit grid, a MOSFET 60 tall, y down.
+
+```json
+"symbols": {
+  "res_box": {
+    "shapes": [
+      { "type": "rect", "x": -8, "y": -24, "w": 16, "h": 48 },
+      { "type": "line", "x1": 0, "y1": -40, "x2": 0, "y2": -24 },
+      { "type": "line", "x1": 0, "y1": 24, "x2": 0, "y2": 40 }
+    ],
+    "pins": [{ "name": "plus", "x": 0, "y": -40 }, { "name": "minus", "x": 0, "y": 40 }],
+    "text": { "name": [14, -6], "value": [14, 7] }
+  }
+}
+```
+
+- `shapes`: `line`, `rect`, `circle`, `polygon` and `text`, as a custom block symbol's. Draw the
+  leads too: the symbol is drawn as given.
+- `pins`: each pin's anchor, where a wire ends, on the 10-unit grid. A pin is matched to the
+  device's pin by its name, else by its role (`d` or `drain`), in either case.
+- `text` (optional): where the instance name and the size line (`display`) are written. Without
+  it they go beside the symbol, clear of its outline.
+- `box` (optional): `[x1, y1, x2, y2]`, the outline used to select the part and keep labels off
+  it; the shapes' and pins' extent when left out.
+
+An xschem `.sym` is read as a symbol (`readXschemSymbol` in `core/model/pdk-symbol.ts`), so a
+foundry's xschem library can be the package's symbol set: its lines, boxes, polygons and arcs are
+the drawing, its pins (`B 5` boxes with `name=`) are anchored at their centres, `@name` is the name
+slot and the first other `@` text (`@W / @L`) the size slot. Its other texts are left out. When that
+`.sym` is the one `xschem.devices.<id>.symbol` names (the same file name), xschem export and import
+put the device's pins where the symbol has them, unless `xschem.devices.<id>.pins` says otherwise.
+
+A device whose symbol is missing, does not read, or has no pin for one of the device's pins is
+drawn from its `kind`, so nothing breaks; `latchworks cli pdk check` reports each of these as an
+error, a pin off the grid as an error, and a symbol pin the device lacks as a warning.
 
 ### Simulator setup
 
@@ -1058,7 +1104,7 @@ below the installed `tech` folder, layers are layout layer names:
 
 ```json
 "stdCells": {
-  "libraryName": "...", "site": { "name": "...", "width": 460, "height": 2720 },
+  "libraryName": "...", "librelane": { "pdk": "..." }, "site": { "name": "...", "width": 460, "height": 2720 },
   "pinAccessLayer": "MET1", "accessViaLayer": "VIA1", "firstRouteLayer": "MET2",
   "routeLayers": [{ "layer": "MET2", "direction": "H", "pitch": 340, "width": 140, "offset": 170 }],
   "defaultMaxRouteLayer": "MET4",
@@ -1070,6 +1116,12 @@ below the installed `tech` folder, layers are layout layer names:
   "qualifiedCells": [], "pinAccessTableHash": "..."
 }
 ```
+
+`librelane` (optional) names the library for LibreLane, so `cli export --format librelane` and the
+Digital workspace's Output → LibreLane write a design LibreLane runs on it: `pdk`, LibreLane's PDK
+(`sky130A`, `gf180mcuD`, `ihp-sg13g2`), and `scl`, its standard-cell library when it is not
+`libraryName`. Without it the export leaves PDK and STD_CELL_LIBRARY out of config.json, with a
+note to give them to LibreLane on its command line.
 
 `tapPolicy` is `periodic` (tap cells at most `tapPitchNm` apart), `endcap_and_filltie`
 (`endcapLeft`/`endcapRight` at each row end; with `tapCell`, that tie filler at most `tapPitchNm`
@@ -1259,7 +1311,8 @@ is left out of the export, and the app says which.
   45° corners, which `sealRing`'s staircase does not draw; the shuttles add them).
 - The inside of SKY130's pad cells against their netlist: Netgen compares them as closed boxes
   and the package has no KLayout LVS deck, so no check here opens them.
-- Symbols and pin geometry: the editor draws one generic symbol per `kind`.
+- Symbols: none of the three packages ships its own yet (each is drawn from its `kind`); a
+  package can (`symbols`).
 - Devices the packages leave out. SKY130: the 16 V and 20 V extended-drain transistors,
   RF transistors, SRAM and flash cells, the metal-finger (vpp) capacitors, metal
   resistors and inductors. GF180MCU: the MOS capacitors (`cap_nmos_*`, `cap_pmos_*`;

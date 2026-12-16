@@ -35,6 +35,8 @@ import { projectMacroCells, provideMacroFiles } from "../core/digital-macro-node
 import type { Pdk } from "../core/pdk.ts";
 import type { TransientPhaseNoise } from "../core/rf-phase-noise.ts";
 import { TOOL_SCHEMAS } from "./mcp-schemas.ts";
+import { pinProblems } from "../core/version-pins.ts";
+import { runningVersions } from "../core/versions-node.ts";
 import type { SocketLike } from "./mcp-session.ts";
 
 export const SERVER_NAME = "latchworks";
@@ -518,6 +520,13 @@ export function customMeasure(spec: unknown, i: number, cell: Cell): Measurement
 }
 
 /** The project folder this server works on: --project, else the one the attached app has open. */
+/** The project's pins (core/version-pins.ts) that this computer's versions do not meet, as `{pins}` for a reply; empty when none. */
+export async function pinsNote(project: Project, pdk: Pdk): Promise<{ pins?: { title: string; fix: string }[] }> {
+  if (!project.pins) return {};
+  const problems = pinProblems(project, await runningVersions(project, pdk));
+  return problems.length ? { pins: problems.map(({ title, fix }) => ({ title, fix })) } : {};
+}
+
 export function projectFolderOf(server: McpServer): string | undefined {
   return server.opts.projectDir ?? server.appProject ?? undefined;
 }

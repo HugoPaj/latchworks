@@ -3,7 +3,8 @@
 
 import { eng } from "../../../core/format.ts";
 import { BLOCK_HALF_W, blockLayout, extSubcktLayout, hasRole, pinLeadEnd, pinSideOf, sideLabels, SPARAM_PIN_X, sparamLayout, supplyNetName, toWorld, verilogLayout, type Env, type LabelSpots } from "../../../core/model/symbols.ts";
-import type { Part } from "../../../core/model/types.ts";
+import type { Part, SymbolShape } from "../../../core/model/types.ts";
+import { deviceSymbol } from "../../../core/model/pdk-symbol.ts";
 import { VIEW_KIND_TAG } from "../../../core/model/cell-views.ts";
 import { effectiveBlockView, type ViewConfig } from "../../../core/model/view-config.ts";
 
@@ -26,6 +27,41 @@ const line = (c: C2D, ...pts: number[]) => {
   for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]);
   c.stroke();
 };
+
+/** A custom block symbol's or a package symbol's vector shapes, bodies filled with the sheet colour. */
+function drawShapes(c: C2D, shapes: SymbolShape[], bg: string, ink: string) {
+  for (const s of shapes) {
+    c.beginPath();
+    if (s.type === "rect") {
+      c.roundRect(s.x, s.y, s.w, s.h, 4);
+      c.fillStyle = bg;
+      c.fill();
+      c.stroke();
+    } else if (s.type === "polygon" && s.points.length >= 2) {
+      c.moveTo(s.points[0][0], s.points[0][1]);
+      for (let i = 1; i < s.points.length; i++) c.lineTo(s.points[i][0], s.points[i][1]);
+      c.closePath();
+      c.fillStyle = bg;
+      c.fill();
+      c.stroke();
+    } else if (s.type === "circle") {
+      c.arc(s.cx, s.cy, s.r, 0, Math.PI * 2);
+      c.fillStyle = bg;
+      c.fill();
+      c.stroke();
+    } else if (s.type === "line") {
+      c.moveTo(s.x1, s.y1);
+      c.lineTo(s.x2, s.y2);
+      c.stroke();
+    } else if (s.type === "text") {
+      c.fillStyle = ink;
+      c.font = "600 10px Inter, system-ui, sans-serif";
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText(s.text, s.x, s.y);
+    }
+  }
+}
 
 /** Sheet colour, painted behind text so wires never strike through it. */
 let halo = "";
@@ -137,6 +173,12 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
 
   switch (part.kind) {
     case "device": {
+      // The package's own symbol (core/model/pdk-symbol.ts), when the device names one.
+      const sym = deviceSymbol(env.pdk, dev);
+      if (sym) {
+        drawShapes(c, sym.shapes, col.bg, ink);
+        break;
+      }
       if (kind === "resistor" || kind === "capacitor") {
         if (kind === "resistor") resistor();
         else capacitor();
@@ -559,37 +601,7 @@ export function drawPart(c: C2D, part: Part, env: Env, col: Colors, ink = col.in
         leads(p.x, p.y, end.x, end.y);
       }
       if (shapes && shapes.length) {
-        for (const s of shapes) {
-          c.beginPath();
-          if (s.type === "rect") {
-            c.roundRect(s.x, s.y, s.w, s.h, 4);
-            c.fillStyle = col.bg;
-            c.fill();
-            c.stroke();
-          } else if (s.type === "polygon" && s.points.length >= 2) {
-            c.moveTo(s.points[0][0], s.points[0][1]);
-            for (let i = 1; i < s.points.length; i++) c.lineTo(s.points[i][0], s.points[i][1]);
-            c.closePath();
-            c.fillStyle = col.bg;
-            c.fill();
-            c.stroke();
-          } else if (s.type === "circle") {
-            c.arc(s.cx, s.cy, s.r, 0, Math.PI * 2);
-            c.fillStyle = col.bg;
-            c.fill();
-            c.stroke();
-          } else if (s.type === "line") {
-            c.moveTo(s.x1, s.y1);
-            c.lineTo(s.x2, s.y2);
-            c.stroke();
-          } else if (s.type === "text") {
-            c.fillStyle = ink;
-            c.font = "600 10px Inter, system-ui, sans-serif";
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.fillText(s.text, s.x, s.y);
-          }
-        }
+        drawShapes(c, shapes, col.bg, ink);
       } else {
         c.beginPath();
         c.roundRect(-halfW, -halfH, halfW * 2, halfH * 2, 6);

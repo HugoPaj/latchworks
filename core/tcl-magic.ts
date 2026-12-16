@@ -472,7 +472,9 @@ export class MagicSession {
       const info = ports.get(p.name);
       const size = this.labelSizes.get(labelKey(cell.name, p.name, p.layer)) ?? Math.min(p.x2 - p.x1, p.y2 - p.y1);
       labels.push(`flabel ${t} ${this.stickyLabels.has(labelKey(cell.name, p.name, p.layer)) ? "s " : ""}${q(p.x1)} ${q(p.y1)} ${q(p.x2)} ${q(p.y2)} 0 FreeSans ${Math.max(1, Math.round((size / unit) * 8))} 0 0 0 ${p.name}`);
-      labels.push(`port ${info?.index ?? cell.ports.indexOf(p.name)} ${info?.connections ?? "nsew"}${info?.use && info.use !== "default" ? ` ${info.use}` : ""}${info?.class && info.class !== "default" ? ` ${info.class}` : ""}`);
+      // Magic writes the use and the class together, "default" for the one not set, and skips a port line with one alone.
+      const use = info?.use ?? "default", cls = info?.class ?? "default";
+      labels.push(`port ${info?.index ?? cell.ports.indexOf(p.name)} ${info?.connections ?? "nsew"}${use !== "default" || cls !== "default" ? ` ${use} ${cls}` : ""}`);
       pinned.add(`${p.name}|${p.layer}`);
     }
     for (const l of cell.labels) {

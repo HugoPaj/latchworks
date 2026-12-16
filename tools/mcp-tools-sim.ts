@@ -18,10 +18,11 @@ import type { Cell, Measurement, Part, Project, SupplyLevel } from "../core/mode
 import type { PlotData } from "../app/src/bridge.ts";
 import type { LayoutCell } from "../core/layout.ts";
 import type { SimulatorEngine } from "../core/simulators.ts";
+import { simulationVersions } from "../core/versions-node.ts";
 import { postLayout, runPlannedHeadless, type PexKind, type PostLayout } from "./cli.ts";
 import { magicPexUnavailableReason } from "../core/signoff.ts";
 import { loadPullOfPlots, loadPullSummary, phaseNoiseSummary } from "../app/src/model/rf-results.ts";
-import { type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, projectFolderOf, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
+import { pinsNote, type ToolDef, defTool, ToolError, sig, num, optNum, target, cellArg, runtimeOf, replaceCell, presence, projectFolderOf, simulateCell, withDeviceOp, measureByName, quickFigures, signalStats, opTable, customMeasure } from "./mcp-core.ts";
 
 /** Spec kinds read over every run of a power sweep at once, not run by run. */
 const SWEEP_WIDE = SWEEP_WIDE_KINDS;
@@ -441,6 +442,9 @@ export const simTools: ToolDef[] = [
         ...(a.signals?.length ? { signals: signalStats(r.plots, a.signals) } : {}),
         ...(snap ? { op: opTable(snap) } : {}),
         ...(r.warnings.length ? { warnings: r.warnings } : {}),
+        // What made the run (core/version-pins.ts), and the project's pins it does not meet.
+        versions: await simulationVersions(t.project, t.pdk, a.engine ?? cell.sim.engine ?? "ngspice"),
+        ...(await pinsNote(t.project, t.pdk)),
       },
     };
   }),
@@ -480,7 +484,7 @@ export const simTools: ToolDef[] = [
     const s = specRows(cell, runs);
     runtimeOf(server, t.key(cell.name)).specs = s.rows.map((r) => ({ name: r.name, unit: r.unit, min: r.limits.min ?? null, max: r.limits.max ?? null, typ: r.typ, worst: null, cpk: r.cpk, status: r.status }));
     const failed = runs.filter((r) => r.status === "failed");
-    return { json: { cell: cell.name, ...(a.testbench ? { testbench: activeTestbench(cell) } : {}), engine: cell.sim.engine ?? "ngspice", runs: runs.length, seconds: sig(seconds, 3), verdict: s.verdict, pass: s.tone === "pass" && !failed.length, yieldPct: s.yieldPct, specs: s.rows, ...(failed.length ? { failedRuns: failed.slice(0, 5).map((r) => `${r.label}: ${r.message}`) } : {}) } };
+    return { json: { cell: cell.name, ...(a.testbench ? { testbench: activeTestbench(cell) } : {}), engine: cell.sim.engine ?? "ngspice", runs: runs.length, seconds: sig(seconds, 3), verdict: s.verdict, pass: s.tone === "pass" && !failed.length, yieldPct: s.yieldPct, specs: s.rows, ...(failed.length ? { failedRuns: failed.slice(0, 5).map((r) => `${r.label}: ${r.message}`) } : {}), versions: await simulationVersions(t.project, t.pdk, cell.sim.engine ?? "ngspice"), ...(await pinsNote(t.project, t.pdk)) } };
   }),
   defTool("size_with_gmid", async (server, a) => {
     const t = target(server, a);

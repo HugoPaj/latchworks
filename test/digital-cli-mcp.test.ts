@@ -289,7 +289,7 @@ test("CLI harden on a PDK without standard cells exits 2 and says what to do", a
   assert.match(r.stderr, /import-macro/);
   assert.equal(readMacroDir(proj, "top"), null);
   const usage = await runCli(["help"]);
-  assert.match(usage.stdout, /import-macro <projectDir> --dir <macroDir>/);
+  assert.match(usage.stdout, /import-macro <projectDir> \(--dir <macroDir> \| --librelane <runDir>\)/);
   assert.match(usage.stdout, /harden {2}<projectDir> \[--verilog file\.v\]/);
 });
 
@@ -311,7 +311,8 @@ test("MCP: the tools are listed with strict schemas; import_hardened_macro check
   t.after(() => server.close());
   const listed = (await handleJsonRpc(server, { jsonrpc: "2.0", id: id++, method: "tools/list" })) as { result: { tools: { name: string; inputSchema: { required?: string[]; properties: Record<string, { type: string }> } }[] } };
   const imp = listed.result.tools.find((x) => x.name === "import_hardened_macro")!;
-  assert.deepEqual(imp.inputSchema.required, ["dir"]);
+  assert.equal(imp.inputSchema.required, undefined, "dir or librelane: neither alone is required");
+  assert.ok("librelane" in imp.inputSchema.properties);
   for (const p of Object.values(imp.inputSchema.properties)) assert.equal(typeof p.type, "string");
   assert.ok(listed.result.tools.some((x) => x.name === "harden_digital_block"));
 

@@ -42,6 +42,7 @@ import {
   type DigitalFiles,
 } from "../model/digital-files.ts";
 import { MACRO_SYNC_BADGE } from "../model/macros.ts";
+import { librelaneExport } from "../model/librelane-export.ts";
 import { ContextMenu, menuPointFor } from "../ui/ContextMenu.tsx";
 import { TreeAction, TreeBranch, TreeConfirm, TreeFilter, TreeNote, TreeRow, TreeSection } from "../ui/Tree.tsx";
 import { cancelHarden, FoundryPane, hardenMacro, importMacroFolder, MacroInspector, MacroList, openMacro, pickMacroManifest, useAutoLoadMacroLayout, useLocalMacros, useMacroSyncRows } from "./DigitalFoundry.tsx";
@@ -179,6 +180,19 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
     await (await backend()).saveFile(`${result.module}_gates.v`, lines.join("\n"), s.dir ?? undefined);
   };
 
+  // The RTL as a LibreLane design folder, zipped (the same files as `cli export --format librelane`).
+  const exportLibrelane = async () => {
+    if (!pdk) return;
+    const r = librelaneExport(rtl, pdk, clockMHz);
+    if (!r.ok) {
+      put({ macroProblem: { error: r.error, fix: r.fix } });
+      showDock("foundry");
+      return;
+    }
+    const top = r.fileName.replace(/-librelane\.zip$/, "");
+    if (await (await backend()).saveFile(r.fileName, r.zip, useApp.getState().dir ?? undefined)) actions.toast(`Saved ${r.fileName}. Unpack it and run librelane config.json in ${top}/.`);
+  };
+
   // The ribbon's Flow tab, the title bar and command search drive these; refs keep them current without re-registering.
   const showDock = (tab: DigitalDockTab) => {
     put({ dockTab: tab });
@@ -202,14 +216,15 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
   useLocalMacros();
   // A ready macro on disk goes straight onto the Layout panel when the workspace opens.
   useAutoLoadMacroLayout(pdk?.id);
-  const latest = useRef({ run, cancel, download, downloadNetlist, pickTemplate, setClockMHz, showFoundry, inspectMacro, harden, importMacro });
-  latest.current = { run, cancel, download, downloadNetlist, pickTemplate, setClockMHz, showFoundry, inspectMacro, harden, importMacro };
+  const latest = useRef({ run, cancel, download, downloadNetlist, exportLibrelane, pickTemplate, setClockMHz, showFoundry, inspectMacro, harden, importMacro });
+  latest.current = { run, cancel, download, downloadNetlist, exportLibrelane, pickTemplate, setClockMHz, showFoundry, inspectMacro, harden, importMacro };
   useEffect(() => {
     useDigitalFlow.setState({
       run: () => latest.current.run(),
       cancel: () => latest.current.cancel(),
       download: () => void latest.current.download(),
       netlist: () => void latest.current.downloadNetlist(),
+      librelane: () => void latest.current.exportLibrelane(),
       pickTemplate: (id) => latest.current.pickTemplate(id),
       setClockMHz: (mhz) => latest.current.setClockMHz(mhz),
       showFoundry: () => latest.current.showFoundry(),
@@ -224,6 +239,7 @@ export function DigitalWorkspace(_props: { onBack?: () => void }) {
         cancel: null,
         download: null,
         netlist: null,
+        librelane: null,
         pickTemplate: null,
         setClockMHz: null,
         showFoundry: null,

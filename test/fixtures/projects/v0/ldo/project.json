@@ -1,0 +1,16 @@
+{
+  "format": "latchworks.project/0",
+  "name": "ldo",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxqbyup3bhlo",
+      "name": "ldo",
+      "file": "cells/ldo.cell.json"
+    }
+  ]
+}

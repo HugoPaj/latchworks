@@ -3313,6 +3313,7 @@
     },
     "stdCells": {
       "libraryName": "sg13g2_stdcell",
+      "librelane": { "pdk": "ihp-sg13g2" },
       "site": {
         "name": "CoreSite",
         "width": 480,

@@ -5,6 +5,7 @@
 // here so the bundle is built identically, and synchronously, in Node and in the browser.
 
 import { chipCircuit } from "./chip-parts.ts";
+import type { RunVersions } from "./version-pins.ts";
 import { harnessPortBits, harnessSubmission, harnessSubmissionProblems } from "./harness-submission.ts";
 import { harnessCircuit, harnessCore } from "./harness.ts";
 import { chipCore, padNetlistFiles, padRingCircuit } from "./pad-ring.ts";
@@ -267,6 +268,8 @@ export interface TapeoutBundleInput {
   pinUses?: Record<string, string>;
   /** For a core in a shuttle harness that wires the frame's clock pin: its frequency (Hz); else `circuit`'s source on that net gives it. */
   clockHz?: number;
+  /** What made the bundle: the app, the PDK, the simulator and the sign-off programs (core/version-pins.ts); written into the manifest. */
+  versions?: RunVersions;
 }
 
 export interface ManifestFile {
@@ -288,6 +291,8 @@ export interface TapeoutManifest {
   dieArea: { width: number; height: number; areaUm2: number; utilization: number };
   libertySource?: "spice" | "analytical";
   precheck: { pass: boolean; summary: string; items: { id: string; label: string; status: string; detail: string }[] };
+  /** What made it (`TapeoutBundleInput.versions`), so the bundle says which versions to reproduce it with. */
+  versions?: RunVersions;
   files: ManifestFile[];
 }
 
@@ -637,6 +642,7 @@ export function buildTapeoutBundle(input: TapeoutBundleInput): TapeoutBundleResu
     dieArea: { width: (used.bbox.x2 - used.bbox.x1) / 1000, height: (used.bbox.y2 - used.bbox.y1) / 1000, areaUm2: layoutArea(used), utilization: layoutArea(used) / (slot.w * slot.h) },
     ...(libertySource ? { libertySource } : {}),
     precheck: { pass: precheck.pass, summary: precheck.summary, items: precheck.items.map((i) => ({ id: i.id, label: i.label, status: i.status, detail: i.detail })) },
+    ...(input.versions ? { versions: input.versions } : {}),
   };
   const list = (): ManifestFile[] => Object.entries(files).map(([path, b]) => ({ path, kind: kinds[path], bytes: b.length, sha256: sha256Hex(b) }));
 

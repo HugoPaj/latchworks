@@ -715,7 +715,7 @@ pub fn run(root: &Path, job: &Job) -> Value {
         _ => None,
     };
     if let Some(hit) = cached.as_ref().and_then(|(d, k)| cache::read(d, k)) {
-        return hit;
+        return with_tools(hit, job, launches.as_deref());
     }
     let check: String = job.check.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let dir = std::env::temp_dir().join(format!("latchworks-{check}-{}-{}", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
@@ -789,7 +789,26 @@ pub fn run(root: &Path, job: &Job) -> Value {
             cache::write(d, k, &result);
         }
     }
-    result
+    with_tools(result, job, launches.as_deref())
+}
+
+/// The run's record of its programs (`SignoffRun.tools`, core/version-pins.ts): each step's tool
+/// once, with the version its tool.json gives (null for one found on PATH) and where it came from.
+fn with_tools(mut run: Value, job: &Job, launches: Option<&[Launch]>) -> Value {
+    let Some(launches) = launches else { return run };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut tools: Vec<Value> = Vec::new();
+    for (step, l) in job.steps.iter().zip(launches) {
+        if seen.contains(&step.tool.as_str()) {
+            continue;
+        }
+        seen.push(&step.tool);
+        tools.push(json!({ "tool": step.tool, "version": l.version, "source": l.source }));
+    }
+    if let (Some(obj), false) = (run.as_object_mut(), tools.is_empty()) {
+        obj.insert("tools".into(), Value::Array(tools));
+    }
+    run
 }
 
 fn contains_ci_word(lower: &str, words: &[&str]) -> bool {
@@ -1289,6 +1308,10 @@ mod tests {
         assert_eq!(runs(), 1, "the same inputs are not run again");
         assert_eq!(again["outputs"], first["outputs"]);
         assert!(again["reused"]["at"].as_str().is_some_and(|t| t.ends_with('Z')), "{again}");
+        // Both say which program made them (core/version-pins.ts ToolVersion), the reused one too.
+        for r in [&first, &again] {
+            assert_eq!(r["tools"], json!([{ "tool": "magic", "version": null, "source": "env" }]), "{r}");
+        }
         run(&root, &job("two"));
         assert_eq!(runs(), 2, "another GDS runs");
         fs::write(tech.join("rules.tech"), "b").unwrap();

@@ -1,5 +1,5 @@
 // MCP tools for working on the project as a whole: experiments (fork, compare, promote), the
-// difference between versions, and review comments.
+// difference between versions, review comments and the versions the project is pinned to.
 
 import { findCell, summariseDiff } from "../core/agent-ops.ts";
 import { addComment, anchorText, replyTo, setResolved, threads } from "../app/src/model/comments.ts";
@@ -8,6 +8,8 @@ import type { Env } from "../core/model/symbols.ts";
 import type { Comment, CommentAnchor, Project } from "../core/model/types.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName, resolveInputFile } from "./mcp-core.ts";
 import { importXschemInto, readXschemFiles } from "./xschem-import.ts";
+import { frozenPins, pinProblems } from "../core/version-pins.ts";
+import { runningVersions } from "../core/versions-node.ts";
 
 /** Spec metrics at the nominal condition (for experiment comparison). */
 async function nominalMetrics(project: Project, cellName: string | undefined): Promise<Record<string, number | null>> {
@@ -108,6 +110,23 @@ export const projectTools: ToolDef[] = [
     const d = diffCells(ca, cb, { pdk: pdkOf(pa.pdk.id), project: pa }, { pdk: pdkOf(pb.pdk.id), project: pb });
     const s = summariseDiff(d, ca, cb);
     return { json: { a: `${a.experimentA ?? "live"}:${ca.name}`, b: `${a.experimentB ?? "live"}:${cb.name}`, ...s, rewired: d.pins.slice(0, 20).map((p) => `${p.label}: ${p.from ?? "—"} → ${p.to ?? "—"}`) } };
+  }),
+  defTool("pin_versions", async (server, a) => {
+    // cli pins: show the pins and what differs here, freeze them to what is installed, or clear them.
+    const t = target(server, a);
+    const action = a.action ?? "show";
+    let p = t.project;
+    if (action === "freeze") {
+      const running = await runningVersions(p, t.pdk, { everything: true });
+      p = { ...p, pdk: { id: p.pdk.id, version: t.pdk.version }, pins: frozenPins(running, new Date().toISOString()) };
+      t.save(p);
+    } else if (action === "clear") {
+      const { pins: _gone, ...rest } = p;
+      p = rest;
+      t.save(p);
+    } else if (action !== "show") throw new ToolError("action must be show, freeze or clear.");
+    const problems = action === "show" && p.pins ? pinProblems(p, await runningVersions(p, t.pdk)) : [];
+    return { json: { pdk: p.pdk, pins: p.pins ?? null, problems, ...(action === "show" && !p.pins ? { note: "Nothing is pinned. Freeze (action freeze) before a tapeout so the work can be reproduced." } : {}) } };
   }),
   defTool("review_comments", (server, a) => {
     const t = target(server, a);

@@ -5,14 +5,15 @@
 import { backend } from "../bridge.ts";
 import { describeEdit, mergeProjects } from "../collab/agent-link.ts";
 import { samePath } from "../collab/paths.ts";
-import { fromFiles, toFiles } from "../model/files.ts";
+import { fromFiles, readProjectFiles, toFiles } from "../model/files.ts";
 import { syncLayoutsFromProject } from "../model/layout-store.ts";
 import { keepActiveTestbenches } from "../model/testbenches.ts";
 import { createTemplateCell } from "../../../core/model/templates.ts";
 import { defaultSim, uid, type Cell, type Project } from "../../../core/model/types.ts";
 import { get, set, type BackstagePage, type WorkspaceId } from "./state.ts";
 import { pdkOf } from "./derived.ts";
-import { remember, runtime, sameFiles, saveNow } from "./persistence.ts";
+import { remember, rememberBackup, runtime, sameFiles, saveNow } from "./persistence.ts";
+import { pinProblems, type RunningVersions } from "../../../core/version-pins.ts";
 import { actions } from "../store.ts";
 import { consoleProjectKey, tclConsole } from "../desktop-lifecycle.ts";
 import { flushSession, startSession } from "./project-session.ts";
@@ -87,7 +88,9 @@ export const projectActions = {
     }
     const files = await (await backend()).readProject(dir);
     if (!files) throw new Error("That folder does not contain a Latchworks project (no project.json).");
-    const project = fromFiles(files);
+    // An older format is migrated in memory; its first save keeps the old files (core/model/project-format.ts).
+    const read = readProjectFiles(files);
+    const project = read.project;
     if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
     // Another call may have opened this folder while we were reading it from disk.
     if (await projectTabs.showIfOpen(dir)) return;
@@ -97,7 +100,9 @@ export const projectActions = {
       if (!(await flushSession())) return;
     } else if (!(await projectTabs.stashForNew())) return;
     remember(dir, project);
+    rememberBackup(dir, read.backup, read.migration?.from);
     startSession(project, dir);
+    pinsWarning(project);
   },
 
   /** Show a project received from a live session. It has no folder until a copy is saved. */
@@ -184,3 +189,22 @@ export const projectActions = {
     actions.toast(`Updated from the project folder (changed outside the app): ${describeEdit(ours, next)}.${unsaved && base ? " Merged with your unsaved changes." : ""} Ctrl+Z undoes it.`);
   },
 };
+
+/**
+ * A project pinned to versions (core/version-pins.ts) that differ from what runs here: one toast
+ * naming the first difference. The simulators and programs are asked for only when pinned.
+ */
+function pinsWarning(project: Project) {
+  const pins = project.pins;
+  if (!pins) return;
+  const epoch = runtime.projectEpoch;
+  void (async () => {
+    const b = await backend();
+    const running: RunningVersions = { app: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev", pdkVersion: pdkOf(project)?.version };
+    if (pins.simulators) running.simulators = Object.fromEntries((await b.listSimulators().catch(() => [])).map((x) => [x.id, x.available ? (x.version ?? null) : null]));
+    if (pins.tools) running.tools = Object.fromEntries(Object.values(await b.detectPhysicalTools().catch(() => ({}))).map((x) => [x.name, x.available ? x.version : null]));
+    const problems = pinProblems(project, running);
+    if (!problems.length || runtime.projectEpoch !== epoch) return;
+    actions.toast(`${problems[0].title}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""} ${problems[0].fix}`);
+  })().catch(() => {});
+}

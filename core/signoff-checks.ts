@@ -3,6 +3,7 @@
 // backends exchange, and the names of the files a job writes and reads back.
 // Pure; nothing here names a PDK.
 
+import type { ToolVersion } from "./version-pins.ts";
 import type { Box, LayoutCell } from "./layout-types.ts";
 import type { Pdk } from "./pdk.ts";
 import { deviceSignoff } from "./device-offer.ts";
@@ -229,6 +230,8 @@ export interface SignoffRun {
   cancelled?: boolean;
   /** Not run: the result of an earlier run (at `at`, ISO time) with exactly the same inputs (core/signoff-cache.ts). */
   reused?: { at: string };
+  /** Each step's program with its version and where it was found (the cache key hashes the same), for the record. */
+  tools?: ToolVersion[];
 }
 
 export interface SignoffFinding {
@@ -277,6 +280,8 @@ export interface SignoffReport {
   log: string;
   /** The deck was not run again: its inputs (layout, schematic, decks, program) are those of the run at `at` (ISO time), whose result this is. */
   reused?: { at: string };
+  /** The programs that produced it and their versions (`SignoffRun.tools`). */
+  tools?: ToolVersion[];
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9_]/g, "_") || "top";

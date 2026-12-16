@@ -1,0 +1,121 @@
+VERSION 5.7 ;
+  NOWIREEXTENSIONATPIN ON ;
+  DIVIDERCHAR "/" ;
+  BUSBITCHARS "[]" ;
+MACRO counter
+  CLASS BLOCK ;
+  FOREIGN counter ;
+  ORIGIN 0.000 0.000 ;
+  SIZE 60.000 BY 60.000 ;
+  PIN VGND
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met4 ;
+        RECT 13.020 10.640 14.620 49.200 ;
+    END
+    PORT
+      LAYER met4 ;
+        RECT 38.020 10.640 39.620 49.200 ;
+    END
+  END VGND
+  PIN VPWR
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met4 ;
+        RECT 9.720 10.640 11.320 49.200 ;
+    END
+    PORT
+      LAYER met4 ;
+        RECT 34.720 10.640 36.320 49.200 ;
+    END
+  END VPWR
+  PIN clk
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    ANTENNAGATEAREA 0.852000 ;
+    PORT
+      LAYER met3 ;
+        RECT 0.000 38.120 0.600 38.720 ;
+    END
+  END clk
+  PIN en
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    ANTENNAGATEAREA 0.159000 ;
+    PORT
+      LAYER met3 ;
+        RECT 59.400 24.520 60.000 25.120 ;
+    END
+  END en
+  PIN q[0]
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    ANTENNADIFFAREA 0.445500 ;
+    PORT
+      LAYER met3 ;
+        RECT 59.400 25.880 60.000 26.480 ;
+    END
+  END q[0]
+  PIN q[1]
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    ANTENNADIFFAREA 0.445500 ;
+    PORT
+      LAYER met3 ;
+        RECT 59.400 21.800 60.000 22.400 ;
+    END
+  END q[1]
+  PIN q[2]
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    ANTENNADIFFAREA 0.445500 ;
+    PORT
+      LAYER met3 ;
+        RECT 0.000 27.240 0.600 27.840 ;
+    END
+  END q[2]
+  PIN q[3]
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    ANTENNADIFFAREA 0.445500 ;
+    PORT
+      LAYER met2 ;
+        RECT 24.930 59.720 25.210 60.000 ;
+    END
+  END q[3]
+  PIN rst
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    ANTENNAGATEAREA 0.159000 ;
+    PORT
+      LAYER met3 ;
+        RECT 0.000 36.760 0.600 37.360 ;
+    END
+  END rst
+  OBS
+      LAYER nwell ;
+        RECT 5.330 10.795 54.470 49.045 ;
+      LAYER li1 ;
+        RECT 5.520 10.795 54.280 49.045 ;
+      LAYER met1 ;
+        RECT 0.530 10.640 54.280 49.200 ;
+      LAYER met2 ;
+        RECT 0.550 59.440 24.650 59.720 ;
+        RECT 25.490 59.440 52.810 59.720 ;
+        RECT 0.550 10.695 52.810 59.440 ;
+      LAYER met3 ;
+        RECT 0.600 39.120 59.400 49.125 ;
+        RECT 1.000 36.360 59.400 39.120 ;
+        RECT 0.600 28.240 59.400 36.360 ;
+        RECT 1.000 26.880 59.400 28.240 ;
+        RECT 1.000 26.840 59.000 26.880 ;
+        RECT 0.600 24.120 59.000 26.840 ;
+        RECT 0.600 22.800 59.400 24.120 ;
+        RECT 0.600 21.400 59.000 22.800 ;
+        RECT 0.600 10.715 59.400 21.400 ;
+  END
+END counter
+END LIBRARY
+

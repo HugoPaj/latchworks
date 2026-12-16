@@ -64,7 +64,7 @@ const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = {
   label: "Help",
   groups: [
     { label: "Learn", items: ["tutorial", "shortcuts"] },
-    { label: "Latchworks", items: ["addons", "about"] },
+    { label: "Latchworks", items: ["addons", "updates", "about"] },
   ],
 };
 
@@ -182,7 +182,7 @@ const DIGITAL_TABS: { id: RibbonTab; label: string; groups: Group[] }[] = [
       // Harden (shown only when the PDK declares its standard cells) leads; Preview is the quick estimate.
       { label: "Run", items: ["dig-harden", "dig-run"] },
       { label: "Target", items: [{ special: "digital-shuttle" }, { special: "digital-clock" }] },
-      { label: "Output", items: ["dig-gds", "dig-netlist"] },
+      { label: "Output", items: ["dig-gds", "dig-netlist", "dig-librelane"] },
       { label: "Foundry", items: ["dig-foundry", "dig-import-macro", "dig-macro"] },
       { label: "Schematic", items: ["to-schematic"] },
     ],
@@ -317,12 +317,13 @@ function DigitalButton({ id }: { id: string }) {
       : id === "dig-foundry" || id === "dig-macro" ? !d.showFoundry
       : id === "dig-import-macro" ? !d.importMacro
       : id === "dig-gds" ? !d.hasGds
+      : id === "dig-librelane" ? !d.librelane
       : !d.hasResult;
     return (busy ? 1 : 0) | (disabled ? 2 : 0) | (stop ? 4 : 0);
   });
   // Harden exists only on a PDK with standard cells, where it is the main action and Preview the quick estimate.
-  if (id === "dig-harden" && !canHarden) return null;
-  const opensWorkspace = id === "dig-run" || id === "dig-foundry" || id === "dig-macro" || id === "dig-harden" || id === "dig-import-macro";
+  if ((id === "dig-harden" || id === "dig-librelane") && !canHarden) return null;
+  const opensWorkspace = id === "dig-run" || id === "dig-foundry" || id === "dig-macro" || id === "dig-harden" || id === "dig-import-macro" || id === "dig-librelane";
   return (
     <ButtonView
       id={id}

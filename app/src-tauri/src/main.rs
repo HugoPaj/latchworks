@@ -14,6 +14,7 @@ mod recovery;
 mod runs;
 mod signoff;
 mod sim;
+mod updater;
 mod versions;
 mod wire;
 
@@ -599,6 +600,48 @@ fn mcp(args: &[String]) -> i32 {
     }
 }
 
+/// `latchworks cli <command> …`: the headless CLI (tools/cli.ts) from the same executable as the
+/// MCP server, with the same commands, flags and exit codes as `node tools/cli.ts` in a checkout.
+fn cli(args: &[String]) -> i32 {
+    let root = installed_resources();
+    let server = root.join("mcp").join(MCP_SERVER);
+    if !server.is_file() {
+        eprintln!(
+            "The command line is missing from this installation (expected {}). Reinstall Latchworks from https://latchworks.org/download, or set LATCHWORKS_RESOURCES to the app's resources folder.",
+            server.display()
+        );
+        return 2;
+    }
+    let mut cmd = std::process::Command::new(&server);
+    cmd.args(cli_args(args))
+        .env("LATCHWORKS_RESOURCES", &root)
+        .env("LATCHWORKS_MCP_EXECUTABLE", format!("{} mcp", launcher_path().display()));
+    match run_cli(cmd) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("Could not start the command line {}: {e}. Reinstall Latchworks from https://latchworks.org/download.", server.display());
+            2
+        }
+    }
+}
+
+/// What the bundled executable is given for `latchworks cli <args>`: its `cli` entry, then the args as typed.
+fn cli_args(args: &[String]) -> Vec<String> {
+    std::iter::once("cli".to_string()).chain(args.iter().cloned()).collect()
+}
+
+/// Becomes the CLI on Unix. On Windows it runs in this console (unlike the MCP server, which an
+/// agent starts on pipes with no window), so its output reaches the terminal it was typed in.
+#[cfg(unix)]
+fn run_cli(cmd: std::process::Command) -> std::io::Result<i32> {
+    run_server(cmd)
+}
+
+#[cfg(not(unix))]
+fn run_cli(mut cmd: std::process::Command) -> std::io::Result<i32> {
+    Ok(cmd.status()?.code().unwrap_or(1))
+}
+
 /// Becomes the server, so the agent's signals and pipes reach it directly; returns only on failure.
 #[cfg(unix)]
 fn run_server(mut cmd: std::process::Command) -> std::io::Result<i32> {
@@ -725,7 +768,7 @@ fn use_parent_console() {}
 /// subcommands never reach the window, so they are not projects either.
 fn launch_project_arg(args: &[String], cwd: &Path) -> Option<String> {
     let arg = args.iter().skip(1).find(|a| !a.starts_with('-'))?;
-    if matches!(arg.as_str(), "mcp" | "help") || arg.trim().is_empty() {
+    if matches!(arg.as_str(), "mcp" | "cli" | "help") || arg.trim().is_empty() {
         return None;
     }
     let mut path = PathBuf::from(arg);
@@ -1165,6 +1208,9 @@ Usage:
   latchworks mcp [options]           Run the MCP server that lets an AI agent (Claude Code, Codex,
                                      Cursor, ...) work on your design. Your agent starts it; see
                                      `latchworks mcp --help`, or Connect AI agent in the app.
+  latchworks cli <command> [options] Run a command of the headless CLI (check, sim, verify,
+                                     signoff, export, ...) without opening a window; see
+                                     `latchworks cli --help`.
   latchworks --selftest <report>     Simulate the bundled reference circuits and exit.
   latchworks --selftest-signoff <report>
                                      Run the bundled sign-off programs on each PDK's decks and exit.
@@ -1197,6 +1243,10 @@ fn main() {
         use_parent_console();
         std::process::exit(mcp(&args[2..]));
     }
+    if args.len() >= 2 && args[1] == "cli" {
+        use_parent_console();
+        std::process::exit(cli(&args[2..]));
+    }
     if let Ok(file) = std::env::var("LATCHWORKS_UI_SMOKE") {
         // Never hang a CI job: give up if the window has not reported back in time.
         std::thread::spawn(move || {
@@ -1208,9 +1258,11 @@ fn main() {
     let launch = std::env::current_dir().ok().and_then(|cwd| launch_project_arg(&args, &cwd));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LaunchProject(std::sync::Mutex::new(launch)))
         .setup(|app| {
             app.manage(agent_link::start(app.handle()));
+            updater::manage(app);
             create_main_window(app)?;
             restore_window(app);
             Ok(())
@@ -1270,6 +1322,11 @@ fn main() {
             agent_link::agent_link_send,
             agent_link::agent_link_close,
             agent_link::agent_link_project,
+            updater::updater_info,
+            updater::check_update,
+            updater::download_update,
+            updater::install_update,
+            updater::open_release_page,
             host_relay,
             take_launch_project,
             read_dropped_file
@@ -1332,11 +1389,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cli_subcommand_hands_its_arguments_to_the_bundled_cli_as_typed() {
+        let typed: Vec<String> = ["check", "/work/my amp", "--json"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(cli_args(&typed), vec!["cli", "check", "/work/my amp", "--json"]);
+        assert_eq!(cli_args(&[]), vec!["cli"]);
+    }
+
+    #[test]
     fn launch_project_comes_from_the_first_positional_argument() {
         let cwd = Path::new("/home/me");
         assert_eq!(launch_project_arg(&args(&[]), cwd), None);
         assert_eq!(launch_project_arg(&args(&["--verbose"]), cwd), None);
         assert_eq!(launch_project_arg(&args(&["mcp", "--project", "/x"]), cwd), None);
+        assert_eq!(launch_project_arg(&args(&["cli", "check", "/x"]), cwd), None);
         assert_eq!(launch_project_arg(&args(&["-psn_0_12345", "/work/amp"]), cwd), native("/work/amp"));
         assert_eq!(launch_project_arg(&args(&["designs/amp"]), cwd), native("/home/me/designs/amp"));
         assert_eq!(launch_project_arg(&args(&["./amp/../lna/"]), cwd), native("/home/me/lna"));

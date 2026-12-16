@@ -2,6 +2,7 @@
 // Nothing outside a package may name a specific PDK, device or model file.
 
 import type { LayerName } from "./layout-types.ts";
+import type { PdkSymbolSource } from "./model/pdk-symbol.ts";
 
 export interface PdkParam {
   label: string;
@@ -123,6 +124,11 @@ export interface PdkDevice {
   models?: string[];
   /** Text shown beside the symbol, with {param} placeholders, e.g. "{w}/{l}". */
   display?: string;
+  /**
+   * The package's symbol for the device: a key of `Pdk.symbols` (a `symbols/<name>.json` or
+   * `.sym` file beside pdk.json). Left out, the device is drawn from its `kind`.
+   */
+  symbol?: string;
   /** How to read the operating point; devices without it are not annotated. */
   op?: PdkOp;
   /**
@@ -1100,6 +1106,12 @@ export interface PdkStdCellRouteLayer {
 /** A package's standard-cell library (`layout.stdCells`). Lengths in nm; files below the installed `tech` folder. */
 export interface PdkStdCellConfig {
   libraryName: string;
+  /**
+   * The names LibreLane knows this library under (`core/librelane.ts`): `pdk` the PDK variant
+   * (`sky130A`, `gf180mcuD`), `scl` the standard-cell library when it differs from `libraryName`.
+   * Without it the LibreLane config export says to name the PDK by hand.
+   */
+  librelane?: { pdk: string; scl?: string };
   /** The placement site (LEF SITE): every cell is a whole number of sites wide and one site high. */
   site: { name: string; width: number; height: number };
   /** The bottom metal the cells' signal pins are drawn on (local interconnect or the lowest metal). */
@@ -1245,6 +1257,11 @@ export interface Pdk {
   /** Which device a generic "nmos"/"pmos" resolves to. */
   defaultDevices: Record<string, string>;
   devices: PdkDevice[];
+  /**
+   * Device symbols by name (core/model/pdk-symbol.ts): given here, or as `symbols/<name>.json` or an
+   * xschem `symbols/<name>.sym` beside pdk.json, which the loaders read in.
+   */
+  symbols?: Record<string, PdkSymbolSource>;
   simulator: {
     ngspice: {
       minVersion: number;

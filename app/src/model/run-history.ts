@@ -13,6 +13,7 @@ import type { ResultSet } from "./results.ts";
 import type { SweepInfo } from "./run.ts";
 import { hasLimits, summarise, unitOf, type RunResult, type Summary } from "./specs.ts";
 import type { Measurement, Project, SimSettings } from "../../../core/model/types.ts";
+import type { RunVersions } from "../../../core/version-pins.ts";
 
 /** One press of Simulate, kept with what it was run on. */
 export interface WaveRun {
@@ -30,6 +31,8 @@ export interface WaveRun {
   project: Project;
   /** How many values the plots hold (bounds the memory). */
   size: number;
+  /** What made it: the app, the PDK and the simulator (core/version-pins.ts); absent in runs kept before it was recorded. */
+  versions?: RunVersions;
 }
 
 /** One finished spec table. */
@@ -44,6 +47,8 @@ export interface SpecRun {
   measurements: Measurement[];
   runs: RunResult[];
   project: Project;
+  /** What made it (see WaveRun.versions). */
+  versions?: RunVersions;
 }
 
 export interface History {

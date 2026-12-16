@@ -1,0 +1,16 @@
+{
+  "format": "latchworks.project/0",
+  "name": "rf_pa",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxqbyup7hz22",
+      "name": "rf_pa",
+      "file": "cells/rf_pa.cell.json"
+    }
+  ]
+}

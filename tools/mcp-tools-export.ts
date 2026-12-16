@@ -1,8 +1,10 @@
 // MCP tools that produce files: the digital flow, the tapeout bundle, design export (SPICE, Xschem,
 // CACE, GDS, OASIS, LEF, Liberty) and migrating a project to another PDK.
 
+import type { ToolVersion } from "../core/version-pins.ts";
+import { signoffVersions, simulationVersions } from "../core/versions-node.ts";
 import { projectHardenInput } from "../app/src/model/digital-files.ts";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { runDigitalFlow, runTapeoutPrecheck, SHUTTLE_TEMPLATES } from "../core/digital-flow.ts";
 import { exportGds, exportOasis, generateLayoutFromCell, runDrc, runLvs } from "../core/layout.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
@@ -18,14 +20,63 @@ import { caceTemplateName, toCaceYaml } from "../app/src/model/specs.ts";
 import { cellPerTestbench } from "../app/src/model/testbenches.ts";
 import { exportXschem, xschemLeftOut } from "../core/model/xschem.ts";
 import { defaultShuttleForPdk, hardenExtras, macroSummary, safeExportPath, writeMacroOut } from "./cli.ts";
-import { isAbsolute, resolve } from "node:path";
-import { hardenRtl, importMacroFolder } from "../core/digital-harden-node.ts";
+import { isAbsolute, join, resolve } from "node:path";
+import { hardenRtl, importLibrelaneRun, importMacroFolder } from "../core/digital-harden-node.ts";
+import { klayoutLayerProperties } from "../core/klayout-lyp.ts";
+import { librelaneCommand, librelaneDesign } from "../core/librelane.ts";
+import { dieSizeProblem } from "../core/layout.ts";
 import { macroModelView, projectMacroPrechecks, writeMacroDir } from "../core/digital-macro-node.ts";
 import { patchProject } from "../core/agent-ops.ts";
 import { signoffMacro, type MacroSignoffResult } from "./macro-signoff.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, num, target, cellArg, runtimeOf, outDirOf, resolveOutDir, withMacroFiles, projectFolderOf } from "./mcp-core.ts";
 import { pinUsesProblem } from "../core/harness-submission.ts";
 import { layoutPorts } from "./mcp-tools-layout.ts";
+
+/** export_design's project-wide formats: the package's KLayout layer properties, the RTL as a LibreLane design folder. */
+function exportProjectFiles(server: Parameters<ToolDef["run"]>[0], a: Record<string, any>, format: "lyp" | "librelane") {
+  const project = server.store.read();
+  const pdk = pdkOf(project.pdk.id);
+  let files: Record<string, string>;
+  let extra: Record<string, unknown> = {};
+  if (format === "lyp") files = { [`${pdk.id}.lyp`]: klayoutLayerProperties(pdk) };
+  else {
+    const input = projectHardenInput(project.digital);
+    if (!input) throw new ToolError("The project has no RTL in its Digital workspace. Write or import the Verilog there first.");
+    const top = typeof a.top === "string" && a.top ? a.top : input.top;
+    if (!top) throw new ToolError("No top module found in the RTL. Name it with top.");
+    const clockMHz = a.clockMHz ?? project.digital?.clockMHz;
+    if (clockMHz !== undefined && !(Number(clockMHz) > 0)) throw new ToolError("clockMHz is the clock's frequency in MHz, above 0.");
+    if (a.utilization !== undefined && !(a.utilization > 0 && a.utilization < 1)) throw new ToolError(`utilization is the cells' share of the core, between 0 and 1 (got ${a.utilization}).`);
+    if (a.utilization !== undefined && a.dieUm !== undefined) throw new ToolError("Give the outline one way: utilization or dieUm.");
+    if (a.dieUm !== undefined) {
+      const problem = dieSizeProblem(Number(a.dieUm[0]), Number(a.dieUm[1]));
+      if (problem) throw new ToolError(`dieUm: ${problem}`);
+    }
+    let d: ReturnType<typeof librelaneDesign>;
+    try {
+      d = librelaneDesign({ pdk, verilog: input.verilog, top, ...(input.sdc ? { sdc: input.sdc } : {}), ...(clockMHz !== undefined ? { clockMHz: Number(clockMHz) } : {}), ...(a.utilization !== undefined ? { utilization: a.utilization } : {}), ...(a.dieUm !== undefined ? { dieUm: [Number(a.dieUm[0]), Number(a.dieUm[1])] as [number, number] } : {}) });
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
+    files = d.files;
+    extra = { run: librelaneCommand(d.config), ...(d.notes.length ? { notes: d.notes } : {}) };
+  }
+  const shouldWrite = typeof a.writeFiles === "boolean" ? a.writeFiles : typeof a.outDir === "string";
+  const written: string[] = [];
+  let dir: string | undefined;
+  if (shouldWrite) {
+    dir = resolveOutDir(server, a.outDir);
+    mkdirSync(dir, { recursive: true });
+    for (const [name, content] of Object.entries(files)) {
+      const parts = name.split("/");
+      const sub = parts.length > 1 ? resolveOutDir(server, join(dir, ...parts.slice(0, -1))) : dir;
+      const dest = safeExportPath(sub, parts[parts.length - 1]);
+      writeFileSync(dest, content, "utf8");
+      written.push(dest);
+    }
+  }
+  return { json: { format, ...(dir ? { outDir: dir, written } : { files }), ...extra } };
+}
 
 export const exportTools: ToolDef[] = [
   defTool("run_digital_flow", (server, a) => {
@@ -47,19 +98,23 @@ export const exportTools: ToolDef[] = [
     return { json: { module: res.module, shuttle: shuttle.id, stats: res.stats, drc: res.drc.length, connectivity: { clean: res.connectivity.clean, opens: res.connectivity.opens.slice(0, 5), shorts: res.connectivity.shorts.slice(0, 5) }, precheck: { pass: pre.pass, summary: pre.summary, items: pre.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, gdsBytes: res.gds.length, ...(gdsPath ? { gdsPath } : {}), warnings: res.warnings.slice(0, 10) } };
   }),
   defTool("import_hardened_macro", (server, a) => {
-    if (typeof a.dir !== "string" || !a.dir) throw new ToolError("Say where the macro is: dir, the folder holding <cell>.gds, .lef, .cdl and .lib.");
+    const run = typeof a.librelane === "string" && a.librelane ? a.librelane : null;
+    if (run && a.dir) throw new ToolError("Give the macro one way: dir (a macro folder) or librelane (a LibreLane run folder).");
+    if (!run && (typeof a.dir !== "string" || !a.dir)) throw new ToolError("Say where the macro is: dir, the folder holding <cell>.gds, .lef, .cdl and .lib, or librelane, a LibreLane run folder.");
     if (a.save && !server.opts.projectDir) throw new ToolError("save writes macros/<cell>/ into a project folder: start the server with --project <dir>, or import without save.");
     const project = server.store.read();
     const pdk = pdkOf(project.pdk.id);
-    const dir = isAbsolute(a.dir) ? a.dir : resolve(server.opts.projectDir ?? process.cwd(), a.dir);
-    let r: ReturnType<typeof importMacroFolder>;
+    const given = (run ?? a.dir) as string;
+    const dir = isAbsolute(given) ? given : resolve(server.opts.projectDir ?? process.cwd(), given);
+    let r: ReturnType<typeof importMacroFolder> & { spef?: string };
+    const opts = { ...(a.cell ? { cell: String(a.cell) } : {}), ...(a.parentGround ? { parentGroundNet: String(a.parentGround) } : {}) };
     try {
-      r = importMacroFolder(dir, pdk, { ...(a.cell ? { cell: String(a.cell) } : {}), ...(a.parentGround ? { parentGroundNet: String(a.parentGround) } : {}) });
+      r = run ? importLibrelaneRun(dir, pdk, opts) : importMacroFolder(dir, pdk, opts);
     } catch (e) {
       throw new ToolError((e as Error).message);
     }
     if (!r.ok) return { json: { ok: false, error: r.error, fix: r.fix, notes: r.notes } };
-    const saved = a.save ? writeMacroDir(server.opts.projectDir!, r.manifest, r.files) : null;
+    const saved = a.save ? writeMacroDir(server.opts.projectDir!, r.manifest, r.files, r.spef !== undefined ? { spef: r.spef } : {}) : null;
     return { json: { ok: true, ...macroSummary(r.manifest), warnings: r.warnings, notes: r.notes, behavioralSim: r.behavioral.ok ? { ok: true } : { ok: false, reason: r.behavioral.reason, fix: r.behavioral.fix }, saved } };
   }),
   defTool("harden_digital_block", async (server, a) => {
@@ -146,6 +201,8 @@ export const exportTools: ToolDef[] = [
     } catch {}
     // The foundry decks for the precheck: run now (signoff=true), else the ones already run on this layout.
     let signoff = rt.signoff?.layout === layout ? rt.signoff.runs.filter((r) => /^(drc|lvs)-/.test(r.check)) : undefined;
+    // The programs the decks run here used, for the manifest's record of versions (core/version-pins.ts).
+    const deckTools: ToolVersion[] = [];
     if (a.signoff) {
       let dir = "";
       try {
@@ -160,6 +217,7 @@ export const exportTools: ToolDef[] = [
       const runs = jobs.length ? await runSignoffJobs(jobs, { techDir: dir }) : [];
       signoff = jobs.map((job, i) => {
         const r = readSignoffRun(job, runs[i]);
+        deckTools.push(...(r.tools ?? []));
         return { check: r.check, status: r.status, clean: r.clean, summary: r.summary };
       });
       rt.signoff = { layout, runs: signoff };
@@ -187,18 +245,21 @@ export const exportTools: ToolDef[] = [
       ...(a.description ? { description: a.description } : {}),
       ...(signoff?.length ? { signoff } : {}),
       ...(projectFolderOf(server) ? { macroChecks: projectMacroPrechecks(projectFolderOf(server)!, layout, t.pdk, circuit.ground ?? "0") } : {}),
+      versions: { ...(await simulationVersions(t.project, t.pdk, cell.sim.engine ?? "ngspice")), ...(deckTools.length ? { tools: signoffVersions(t.pdk, deckTools).tools } : {}) },
     });
     const dir = resolveOutDir(server, a.outDir);
     const path = safeExportPath(dir, bundle.zipName);
     writeFileSync(path, bundle.zipBytes);
     const files = Object.keys(unpackZip(bundle.zipBytes));
-    return { json: { cell: cell.name, zip: path, bytes: bundle.zipBytes.length, sha256: sha256Hex(bundle.zipBytes), shuttle: bundle.manifest.shuttle.id, dieArea: bundle.manifest.dieArea, precheck: { pass: bundle.precheck.pass, summary: bundle.precheck.summary, items: bundle.precheck.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, drc: drc.length, lvsClean: lvs.clean, files, ...(bundle.notes.length ? { notes: bundle.notes } : {}) } };
+    return { json: { cell: cell.name, zip: path, bytes: bundle.zipBytes.length, sha256: sha256Hex(bundle.zipBytes), shuttle: bundle.manifest.shuttle.id, dieArea: bundle.manifest.dieArea, precheck: { pass: bundle.precheck.pass, summary: bundle.precheck.summary, items: bundle.precheck.items.map((i) => `${i.status} ${i.label}: ${i.detail}`) }, drc: drc.length, lvsClean: lvs.clean, files, versions: bundle.manifest.versions, ...(bundle.notes.length ? { notes: bundle.notes } : {}) } };
   }),
   defTool("export_design", (server, a) => {
     const format = String(a.format ?? "");
-    if (!["spice", "xschem", "cace", "gds", "oasis", "lef", "lib"].includes(format)) {
-      throw new ToolError(`Unknown export format "${format}". Choose one of: spice, xschem, cace, gds, oasis, lef, lib.`);
+    if (!["spice", "xschem", "cace", "gds", "oasis", "lef", "lib", "lyp", "librelane"].includes(format)) {
+      throw new ToolError(`Unknown export format "${format}". Choose one of: spice, xschem, cace, gds, oasis, lef, lib, lyp, librelane.`);
     }
+    if ((a.utilization !== undefined || a.dieUm !== undefined || a.clockMHz !== undefined || a.top !== undefined) && format !== "librelane") throw new ToolError("top, clockMHz, utilization and dieUm set up a LibreLane design: use them with format librelane.");
+    if (format === "lyp" || format === "librelane") return exportProjectFiles(server, a, format);
     const t = target(server, a);
     const cell = cellArg(t.project, a.cell);
     const circuit = toCircuit(cell, t.env).circuit;

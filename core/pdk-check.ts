@@ -9,6 +9,7 @@ import { evalExpr } from "./expr.ts";
 import { isLayer, LAYER } from "./layout-types.ts";
 import type { Pdk } from "./pdk.ts";
 import { validateCustomPdk } from "./pdk-migrate.ts";
+import { symbolProblems } from "./model/pdk-symbol.ts";
 import { SIGNOFF_CHECKS, signoffChecks } from "./signoff-checks.ts";
 
 export interface PdkFinding {
@@ -104,6 +105,8 @@ export function checkPdk(raw: unknown): PdkCheckReport {
       ["devices", checkDevices],
       ["layout", checkLayout],
       ["xschem", checkXschem],
+      // The symbols pdk.json holds; core/pdk-check-node.ts adds the symbols/ folder's files.
+      ["symbols", (p, f) => f.out.push(...symbolProblems({ symbols: isObj(p.symbols) ? p.symbols : undefined, devices: list(p.devices).filter(isObj).filter((d) => isStr(d.id) && Array.isArray(d.pins)) as Pdk["devices"] }))],
     ];
     for (const [where, fn] of parts) {
       try {

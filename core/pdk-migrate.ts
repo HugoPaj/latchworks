@@ -3,6 +3,7 @@
 //
 // Pure: works on the saved document shape (core/model/types.ts) and runs anywhere.
 
+import { formatVersion, migratePdkData, NewerFormatError, PDK_FORMAT } from "./model/project-format.ts";
 import type { Cell, Measurement, Part, Project, SimSettings, SpecSettings, Volt, Wave } from "./model/types.ts";
 import { clampParam } from "./gmid.ts";
 import { hasSchematic } from "./model/cell-views.ts";
@@ -644,6 +645,7 @@ export const MIGRATED_PROJECT_FIELDS: Record<keyof Project, "kept" | "migrated" 
   comments: "kept",
   digital: "kept", // RTL and constraints are the package's to map
   macros: "checked", // flagged: harden again with the new standard cells
+  pins: "kept", // the app and tool versions still hold; the PDK's is the new package's (pdk)
 };
 
 export function migrateProjectPdk(project: Project, fromPdk: Pdk, toPdk: Pdk, opts: MigrateOptions = {}): MigrationResult {
@@ -751,8 +753,15 @@ export function validateCustomPdk(raw: unknown): { ok: true; pdk: Pdk } | { ok: 
     }
   }
   if (!isObj(data)) return { ok: false, errors: ["A PDK package must be a JSON object."] };
-  const d = data;
-  if (!isStr(d.format) || !d.format.startsWith("latchworks.pdk/")) errors.push(`format: must be "latchworks.pdk/0"`);
+  // An older package format is brought up to date first; a newer one is refused with the version it needs.
+  let d: Record<string, unknown>;
+  try {
+    d = migratePdkData(data);
+  } catch (e) {
+    if (e instanceof NewerFormatError) return { ok: false, errors: [e.message] };
+    throw e;
+  }
+  if (!isStr(d.format) || formatVersion(d.format, "pdk") === null) errors.push(`format: must be "${PDK_FORMAT}"`);
   if (!isStr(d.id) || !/^[a-z0-9][a-z0-9._-]*$/.test(d.id)) errors.push("id: lower-case letters, digits, '.', '_' or '-', starting with a letter or digit");
   if (!isStr(d.version)) errors.push("version: text required");
 

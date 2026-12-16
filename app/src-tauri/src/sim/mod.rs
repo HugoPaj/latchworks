@@ -153,6 +153,23 @@ mod tests {
         let listed = list_pdks(&root).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["custom"], true);
+        assert!(listed[0]["pdk"].get("symbols").is_none());
+
+        // The package's symbols/ files are read in: a .json parsed, a .sym as its text, a broken .json kept as its error.
+        let sym_dir = custom.join("my-custom-pdk").join("symbols");
+        fs::create_dir_all(&sym_dir).unwrap();
+        fs::write(sym_dir.join("nch.json"), r#"{ "shapes": [], "pins": [{ "name": "d", "x": 0, "y": -30 }] }"#).unwrap();
+        fs::write(sym_dir.join("pch.sym"), "v {xschem version=3.4.5 file_version=1.2}\nB 5 -2.5 -32.5 2.5 -27.5 {name=D dir=inout}\n").unwrap();
+        fs::write(sym_dir.join("bad.json"), "{ nope").unwrap();
+        fs::write(sym_dir.join("notes.txt"), "ignored").unwrap();
+        let listed = list_pdks(&root).unwrap();
+        let symbols = &listed[0]["pdk"]["symbols"];
+        assert_eq!(symbols["nch"]["pins"][0]["name"], "d");
+        assert!(symbols["pch"]["xschem"].as_str().unwrap().contains("B 5"));
+        assert_eq!(symbols["pch"]["file"], "symbols/pch.sym");
+        assert!(symbols["bad"]["error"].as_str().unwrap().starts_with("it is not valid JSON"));
+        assert_eq!(symbols.as_object().unwrap().len(), 3);
+        fs::remove_dir_all(&sym_dir).unwrap();
 
         // Refuses overwriting bundled PDKs
         let mut bundled = valid_json.clone();

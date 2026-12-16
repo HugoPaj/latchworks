@@ -12,6 +12,7 @@ import { STARTER_TEMPLATES } from "../core/model/templates.ts";
 import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, type ToolOutput, ToolError, pdkOf, cellArg } from "./mcp-core.ts";
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
+import { takeSaveNotices } from "./cli.ts";
 import { badEnumArgs, badShapeArgs, canonicalEnums, misplacedArgHint, missingArgs, TOOL_SCHEMAS, unknownArgKeys, wrapLoneItems } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
@@ -215,6 +216,8 @@ async function dispatch(server: McpServer, method: string, params: any, signal?:
         const out = await tool.run(server, canonicalEnums(schema, args) as Record<string, any>, signal);
         const result = toolResult(out);
         for (const text of server.notices?.splice(0) ?? []) result.content.push({ type: "text", text });
+        // A project folder read in an older format: its first save kept the old files (said once).
+        for (const text of takeSaveNotices()) result.content.push({ type: "text", text });
         // People review agents' edits: say that this change waits for them, and what they decided.
         const live = server.live;
         if (live?.review) {

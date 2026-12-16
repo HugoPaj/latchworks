@@ -1,0 +1,86 @@
+name: IIC-OSIC-TOOLS
+
+# Runs Latchworks inside the IIC-OSIC-TOOLS image (https://github.com/iic-jku/IIC-OSIC-TOOLS,
+# Docker Hub hpretl/iic-osic-tools) with the image's own Magic, KLayout, Netgen, ngspice and Xyce
+# on PATH instead of the programs Latchworks bundles (tools/iic-osic-tools-ci.sh):
+# - the sign-off engine tests of each PDK (test/signoff-engine-<pdk>.test.ts, the IHP pad ring
+#   apart) with LATCHWORKS_SIGNOFF_REQUIRED=1, so a deck that does not run fails;
+# - tools/correlation.ts, the built-in DRC, LVS and PEX against the image's decks' programs
+#   (the table is uploaded);
+# - test/xyce-engine.test.ts on the image's Xyce against its ngspice;
+# - test/librelane-engine.test.ts: a project's RTL exported as a LibreLane design, hardened by the
+#   image's LibreLane, imported as a macro and signed off clean with the image's Magic and Netgen.
+# The 2026.12 image has KLayout 0.30.14, Magic 8.3.715, Netgen 1.5.336, ngspice 47 and Xyce 7.10.0
+# (its _build/tool_metadata.yml); Latchworks bundles Magic 8.3.709 and Netgen 1.5.272 and tests
+# Xyce 7.9.0, so a failure here is a version difference to look at (docs/iic-osic-tools.md).
+#
+# The image is pinned to a release tag; run by hand with another tag to try a newer release, then
+# move the default below. Weekly, and by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: IIC-OSIC-TOOLS image tag (a release, such as 2026.12)
+        required: false
+        default: "2026.12"
+  schedule:
+    - cron: "30 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: hpretl/iic-osic-tools:${{ inputs.tag || '2026.12' }}
+
+jobs:
+  decks:
+    name: IIC-OSIC-TOOLS ${{ inputs.tag || '2026.12' }} (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sky130, gf180mcu, ihp-sg13g2, ihp-sg13g2-padring, correlation, xyce, librelane]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The image is about 20 GB unpacked: make room before pulling it.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af
+          df -h /
+      - name: Pull ${{ env.IMAGE }}
+        run: docker pull "$IMAGE"
+      - name: Cache PDK data
+        uses: actions/cache@v4
+        with:
+          path: .lw-cache
+          key: latchworks-iic-osic-tools-${{ matrix.part }}-${{ hashFiles('tools/setup.ts', 'tools/engines.lock.json', 'pdks/**') }}
+      - name: Install app dependencies
+        if: matrix.part == 'xyce' || matrix.part == 'librelane'
+        working-directory: app
+        run: npm ci
+      - name: Run ${{ matrix.part }} in the image
+        run: |
+          # The runner's Node (the image's is too old) at /opt/node; the checkout at /work, written
+          # as the runner's user so the files stay the runner's.
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --entrypoint /bin/bash \
+            -v "$(dirname "$(dirname "$(command -v node)")"):/opt/node:ro" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -e HOME=/tmp/home \
+            -e LATCHWORKS_CACHE=/work/.lw-cache \
+            "$IMAGE" -c 'mkdir -p "$HOME" && bash tools/iic-osic-tools-ci.sh "$0"' "${{ matrix.part }}"
+      - name: Upload the correlation table
+        if: always() && matrix.part == 'correlation'
+        uses: actions/upload-artifact@v4
+        with:
+          name: correlation-iic-osic-tools-${{ inputs.tag || '2026.12' }}
+          path: results/correlation-iic-osic-tools.md
+          if-no-files-found: ignore

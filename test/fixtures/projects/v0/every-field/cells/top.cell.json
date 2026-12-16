@@ -1,0 +1,14 @@
+{
+  "format": "latchworks.cell/0",
+  "id": "top-id",
+  "name": "top",
+  "testbenches": [
+    {"name":"default","sim":{"tran":false,"stop":0.000001,"step":1e-9,"op":true,"stb":{"on":true,"probe":"IP1","scale":"dec","points":20,"start":10,"stop":10000000000}},"viewConfig":{"cell:amp-id":"vx","inst:X1":"vx","inst:X2":"vx"}},
+    {"name":"post","sim":{"tran":false,"stop":0.000001,"step":1e-9,"op":true,"stb":{"on":true,"probe":"IP1","scale":"dec","points":20,"start":10,"stop":10000000000}},"viewConfig":{"cell:amp-id":"vx","inst:X1":"vx","inst:X2":"vx"}}
+  ],
+  "parts": [
+    {"id":"b1","kind":"block","name":"X1","cell":"amp-id","view":"vx","x":0,"y":0,"rot":0},
+    {"id":"b2","kind":"block","name":"X2","cell":"buf-id","view":"vx","x":0,"y":0,"rot":0}
+  ],
+  "wires": []
+}

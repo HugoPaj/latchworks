@@ -708,15 +708,16 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   import_hardened_macro: {
     title: "Import hardened macro",
-    description: "Checks a digital macro hardened elsewhere against the project's PDK: a folder with <cell>.gds, <cell>.lef, the powered CDL (<cell>.cdl), the Liberty timing model (<cell>.lib) and optional behavioural Verilog (<cell>.v). Refuses a second supply or ground, an unpowered CDL, a master the package's standard-cell CDL lacks, or a ground other than parentGround; warns about unqualified standard cells (LVS then runs without per-cell foundry-finding records) and says whether the macro can simulate behaviourally. Returns the manifest summary with its canonical content hash; save=true writes macros/<cell>/ into the project folder.",
+    description: "Checks a digital macro hardened elsewhere against the project's PDK: a folder with <cell>.gds, <cell>.lef, the powered CDL (<cell>.cdl), the Liberty timing model (<cell>.lib) and optional behavioural Verilog (<cell>.v), or with librelane a LibreLane run (its final/ GDS, LEF, typical Liberty, nominal SPEF and the powered Verilog netlist, written as CDL against the package's standard cells). Refuses a second supply or ground, an unpowered CDL, a master the package's standard-cell CDL lacks, or a ground other than parentGround; warns about unqualified standard cells (LVS then runs without per-cell foundry-finding records) and says whether the macro can simulate behaviourally. Returns the manifest summary with its canonical content hash; save=true writes macros/<cell>/ into the project folder.",
     inputSchema: S.obj(
       {
-        dir: S.str("Folder holding the macro's files (relative paths start at the project folder)."),
+        dir: S.str("Folder holding the macro's files (relative paths start at the project folder). Give this or librelane."),
+        librelane: S.str("A LibreLane run folder (runs/<tag>, its final/ folder, or the design folder for its newest run; relative paths start at the project folder). Give this or dir."),
         cell: S.str("The macro's cell name (default: the folder's only .gds file's name)."),
         parentGround: S.str("Ground net of the layout the macro goes into; a macro on another ground is refused (one ground domain in Phase 1)."),
-        save: S.bool("Write macros/<cell>/ (files and macro.json) into the project folder."),
+        save: S.bool("Write macros/<cell>/ (files and macro.json, and a LibreLane run's SPEF) into the project folder."),
       },
-      ["dir"],
+      [],
     ),
   },
   harden_digital_block: {
@@ -856,10 +857,14 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
   },
   export_design: {
     title: "Export design",
-    description: "Exports a single format for a cell: spice (SPICE netlist), xschem (.sch/.sym), cace (cace.yaml + testbench .sch templates), gds (GDSII), oasis (OASIS), lef (LEF abstract), or lib (Liberty timing). Returns text content for text formats or writes files inside the project / configured --out folder.",
+    description: "Exports a single format for a cell: spice (SPICE netlist), xschem (.sch/.sym), cace (cace.yaml + testbench .sch templates), gds (GDSII), oasis (OASIS), lef (LEF abstract), or lib (Liberty timing); or for the project: lyp (the package's layers as KLayout layer properties, to open a GDS export with names and colours) and librelane (the Digital workspace's RTL as a LibreLane design folder: config.json, src/, the SDC and pin_order.cfg, with top, clockMHz and utilization or dieUm). Returns text content for text formats or writes files inside the project / configured --out folder.",
     inputSchema: S.obj(
       {
-        format: S.str("Export format.", { enum: ["spice", "xschem", "cace", "gds", "oasis", "lef", "lib"] }),
+        format: S.str("Export format.", { enum: ["spice", "xschem", "cace", "gds", "oasis", "lef", "lib", "lyp", "librelane"] }),
+        top: S.str("librelane: the top module (default: the Digital workspace's)."),
+        clockMHz: S.num("librelane: the clock when the SDC gives none (default the Digital workspace's, else 50 MHz)."),
+        utilization: S.num("librelane: the cells' share of the core, 0 to 1 (default 0.5, as Harden)."),
+        dieUm: S.tuple(S.num("µm"), 2, "librelane: a fixed outline [width, height] in µm instead of utilization."),
         cell: CELL,
         experiment: EXPERIMENT,
         outDir: S.str("Output folder (must stay inside the project or configured --out folder). A relative path starts at the output folder (--out, else <project>/tapeout)."),
@@ -924,6 +929,13 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       },
       ["action"],
     ),
+  },
+  pin_versions: {
+    title: "Pin versions",
+    description: "The versions the project is pinned to (the Latchworks version, the PDK's in pdk.version, simulators and sign-off programs) and what differs on this computer, as cli pins does. action=show (default) · freeze (\"Tapeout freeze\": pin everything installed now, the PDK included) · clear (unpin). A pinned project's runs on other versions warn; freeze before a tapeout so the bundle can be reproduced.",
+    inputSchema: S.obj({
+      action: S.str("show, freeze or clear.", { enum: ["show", "freeze", "clear"] }),
+    }),
   },
 };
 
