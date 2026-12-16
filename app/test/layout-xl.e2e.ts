@@ -65,7 +65,7 @@ const devPanel = page.locator('[data-layout="inspector-device"]');
 await devPanel.waitFor();
 assert.match(await devPanel.innerText(), new RegExp(`Device ${target.id}`));
 const before = await history();
-await devPanel.getByLabel("Guard ring").check();
+await page.locator('[data-layout="inspector-overrides"]').getByLabel("Guard ring").check();
 await page.waitForFunction(`window.latchworks.useLayout.getState().layouts[window.latchworks.useApp.getState().cellId].devices.find((d) => d.id === ${JSON.stringify(target.id)}).guardRing === true`);
 assert.equal(await history(), before + 1, "the override is one undo step");
 assert.ok(await S<boolean>(`(s, l, a) => a.project.cells.find((c) => c.id === a.cellId).layoutConstraints.some((c) => c.kind === "device" && c.device === ${JSON.stringify(target.id)} && c.guardRing)`), "the override is kept on the cell");

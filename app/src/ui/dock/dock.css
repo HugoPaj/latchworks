@@ -34,8 +34,6 @@
 .dock-tab .ico { flex: none; }
 .dock-leaf:not(.collapsed) .dock-tabs:has(> .dock-tab:only-child) .dock-tab.on { background: none; border-color: transparent; box-shadow: none; }
 .dock-head-end { display: flex; align-items: center; gap: 2px; flex: none; }
-.dock-pop { opacity: 0.55; transition: opacity 0.12s; }
-.dock-leaf:hover .dock-pop, .dock-pop:focus-visible { opacity: 1; }
 
 .dock-leaf-body {
   flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; overflow: hidden;
@@ -64,17 +62,16 @@
 }
 .sheet-notch-grip {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 14px; height: 24px; color: var(--ink-dim); opacity: 0.65; transition: opacity 0.12s;
+  width: 14px; height: 24px; color: var(--ink-dim);
 }
-.sheet-notch:hover .sheet-notch-grip { opacity: 1; }
-.sheet-notch .dock-pop { opacity: 0.72; }
-.sheet-notch:hover .dock-pop { opacity: 1; }
 
 /* A panel's own element, moved between groups as a whole so its state survives the move. */
 .dock-host { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .dock-host > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
 /* A results dock (`.bottom`, `flex: none` outside the dock) fills its group, so its pane scrolls and its footer stays pinned. */
 .dock-host > .bottom { flex: 1 1 0%; }
+/* So does a side panel (`.si-right`, `flex: none` at a fixed width outside the dock): held to its group, its pane scrolls. */
+.dock-host > .si-right { flex: 1 1 0%; }
 /* The group is the card: panels drawn as cards of their own lose their frame and fixed width. */
 .dock-leaf-body > .dock-host > .card, .dock-leaf-body > .dock-host > .si-main, .dock-leaf-body > .dock-host > .si-console {
   border: 0; box-shadow: none; border-radius: 0; background: transparent; width: auto !important; height: auto !important; padding: 0;
@@ -89,7 +86,6 @@
 .dock-leaf.headless > .dock-leaf-body > .dock-host > .si-main:not(.dg-code) .si-dialog { top: 42px; }
 .dock-host > .si-main.dg-code > .dg-code-head { height: 34px; padding: 0 4px 0 10px; }
 .dock-host > .si-main.dg-code > .dg-code-head.draggable { cursor: grab; touch-action: none; user-select: none; }
-.dock-host > .si-main.dg-code:hover > .dg-code-head .dock-pop { opacity: 1; }
 .dock-leaf:not(.headless) > .dock-leaf-body > .dock-host > .si-main.dg-code > .dg-code-head { border-bottom: 1px solid var(--line); background: var(--shell); }
 .dock-leaf:not(.headless) > .dock-leaf-body > .dock-host > .si-main.dg-code > .si-inset.si-rtl { margin: 0; border: 0; border-radius: 0; }
 .dock-host > .browser > .card-head { display: none; }

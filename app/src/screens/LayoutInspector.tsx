@@ -16,8 +16,10 @@ import { usePdk } from "./LayoutPanels.tsx";
 
 const um = (nm: number) => (nm / 1000).toFixed(3).replace(/\.?0+$/, "") || "0";
 
+const commitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => e.key === "Enter" && e.currentTarget.blur();
+
 /** A number in µm, committed on Enter or when the field loses focus. */
-function UmField({ label, nm, onCommit, title }: { label: string; nm: number; onCommit: (nm: number) => void; title?: string }) {
+function UmInput({ label, nm, onCommit }: { label: string; nm: number; onCommit: (nm: number) => void }) {
   const [text, setText] = useState(um(nm));
   useEffect(() => setText(um(nm)), [nm]);
   const commit = () => {
@@ -26,85 +28,93 @@ function UmField({ label, nm, onCommit, title }: { label: string; nm: number; on
     else setText(um(nm));
   };
   return (
-    <label className="si-field" title={title}>
-      <span className="si-insp-k">{label}</span>
-      <span className="si-unit">
-        <input type="number" step="0.005" value={text} aria-label={`${label} (µm)`} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} />
-        <i>µm</i>
-      </span>
-    </label>
+    <span className="si-unit">
+      <input type="number" step="0.005" value={text} aria-label={`${label} (µm)`} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={commitOnEnter} />
+      <i>µm</i>
+    </span>
   );
 }
 
-function TextField({ label, value, onCommit, placeholder }: { label: string; value: string; onCommit: (v: string) => void; placeholder?: string }) {
+/** A setting row of the side pane: the name on the left, the value or control on the right. */
+const Prop = ({ k, children, title }: { k: string; children: React.ReactNode; title?: string }) => (
+  <div className="si-prow" title={title}><span>{k}</span>{children}</div>
+);
+
+/** A read-only fact. */
+const Row = ({ k, v }: { k: string; v: React.ReactNode }) => <Prop k={k}><span className="si-prow-v">{v}</span></Prop>;
+
+/** Two edges of a box on one axis: from – to. */
+function Span({ k, a, b }: { k: string; a: { label: string; nm: number; on: (nm: number) => void }; b: { label: string; nm: number; on: (nm: number) => void } }) {
+  return (
+    <Prop k={k}>
+      <span className="si-prow-pair">
+        <UmInput label={a.label} nm={a.nm} onCommit={a.on} />
+        <span className="si-prow-sep">–</span>
+        <UmInput label={b.label} nm={b.nm} onCommit={b.on} />
+      </span>
+    </Prop>
+  );
+}
+
+function TextProp({ label, value, onCommit, placeholder }: { label: string; value: string; onCommit: (v: string) => void; placeholder?: string }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   return (
-    <label className="si-field">
-      <span className="si-insp-k">{label}</span>
-      <input value={text} placeholder={placeholder} aria-label={label} onChange={(e) => setText(e.target.value)} onBlur={() => text !== value && onCommit(text)} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} />
-    </label>
+    <Prop k={label}>
+      <span className="si-unit text">
+        <input value={text} placeholder={placeholder} aria-label={label} onChange={(e) => setText(e.target.value)} onBlur={() => text !== value && onCommit(text)} onKeyDown={commitOnEnter} />
+      </span>
+    </Prop>
   );
 }
 
-const Row = ({ k, v }: { k: string; v: React.ReactNode }) => (
-  <div className="si-insp-row"><span className="si-insp-k">{k}</span><span>{v}</span></div>
+/** A section heading: its title, then what it is about in --ink-faint. */
+const Head = ({ title, meta, tip }: { title: string; meta?: string; tip?: string }) => (
+  <div className="si-sec-h" title={tip}><span>{title}</span>{meta && <span className="si-sec-meta">{meta}</span>}</div>
 );
 
-function ShapeSection({ layout, id }: { layout: LayoutCell; id: string }) {
+function LayerProp({ layer, metalOnly, on }: { layer: LayerName; metalOnly?: boolean; on: (l: LayerName) => void }) {
   const pdk = usePdk();
+  return (
+    <Prop k="Layer">
+      <Select value={layer} aria-label="Layer" onChange={(e) => on(e.target.value as LayerName)}>
+        {LAYERS.filter((l) => !metalOnly || l.kind === "metal" || l.kind === "poly").map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
+      </Select>
+    </Prop>
+  );
+}
+
+function ShapeSection({ layout, id }: { layout: LayoutCell; id: string }) {
   const s = layout.shapes.find((x) => x.id === id);
   if (!s) return null;
   const edit = (p: Parameters<typeof layoutXlActions.editShape>[1]) => layoutXlActions.editShape(id, p);
   return (
-    <div className="si-section" data-layout="inspector-shape">
-      <div className="si-head"><span>Shape</span><span className="muted">{s.id}{s.device ? ` · of ${s.device}` : ""}{s.role ? ` · ${s.role}` : ""}</span></div>
-      <label className="si-field">
-        <span className="si-insp-k">Layer</span>
-        <Select value={s.layer} aria-label="Layer" onChange={(e) => edit({ layer: e.target.value as LayerName })}>
-          {LAYERS.map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
-        </Select>
-      </label>
-      <TextField label="Net" value={s.net ?? ""} placeholder="none" onCommit={(net) => edit({ net })} />
-      <div className="si-insp-grid">
-        <UmField label="x1" nm={s.x1} onCommit={(x1) => edit({ x1 })} />
-        <UmField label="y1" nm={s.y1} onCommit={(y1) => edit({ y1 })} />
-        <UmField label="x2" nm={s.x2} onCommit={(x2) => edit({ x2 })} />
-        <UmField label="y2" nm={s.y2} onCommit={(y2) => edit({ y2 })} />
-      </div>
-      <div className="muted small">{um(s.x2 - s.x1)} × {um(s.y2 - s.y1)} µm</div>
+    <div className="si-sec" data-layout="inspector-shape">
+      <Head title="Shape" meta={[s.id, s.device && `of ${s.device}`, s.role].filter(Boolean).join(" · ")} />
+      <LayerProp layer={s.layer} on={(layer) => edit({ layer })} />
+      <TextProp label="Net" value={s.net ?? ""} placeholder="None" onCommit={(net) => edit({ net })} />
+      <Span k="X" a={{ label: "x1", nm: s.x1, on: (x1) => edit({ x1 }) }} b={{ label: "x2", nm: s.x2, on: (x2) => edit({ x2 }) }} />
+      <Span k="Y" a={{ label: "y1", nm: s.y1, on: (y1) => edit({ y1 }) }} b={{ label: "y2", nm: s.y2, on: (y2) => edit({ y2 }) }} />
+      <Row k="Size" v={`${um(s.x2 - s.x1)} × ${um(s.y2 - s.y1)} µm`} />
     </div>
   );
 }
 
 /** The selected pin or label: its name or text, layer, box or point; each change is one undo step. */
 function PinSection({ layout, sel }: { layout: LayoutCell; sel: { kind: "pin" | "label"; index: number } }) {
-  const pdk = usePdk();
-  const layerSelect = (layer: LayerName, on: (l: LayerName) => void) => (
-    <label className="si-field">
-      <span className="si-insp-k">Layer</span>
-      <Select value={layer} aria-label="Layer" onChange={(e) => on(e.target.value as LayerName)}>
-        {LAYERS.filter((l) => l.kind === "metal" || l.kind === "poly").map((l) => <option key={l.name} value={l.name}>{pdk ? layerTitle(pdk, l.name) : l.label}</option>)}
-      </Select>
-    </label>
-  );
   if (sel.kind === "pin") {
     const p = layout.pins[sel.index];
     if (!p) return null;
     const edit = (patch: Parameters<typeof layoutActions.updatePin>[1]) => layoutActions.updatePin(sel.index, patch);
     return (
-      <div className="si-section" data-layout="inspector-pin">
-        <div className="si-head"><span>Pin</span><span className="muted">{p.name}</span></div>
-        <TextField label="Name" value={p.name} onCommit={(name) => name.trim() && edit({ name })} />
-        <TextField label="Net" value={p.net} onCommit={(net) => net.trim() && edit({ net })} />
-        {layerSelect(p.layer, (layer) => edit({ layer }))}
-        <div className="si-insp-grid">
-          <UmField label="x1" nm={p.x1} onCommit={(x1) => edit({ x1 })} />
-          <UmField label="y1" nm={p.y1} onCommit={(y1) => edit({ y1 })} />
-          <UmField label="x2" nm={p.x2} onCommit={(x2) => edit({ x2 })} />
-          <UmField label="y2" nm={p.y2} onCommit={(y2) => edit({ y2 })} />
-        </div>
-        <div className="si-bar"><button className="ghost small" data-layout="delete-pin" onClick={() => layoutActions.deletePin(sel.index)}>Delete pin</button></div>
+      <div className="si-sec" data-layout="inspector-pin">
+        <Head title="Pin" meta={p.name} />
+        <TextProp label="Name" value={p.name} onCommit={(name) => name.trim() && edit({ name })} />
+        <TextProp label="Net" value={p.net} onCommit={(net) => net.trim() && edit({ net })} />
+        <LayerProp layer={p.layer} metalOnly on={(layer) => edit({ layer })} />
+        <Span k="X" a={{ label: "x1", nm: p.x1, on: (x1) => edit({ x1 }) }} b={{ label: "x2", nm: p.x2, on: (x2) => edit({ x2 }) }} />
+        <Span k="Y" a={{ label: "y1", nm: p.y1, on: (y1) => edit({ y1 }) }} b={{ label: "y2", nm: p.y2, on: (y2) => edit({ y2 }) }} />
+        <div className="si-bar end"><button className="ghost small" data-layout="delete-pin" onClick={() => layoutActions.deletePin(sel.index)}>Delete pin</button></div>
       </div>
     );
   }
@@ -112,20 +122,19 @@ function PinSection({ layout, sel }: { layout: LayoutCell; sel: { kind: "pin" | 
   if (!l) return null;
   const edit = (patch: Parameters<typeof layoutActions.updateLabel>[1]) => layoutActions.updateLabel(sel.index, patch);
   return (
-    <div className="si-section" data-layout="inspector-label">
-      <div className="si-head"><span>Label</span><span className="muted">{l.text}</span></div>
-      <TextField label="Text" value={l.text} onCommit={(text) => text.trim() && edit({ text })} />
-      {layerSelect(l.layer, (layer) => edit({ layer }))}
-      <div className="si-insp-grid">
-        <UmField label="x" nm={l.x} onCommit={(x) => edit({ x })} />
-        <UmField label="y" nm={l.y} onCommit={(y) => edit({ y })} />
-      </div>
-      <div className="si-bar"><button className="ghost small" data-layout="delete-label" onClick={() => layoutActions.deleteLabel(sel.index)}>Delete label</button></div>
+    <div className="si-sec" data-layout="inspector-label">
+      <Head title="Label" meta={l.text} />
+      <TextProp label="Text" value={l.text} onCommit={(text) => text.trim() && edit({ text })} />
+      <LayerProp layer={l.layer} metalOnly on={(layer) => edit({ layer })} />
+      <Span k="Position" a={{ label: "x", nm: l.x, on: (x) => edit({ x }) }} b={{ label: "y", nm: l.y, on: (y) => edit({ y }) }} />
+      <div className="si-bar end"><button className="ghost small" data-layout="delete-label" onClick={() => layoutActions.deleteLabel(sel.index)}>Delete label</button></div>
     </div>
   );
 }
 
 const ORIENTATIONS: [DeviceOrientation, string][] = [["R0", "R0 (as generated)"], ["MY", "MY (mirrored left-right)"]];
+const DEVICE_KIND: Record<string, string> = { nmos: "NMOS", pmos: "PMOS" };
+const num = (v: number) => v.toFixed(3).replace(/\.?0+$/, "");
 
 function DeviceSection({ layout, dev }: { layout: LayoutCell; dev: LayoutDevice }) {
   const cell = useApp((s) => currentCell(s));
@@ -136,44 +145,45 @@ function DeviceSection({ layout, dev }: { layout: LayoutCell; dev: LayoutDevice 
   const [abutTo, setAbutTo] = useState("");
   const set = (patch: Parameters<typeof layoutXlActions.setDeviceOverride>[1]) => layoutXlActions.setDeviceOverride(dev.id, patch);
   return (
-    <div className="si-section" data-layout="inspector-device">
-      <div className="si-head"><span>Device {dev.id}</span><span className="muted">{dev.kind}</span></div>
-      <Row k="Type" v={dev.device} />
-      <Row k="W / L" v={`${dev.w.toFixed(3).replace(/\.?0+$/, "")} / ${dev.l.toFixed(3).replace(/\.?0+$/, "")} µm`} />
-      <Row k="Fingers × m" v={`${dev.fingers} × ${dev.m ?? 1}`} />
-      <Row k="Nets" v={Object.entries(dev.nets).map(([p, n]) => `${p}=${n}`).join("  ")} />
-      <Row k="Box" v={`(${um(dev.bbox.x1)}, ${um(dev.bbox.y1)}) – (${um(dev.bbox.x2)}, ${um(dev.bbox.y2)}) µm`} />
-      <Row k="Orientation" v={dev.orientation ?? "R0"} />
-      {dev.modgen && <Row k="Modgen" v={dev.modgen} />}
-      {dev.matchedWith && <Row k="Matched with" v={dev.matchedWith} />}
-      <div className="si-head" title="Each change redraws this device in place"><span>Overrides</span></div>
-      {mos && <Switch label="Dummy fingers" checked={!!(o?.dummies ?? dev.dummies)} onChange={(on) => set({ dummies: on || undefined })} />}
-      {mos && <Switch label="Guard ring" checked={!!(o?.guardRing ?? dev.guardRing)} onChange={(on) => set({ guardRing: on || undefined })} />}
-      {dev.kind === "pmos" && <Switch label="Well of its own" checked={!!o?.isolatedWell} onChange={(on) => set({ isolatedWell: on || undefined })} />}
-      {(mos || dev.kind === "resistor") && (
-        <label className="si-field" title={mos ? "Rows the fingers are split over (it must divide the finger count)" : "Legs of a serpentine resistor"}>
-          <span className="si-insp-k">{mos ? "Rows" : "Legs"}</span>
-          <Select value={o?.folds ?? dev.folds ?? 1} aria-label={mos ? "Rows" : "Legs"} onChange={(e) => set({ folds: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })}>
-            {[1, 2, 3, 4, 6, 8].filter((k) => !mos || (dev.fingers * (dev.m ?? 1)) % k === 0).map((k) => <option key={k} value={k}>{k}</option>)}
+    <>
+      <div className="si-sec" data-layout="inspector-device">
+        <Head title={`Device ${dev.id}`} meta={DEVICE_KIND[dev.kind] ?? dev.kind} />
+        <Row k="Type" v={dev.device} />
+        <Row k="W / L" v={`${num(dev.w)} / ${num(dev.l)} µm`} />
+        <Row k="Fingers × m" v={`${dev.fingers} × ${dev.m ?? 1}`} />
+        <Row k="Nets" v={Object.entries(dev.nets).map(([p, n]) => `${p}=${n}`).join(", ")} />
+        <Row k="Box" v={`(${um(dev.bbox.x1)}, ${um(dev.bbox.y1)}) – (${um(dev.bbox.x2)}, ${um(dev.bbox.y2)}) µm`} />
+        {dev.modgen && <Row k="Modgen" v={dev.modgen} />}
+        {dev.matchedWith && <Row k="Matched with" v={dev.matchedWith} />}
+      </div>
+      <div className="si-sec" data-layout="inspector-overrides">
+        <Head title="Overrides" tip="Each change redraws this device in place" />
+        {mos && <Switch label="Dummy fingers" checked={!!(o?.dummies ?? dev.dummies)} onChange={(on) => set({ dummies: on || undefined })} />}
+        {mos && <Switch label="Guard ring" checked={!!(o?.guardRing ?? dev.guardRing)} onChange={(on) => set({ guardRing: on || undefined })} />}
+        {dev.kind === "pmos" && <Switch label="Well of its own" checked={!!o?.isolatedWell} onChange={(on) => set({ isolatedWell: on || undefined })} />}
+        {(mos || dev.kind === "resistor") && (
+          <Prop k={mos ? "Rows" : "Legs"} title={mos ? "Rows the fingers are split over (it must divide the finger count)" : "Legs of a serpentine resistor"}>
+            <Select value={o?.folds ?? dev.folds ?? 1} aria-label={mos ? "Rows" : "Legs"} onChange={(e) => set({ folds: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })}>
+              {[1, 2, 3, 4, 6, 8].filter((k) => !mos || (dev.fingers * (dev.m ?? 1)) % k === 0).map((k) => <option key={k} value={k}>{k}</option>)}
+            </Select>
+          </Prop>
+        )}
+        <Prop k="Orientation">
+          <Select value={o?.orientation ?? "R0"} aria-label="Orientation" onChange={(e) => set({ orientation: e.target.value === "R0" ? undefined : (e.target.value as DeviceOrientation) })}>
+            {ORIENTATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </Select>
-        </label>
-      )}
-      <label className="si-field">
-        <span className="si-insp-k">Orientation</span>
-        <Select value={o?.orientation ?? "R0"} aria-label="Orientation" onChange={(e) => set({ orientation: e.target.value === "R0" ? undefined : (e.target.value as DeviceOrientation) })}>
-          {ORIENTATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </Select>
-      </label>
-      {mos && others.length > 0 && (
-        <div className="si-insp-row">
-          <Select value={abutTo} aria-label="Abut to" onChange={(e) => setAbutTo(e.target.value)}>
-            <option value="">Abut to…</option>
-            {others.map((d) => <option key={d.id} value={d.id}>{d.id}</option>)}
-          </Select>
-          <button className="ghost small" disabled={!abutTo} data-layout="abut" onClick={() => layoutXlActions.abut(abutTo, dev.id)} title={`Move ${dev.id} against the device picked, as close as the rules allow`}>Abut</button>
-        </div>
-      )}
-    </div>
+        </Prop>
+        {mos && others.length > 0 && (
+          <Prop k="Abut to">
+            <Select value={abutTo} aria-label="Abut to" onChange={(e) => setAbutTo(e.target.value)}>
+              <option value="">Pick…</option>
+              {others.map((d) => <option key={d.id} value={d.id}>{d.id}</option>)}
+            </Select>
+            <button className="ghost small" disabled={!abutTo} data-layout="abut" onClick={() => layoutXlActions.abut(abutTo, dev.id)} title={`Move ${dev.id} against the device picked, as close as the rules allow`}>Abut</button>
+          </Prop>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -181,18 +191,15 @@ function RefSection({ layout, id }: { layout: LayoutCell; id: string }) {
   const r = layout.refs?.find((x) => x.id === id);
   if (!r) return null;
   return (
-    <div className="si-section" data-layout="inspector-ref">
-      <div className="si-head"><span>Placed cell {r.id}</span><span className="muted">{r.cell}</span></div>
-      <div className="si-insp-grid">
-        <UmField label="x" nm={r.x} onCommit={(x) => layoutXlActions.moveRefTo(id, x, r.y)} />
-        <UmField label="y" nm={r.y} onCommit={(y) => layoutXlActions.moveRefTo(id, r.x, y)} />
-      </div>
-      <div className="si-insp-row">
-        <span className="si-insp-k">Rotation</span><span>{r.rot}°{r.mirror ? ", mirrored" : ""}</span>
+    <div className="si-sec" data-layout="inspector-ref">
+      <Head title={`Placed cell ${r.id}`} meta={r.cell} />
+      <Span k="Position" a={{ label: "x", nm: r.x, on: (x) => layoutXlActions.moveRefTo(id, x, r.y) }} b={{ label: "y", nm: r.y, on: (y) => layoutXlActions.moveRefTo(id, r.x, y) }} />
+      <Prop k="Rotation">
+        <span className="si-prow-v">{r.rot}°{r.mirror ? ", mirrored" : ""}</span>
         <button className="ghost small" onClick={() => layoutActions.rotateInstance()} title="Rotate 90° (R)">Rotate</button>
         <button className="ghost small" onClick={() => layoutActions.flipInstance(undefined, "x")} title="Flip horizontal (H, Shift+H vertical)">Mirror</button>
-      </div>
-      {r.nets && Object.keys(r.nets).length > 0 && <Row k="Pins" v={Object.entries(r.nets).map(([p, n]) => `${p}→${n}`).join("  ")} />}
+      </Prop>
+      {r.nets && Object.keys(r.nets).length > 0 && <Row k="Pins" v={Object.entries(r.nets).map(([p, n]) => `${p}→${n}`).join(", ")} />}
     </div>
   );
 }

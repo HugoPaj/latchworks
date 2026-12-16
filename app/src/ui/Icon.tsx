@@ -28,7 +28,7 @@ const SMALL = {
   home: "M2.5 7.5 8 3l5.5 4.5M4 6.5V13h8V6.5",
   people: "M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M10.5 2.8a2.5 2.5 0 0 1 0 4.4M12 9.8c1.5.5 2.5 1.8 2.5 3.7",
   save: "M3 3h8l2 2v8H3zM5.5 3v3.5h5V3M5.5 13V9.5h5V13",
-  popout: "M9.5 3H13v3.5M13 3 7.5 8.5M11.5 9v3.5h-8v-8H7",
+  popout: "M10 2.75h3.25V6M13.25 2.75 8 8M11.75 9.25v4h-9v-9h4",
   dockIn: "M6.5 13H3V9.5M3 13l5.5-5.5M4.5 7V3.5h8v8H9",
   grip: "M6 3.5h.01M10 3.5h.01M6 8h.01M10 8h.01M6 12.5h.01M10 12.5h.01",
 } as const;
@@ -168,6 +168,10 @@ const TOOL = {
 export type IconName = keyof typeof SMALL | keyof typeof TOOL;
 
 const FILLED: IconName[] = ["play", "stop"];
+/** Icon line weight in screen pixels, and the diameter of the dots of dot icons. */
+const STROKE_PX = 1.1;
+const DOT_PX = 1.5;
+const DOTS: IconName[] = ["more", "grip"];
 /** A filled sub-shape drawn over the outline: the pane of a panel toggle that is shown. */
 const PANE: Partial<Record<IconName, string>> = {
   panelLeftOn: "M2 3h4v10H2z",
@@ -180,8 +184,11 @@ export function Icon({ name, size }: { name: IconName; size?: number }) {
   const d = small ? SMALL[name as keyof typeof SMALL] : TOOL[name as keyof typeof TOOL];
   const box = small ? 16 : 24;
   const px = size ?? box;
+  // One line weight on screen at every size and grid: STROKE_PX, and dot icons a little heavier
+  // so their dots read as the same weight as a line.
+  const strokeWidth = ((DOTS.includes(name) ? DOT_PX : STROKE_PX) * box) / px;
   return (
-    <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={name === "more" ? 2 : 1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="ico" width={px} height={px} viewBox={`0 0 ${box} ${box}`} fill={FILLED.includes(name) ? "currentColor" : "none"} stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />
       {PANE[name] && <path d={PANE[name]} fill="currentColor" stroke="none" />}
     </svg>

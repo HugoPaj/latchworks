@@ -30,17 +30,12 @@
 .split-panes { flex: 1; display: flex; gap: 8px; min-height: 0; min-width: 0; }
 .split-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .si-title { font-size: 13px; margin-right: 10px; white-space: nowrap; }
-.si-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
-.si-field select, .si-field button.select, .si-field input { border: 1px solid var(--line); border-radius: 7px; background-color: var(--field); padding: 3px 7px; font-size: 12px; color: var(--ink); }
-.si-field button.select { padding-right: 26px; }
-.si-field input { width: 70px; }
 .si-toolbar .spacer { flex: 1; }
 .si-unit { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--field); box-shadow: var(--shadow-xs); transition: border-color 0.12s, box-shadow 0.12s; }
 .si-unit:hover { border-color: var(--line-strong); }
 .si-unit:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
 .si-unit input { border: none; border-radius: 0; background: transparent; box-shadow: none; outline: none; width: 56px; min-width: 0; padding: 3px 4px 3px 8px; font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
 .si-unit input:focus { border: none; box-shadow: none; outline: none; }
-.si-field .si-unit input { width: 44px; padding-right: 2px; }
 .si-unit.compact input { width: 42px; padding-left: 6px; }
 .si-unit input::-webkit-inner-spin-button, .si-unit input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .si-unit i { font-style: normal; color: var(--ink-faint); padding-right: 7px; font-size: 11.5px; user-select: none; }
@@ -255,13 +250,7 @@
 
 /* Layout inspector (Q) */
 .si-inspector { display: flex; flex-direction: column; min-height: 0; }
-.si-insp-title { font-size: 13px; padding: 6px 12px; }
-.si-insp-row { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
-.si-insp-k { color: var(--ink-faint); min-width: 64px; font-size: 11.5px; }
 .si-insp-grow { flex: 1; min-width: 0; }
-.si-insp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
-.si-insp-grid .si-insp-k { min-width: 18px; }
-.si-insp-con { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; border-top: 1px dashed var(--line); }
 .si-insp-devs { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .si-inspector select, .si-inspector button.select { border: 1px solid var(--line); border-radius: 7px; background-color: var(--field); padding: 3px 26px 3px 7px; font-size: 12px; color: var(--ink); }
 .si-eco-badge { display: inline-block; min-width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-left: 4px; vertical-align: middle; }
@@ -324,6 +313,16 @@
 .si-prow { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .si-prow > span:first-child { flex: 1; color: var(--ink-dim); }
 .si-prow button.select { padding: 3px 26px 3px 9px; font-size: 12px; border-radius: 7px; }
+/* A read-only value, and two fields on one axis (from – to). */
+.si-prow-v { flex: 0 1 auto; min-width: 0; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.si-prow-pair { display: inline-flex; align-items: center; gap: 4px; }
+.si-prow-sep { color: var(--ink-faint); }
+.si-unit.text input { width: 128px; padding-right: 8px; font-variant-numeric: normal; }
+.si-sec-h .si-sec-meta { font-weight: 500; color: var(--ink-faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.si-bar.end { justify-content: flex-end; }
+/* The inspector's switches read as setting rows: the same height and label ink. */
+.si-inspector .switch-row { min-height: 28px; }
+.si-inspector .switch-label { color: var(--ink-dim); }
 /* Notices: a tint of the status with a hairline all round, an icon, and the fix at the end. */
 .si-note { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; font-size: 12px; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); }
 .si-note > .ico { flex: none; color: var(--ink-faint); }
@@ -452,6 +451,8 @@
 .si-pane .si-table td:first-child { font-weight: 550; }
 .si-pane .si-table td.num { color: var(--ink); }
 .si-pane .si-table td:last-child { white-space: nowrap; }
+.si-pane .si-table td.num { white-space: nowrap; }
+.si-table-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
 .si-pane .si-table tbody tr { transition: background-color 0.1s; }
 .si-pane .si-discs .si-table { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 .si-pane .si-crow-body .si-table { border: 1px solid var(--line); border-radius: 8px; }

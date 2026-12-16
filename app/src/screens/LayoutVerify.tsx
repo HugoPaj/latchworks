@@ -210,6 +210,15 @@ function LvsBody({ lvs, layout }: { lvs: LvsReport; layout: LayoutCell | null })
 }
 
 /** Built-in density: the die, fill, each layer against its limits, and the findings. */
+/** A layer's density limits, short enough for a narrow panel: "35–55%", "≥ 35%", "≤ 60%". */
+function limitsText(min: number | undefined, max: number | undefined): string {
+  const p = (v: number) => (v * 100).toFixed(0);
+  if (min !== undefined && max !== undefined) return `${p(min)}–${p(max)}%`;
+  if (min !== undefined) return `≥ ${p(min)}%`;
+  if (max !== undefined) return `≤ ${p(max)}%`;
+  return "—";
+}
+
 function DensityBody({ layout, report, decks }: { layout: LayoutCell; report: NonNullable<ReturnType<typeof densityReport>>; decks: SignoffCheckInfo[] }) {
   const pdk = usePdk();
   const dieUm = useLayout((s) => s.dieUm);
@@ -234,6 +243,7 @@ function DensityBody({ layout, report, decks }: { layout: LayoutCell; report: No
         </span>
       </div>
       {report.layers.length > 0 ? (
+        <div className="si-table-scroll">
         <table className="si-table" data-layout="density-table">
           <thead><tr><th>Layer</th><th className="num">Chip</th><th className="num">Windows</th><th className="num">Limits</th><th className="num">Fill</th></tr></thead>
           <tbody>
@@ -242,12 +252,13 @@ function DensityBody({ layout, report, decks }: { layout: LayoutCell; report: No
                 <td title={l.rule}>{l.title}</td>
                 <td className="num">{pct(l.global)}</td>
                 <td className="num">{l.windows > 1 ? `${pct(l.low)}–${pct(l.high)}` : "—"}</td>
-                <td className="num">{[l.min !== undefined ? `≥ ${(l.min * 100).toFixed(0)}%` : "", l.max !== undefined ? `≤ ${(l.max * 100).toFixed(0)}%` : ""].filter(Boolean).join(", ")}</td>
+                <td className="num">{limitsText(l.min, l.max)}</td>
                 <td className="num">{l.canFill ? pct(l.fill) : "—"}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         <p>{report.summary}</p>
       )}
