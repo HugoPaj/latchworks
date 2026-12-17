@@ -52,7 +52,8 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 
 New unit suites must be added to the `test` script in `package.json`; CI runs exactly that.
 `test:engine` runs six files at a time, the slowest first, so a new engine suite goes in its list
-by how long it takes. `test/signoff-engine.test.ts` runs there one package per file
+by how long it takes; the suites that hold the time to a budget (`test/scale.test.ts`,
+`test/layout-scale.test.ts`) run alone after them. `test/signoff-engine.test.ts` runs there one package per file
 (`test/signoff-engine-<pdk>.test.ts` through `onPdk` in `test/engine-pdk.ts`; IHP's pad ring
 apart, `LATCHWORKS_SIGNOFF_PART=padring|other`); alone, it runs every package.
 
