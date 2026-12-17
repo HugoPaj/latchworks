@@ -122,7 +122,9 @@ export function foundryUnit(pdk: Pdk, rules: DrcRules, refId: string, instId: st
   // The keep-out takes part in spacing and in where the access edge is; it is drawn by the placement.
   for (const k of keep) g.shapes.push({ ...k });
   const u = g.finish([]);
-  u.devices = [{ id: instId, kind: dev.kind, device: dev.id, w: 0, l: 0, fingers: 1, m, nets, bbox: bboxOf(u.shapes) }];
+  // A PCell's cell is drawn at the device's own w and l (a fixed cell has one size, not compared).
+  const at = child.foundry?.pcell ? child.foundry.params : undefined;
+  u.devices = [{ id: instId, kind: dev.kind, device: dev.id, w: at?.w ?? 0, l: at?.l ?? 0, fingers: 1, m, nets, bbox: bboxOf(u.shapes) }];
   u.ref = { id: refId, cell: child.name, x: 0, y: 0, rot: place.rot, nets: Object.fromEntries(child.pins.map((p) => [p.name, nets[p.name] ?? ""])), device: instId };
   u.library = child;
   return u;

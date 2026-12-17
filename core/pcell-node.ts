@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import type { Pdk } from "./pdk.ts";
 import { PCELL_DRIVER_PY } from "./pcell-driver.ts";
-import { devicePcell, PCELL_ADDON, PCELL_DIR, pcellFilesOf, pcellRecordNote, pcellRecordOf, pcellRecordProblems, providePcell, registerPcellEngine, type PcellEngine, type PcellRecord, type PcellRequest } from "./pcell.ts";
+import { devicePcell, PCELL_ADDON, PCELL_DIR, pcellFilesOf, pcellRecordNote, pcellRecordOf, pcellRecordProblems, pcellRequest, providePcell, registerPcellEngine, resolvePcell, type PcellEngine, type PcellRecord, type PcellRequest } from "./pcell.ts";
 import { foundryGdsBytes } from "./foundry-cells.ts";
 import { addonLaunch } from "./addons-node.ts";
 import type { LayoutCell } from "./layout-types.ts";
@@ -248,9 +248,14 @@ export function writeProjectPcells(projectDir: string, pdkId: string, layouts: L
   const files = [...new Set(layouts.flatMap(pcellFilesOf))];
   const written: string[] = [];
   for (const file of files) {
-    const record = pcellRecordOf(pdkId, file);
-    const bytes = foundryGdsBytes(pdkId, file);
-    if (!record || !bytes) continue;
+    let record = pcellRecordOf(pdkId, file);
+    let bytes = foundryGdsBytes(pdkId, file);
+    if (!record || !bytes) {
+      // Drawn by another process on this computer (the cache), not in this one's memory.
+      const cached = readCached(pdkId, file);
+      if (!cached) continue;
+      ({ record, bytes } = cached);
+    }
     const gds = join(projectDir, file);
     const json = gds.replace(/\.gds$/, ".json");
     const text = JSON.stringify(record, null, 2) + "\n";
@@ -295,4 +300,45 @@ export function pcellsReport(pdk: Pdk & { dataDir?: string }, projectDir?: strin
     }
   }
   return { runtime, devices, cells, notes };
+}
+
+/**
+ * What the app asks its backend for (the dev backend's `pcells`; the desktop app has no such
+ * command yet): the project folder's cells read first, then each requested cell from memory, the
+ * cache or the engine, and each requested file from memory or the cache. Each cell with its GDS as
+ * base64; each one that cannot be drawn with why.
+ */
+export function pcellsForApp(pdk: Pdk & { dataDir?: string }, o: { dir?: string; requests?: { device: string; params: Record<string, number> }[]; files?: string[] }): {
+  cells: { record: PcellRecord; gdsBase64: string }[];
+  failed: { file: string; error: string; missingRuntime?: boolean }[];
+  notes: string[];
+} {
+  const notes = o.dir ? readProjectPcells(o.dir, pdk) : [];
+  const cells = new Map<string, { record: PcellRecord; gdsBase64: string }>();
+  const failed: { file: string; error: string; missingRuntime?: boolean }[] = [];
+  const give = (record: PcellRecord, bytes: Uint8Array) => cells.set(record.file, { record, gdsBase64: Buffer.from(bytes).toString("base64") });
+  for (const r of o.requests ?? []) {
+    if (!r || typeof r.device !== "string" || !r.params || typeof r.params !== "object") continue;
+    let req: PcellRequest | null = null;
+    try {
+      req = pcellRequest(pdk, r.device, r.params);
+    } catch (e) {
+      failed.push({ file: "", error: (e as Error).message });
+      continue;
+    }
+    if (!req) continue;
+    const got = resolvePcell(pdk, r.device, r.params);
+    const bytes = got && "record" in got ? foundryGdsBytes(pdk.id, got.record.file) : null;
+    if (got && "record" in got && bytes) give(got.record, bytes);
+    else if (got && "note" in got) failed.push({ file: req.file, error: got.note, ...(got.missingRuntime ? { missingRuntime: true } : {}) });
+  }
+  for (const file of o.files ?? []) {
+    if (typeof file !== "string" || cells.has(file)) continue;
+    const record = pcellRecordOf(pdk.id, file);
+    const bytes = foundryGdsBytes(pdk.id, file);
+    const hit = record && bytes ? { record, bytes } : readCached(pdk.id, file);
+    if (hit) give(hit.record, hit.bytes);
+    else failed.push({ file, error: `${file} is not in the project's ${PCELL_DIR}/ folder or this computer's cache` });
+  }
+  return { cells: [...cells.values()], failed, notes };
 }

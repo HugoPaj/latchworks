@@ -1,6 +1,7 @@
 // The only file that talks to the backend. Inside the desktop app it calls Rust;
 // in a plain browser (development) it calls tools/dev-backend.ts over HTTP.
 
+import type { PcellRecord } from "../../core/pcell.ts";
 import { plainLauncherPath } from "./ui/agent-brief.ts";
 import type { GmidSizing, GmidTable } from "../../core/gmid.ts";
 import type { Pdk } from "../../core/pdk.ts";
@@ -23,6 +24,15 @@ import {
 } from "./model/macros.ts";
 
 export type { HardenDigitalReply, HardenDigitalRequest, ImportMacroRequest, MacroFileData, MacroImportReply };
+
+/** What `pcells` answers: each cell with its GDS as base64, each one that cannot be drawn with why, the folder's notes. */
+export interface PcellsForApp {
+  cells: { record: PcellRecord; gdsBase64: string }[];
+  failed: { file: string; error: string; missingRuntime?: boolean }[];
+  notes: string[];
+}
+/** Why the desktop app draws a PCell device with Latchworks' own generator (core/pcell.ts `fix` follows it). */
+export const PCELLS_NOT_IN_DESKTOP = "the desktop app does not run foundry PCells yet";
 
 /** A macro's manifest and the text views its folder has (`read_macro` / `readMacro`). */
 export interface MacroViews {
@@ -264,6 +274,12 @@ export interface Backend {
   readPluginScript(plugin: string, rel: string): Promise<string>;
   /** A foundry cell's GDS file (under `cells/` in the PDK's installed tech folder), for export. */
   readPdkCellFile(pdkId: string, file: string): Promise<Uint8Array>;
+  /**
+   * Foundry PCell cells (core/pcell-node.ts `pcellsForApp`): the project's `pcells/` read first, then
+   * each requested cell drawn or read from this computer's cache, and each named file. Rejects where
+   * the backend cannot run them (the desktop app, for now).
+   */
+  pcells(pdkId: string, o: { dir?: string | null; requests?: { device: string; params: Record<string, number> }[]; files?: string[] }): Promise<PcellsForApp>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
   columns(plot: PlotData, vars: number[]): Promise<PlotData>;
   /** Tells the backend that these large results are no longer shown, so it can delete them. */
@@ -546,6 +562,10 @@ async function tauriBackend(): Promise<Backend> {
       }
     },
     readPdkCellFile: async (pdkId, file) => new Uint8Array(await invokeBytes("read_pdk_cell_file", { pdkId, file })),
+    // Not in the desktop backend yet: it would run the bundled latchworks-mcp as it hardens (docs/ecosystem-plan.md, C3).
+    pcells: async () => {
+      throw new Error(PCELLS_NOT_IN_DESKTOP);
+    },
     columns: async (plot, vars) => withColumns(plot, await invokeBytes("result_columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => invoke("release_results", { results }),
     cancel: (jobs) => invoke("cancel_jobs", { jobs }),
@@ -690,6 +710,7 @@ function httpBackend(): Backend {
       }
     },
     readPdkCellFile: async (pdkId, file) => new Uint8Array(await binary("readPdkCellFile", { pdkId, file })),
+    pcells: (pdkId, o) => call("pcells", { pdkId, dir: o.dir ?? null, requests: o.requests ?? [], files: o.files ?? [] }) as Promise<PcellsForApp>,
     columns: async (plot, vars) => withColumns(plot, await binary("columns", { result: plot.pending!.result, plot: plot.pending!.plot, vars })),
     release: (results) => call("release", { results }),
     cancel: (jobs) => call("cancel", { jobs }),

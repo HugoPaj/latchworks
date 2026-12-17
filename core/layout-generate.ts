@@ -72,9 +72,10 @@ export type PinEdge = "N" | "S" | "E" | "W";
 
 export interface GenerateOptions {
   /**
-   * Draw the devices the package names a foundry PCell for with that PCell (the default, when a
-   * Python with KLayout's module is found or the project keeps the cell); false draws them all
-   * with Latchworks' own generator.
+   * Draw the devices the package names a foundry PCell for with that PCell (core/pcell.ts), where
+   * it can be drawn here (a Python with KLayout's module, or the cell already handed over); else
+   * ours, with a note saying why. Off by default: Latchworks' own generator draws every device, so
+   * a layout does not depend on what is installed on the computer that generates it.
    */
   pcells?: boolean;
   /**
@@ -489,7 +490,7 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
     }
     // The foundry's own PCell, when the package names one and it can be drawn here; else ours, and said why.
     let pcellChild: LayoutCell | null = null;
-    const pc = !cellId && opts.pcells !== false ? resolvePcell(pdk, dev.id, p) : null;
+    const pc = !cellId && opts.pcells === true ? resolvePcell(pdk, dev.id, p) : null;
     if (pc && "record" in pc) {
       try {
         pcellChild = pcellLayoutCell(pdk, dev, pc.record, p);

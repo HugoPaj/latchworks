@@ -51,7 +51,7 @@ const alone = (): Circuit => ({ format: "latchworks.circuit/0", name: "pcell_alo
 const layouts: { name: string; circuit: Circuit; layout: LayoutCell }[] = [];
 
 function generate(circuit: Circuit): LayoutCell {
-  const layout = generateLayoutFromCell(circuit, { pdk });
+  const layout = generateLayoutFromCell(circuit, { pdk }, { pcells: true });
   const files = pcellFilesOf(layout);
   assert.equal(files.length, DEVICES.length, `one cell per device; notes: ${layout.notes?.join(" / ")}`);
   assert.ok(!layout.notes?.some((n) => /drawn by Latchworks, not by/.test(n)), layout.notes?.join("\n"));

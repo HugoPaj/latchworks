@@ -83,6 +83,7 @@ export function generateOptionsFromArgs(circuit: Circuit, cell: Cell, a: Record<
     ...(a.guardRings !== undefined ? { guardRings: !!a.guardRings } : {}),
     ...(a.addDummies !== undefined ? { addDummies: !!a.addDummies } : {}),
     ...(a.bodyTies !== undefined ? { bodyTies: !!a.bodyTies } : {}),
+    ...(a.pcells === true ? { pcells: true } : {}),
     ...(a.placement === "optimized" || a.placement === "schematic" ? { placement: a.placement } : {}),
     ...(a.route !== undefined ? { route: !!a.route } : {}),
     ...(a.wiring !== undefined ? { wiring: oneOf(a.wiring, ["full", "no-channel", "devices-only"] as const, "wiring") } : {}),

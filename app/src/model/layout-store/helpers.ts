@@ -19,6 +19,9 @@ import { currentLayout } from "./project-sync.ts";
 import { extractPex, layoutExtraction } from "./worker-sync.ts";
 import { layoutActions } from "../layout-store.ts";
 import { projectMacroLayouts } from "../macros.ts";
+import { backend } from "../../bridge.ts";
+import { pcellsToFetch, preparePcells } from "../pcells.ts";
+import { forgetPcellFailures } from "../../../../core/pcell.ts";
 
 export const clean = (m: Record<string, number | null>) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>;
 
@@ -204,7 +207,25 @@ export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): Gener
   // The project's hardened macros: a block of one is placed as the macro, reached from outside its keep-out.
   const pdk = derived()?.env.pdk;
   const macros = pdk ? projectMacroLayouts(useApp.getState().project, pdk).cells : {};
-  return { ...(Object.keys(macros).length ? { blockLayouts: macros } : {}), addDummies: g.addDummies, guardRings: g.guardRings, route: wiring === "full", ...(wiring !== "full" ? { wiring } : {}), ...(g.diffusion && g.diffusion !== "shared" ? { diffusion: g.diffusion } : {}), ...(g.bodyTies === false ? { bodyTies: false } : {}), ...(g.placement === "schematic" ? { placement: "schematic" as const } : {}), matchPairs: g.matchPairs || false, name: cell.name, ...(ports.length ? { ports } : {}), ...(g.floorplan ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
+  return { ...(Object.keys(macros).length ? { blockLayouts: macros } : {}), addDummies: g.addDummies, guardRings: g.guardRings, route: wiring === "full", ...(wiring !== "full" ? { wiring } : {}), ...(g.diffusion && g.diffusion !== "shared" ? { diffusion: g.diffusion } : {}), ...(g.bodyTies === false ? { bodyTies: false } : {}), ...(g.placement === "schematic" ? { placement: "schematic" as const } : {}), matchPairs: g.matchPairs || false, name: cell.name, ...(g.pcells ? { pcells: true } : {}), ...(ports.length ? { ports } : {}), ...(g.floorplan ? { floorplan: g.floorplan } : {}), ...(cell.layoutConstraints?.length ? { layoutConstraints: cell.layoutConstraints } : {}) };
+}
+
+/**
+ * Fetches from the backend the foundry PCell cells the cell's devices need and the window lacks
+ * (core/pcell.ts), so `generateFor` places them; one it cannot get is drawn by Latchworks, with a
+ * note. Null when there is nothing to fetch, so generating stays synchronous. Never rejects.
+ */
+export function fetchPcellsFor(cell: Cell): Promise<void> | null {
+  const d = derived();
+  if (!get().gen.pcells || !d || !Object.keys(d.env.pdk.layout?.pcellLibraries ?? {}).length) return null;
+  const circuit = layoutCircuit(cell, d.env).circuit;
+  forgetPcellFailures(d.env.pdk.id);
+  if (!pcellsToFetch(d.env.pdk, circuit)) return null;
+  return (async () => {
+    const api = await backend();
+    const notes = await preparePcells(d.env.pdk, circuit, (o) => api.pcells(d.env.pdk.id, o), useApp.getState().dir);
+    for (const n of notes) actions.toast(n);
+  })();
 }
 
 /** The layout of a cell generated from its own schematic (with the workspace's options). */

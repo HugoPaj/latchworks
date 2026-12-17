@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { generateLayoutFromCell, runDrc, runLvs, extractLayout, flattenLayout } from "../core/layout.ts";
+import { diffLayoutAgainstSource, updateLayoutFromSource } from "../core/layout-eco.ts";
 import { readGds, writeGds } from "../core/gds.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { clearPcells, PCELL_RECORD_FORMAT, pcellFilesOf, pcellRecordNote, pcellRecordProblems, pcellRequest, registerPcellEngine, renderPcellParams, type PcellEngine, type PcellRecord } from "../core/pcell.ts";
@@ -25,6 +26,8 @@ const fixture = (n: string) => readFileSync(join(import.meta.dirname, "fixtures"
 const capturedRecord = JSON.parse(fixture("rsil.json").toString("utf8")) as PcellRecord;
 const capturedGds = new Uint8Array(fixture("rsil.gds"));
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+/** Draw the devices the package names a foundry PCell for with it (off by default). */
+const ON = { pcells: true };
 
 /** An engine that hands back the captured rsil (0.5 µm × 5 µm) under the request's key and name. */
 let calls = 0;
@@ -107,19 +110,19 @@ test("a record read from a project is checked: hostile input is refused with why
 test("no engine: the device is drawn by our generator, with a note offering the add-on", () => {
   registerPcellEngine(pdk.id, null);
   const circuit = besideInverter();
-  const layout = generateLayoutFromCell(circuit, { pdk });
+  const layout = generateLayoutFromCell(circuit, { pdk }, ON);
   assert.deepEqual(pcellFilesOf(layout), []);
   assert.ok(layout.notes?.some((n) => /drawn by Latchworks, not by IHP sg13g2_pycell_lib/.test(n) && /PCell runtime add-on/.test(n)), layout.notes?.join("\n"));
   assert.deepEqual(runDrc(layout), []);
   assert.equal(runLvs(circuit, layout, { pdk }).clean, true);
-  // pcells: false asks for ours without a note.
-  assert.ok(!generateLayoutFromCell(circuit, { pdk }, { pcells: false }).notes?.some((n) => /pycell_lib/.test(n)));
+  // By default every device is ours, with no note: a layout does not depend on what is installed.
+  assert.ok(!generateLayoutFromCell(circuit, { pdk }).notes?.some((n) => /pycell_lib/.test(n)));
 });
 
 test("the engine's cell placed beside an inverter: built-in DRC and LVS clean, w and l read from the cell", () => {
   registerPcellEngine(pdk.id, standIn);
   const circuit = besideInverter();
-  const layout = generateLayoutFromCell(circuit, { pdk });
+  const layout = generateLayoutFromCell(circuit, { pdk }, ON);
   const files = pcellFilesOf(layout);
   assert.equal(files.length, 1, layout.notes?.join("\n"));
   const ref = layout.refs!.find((r) => layout.library?.[r.cell]?.foundry?.pcell)!;
@@ -134,18 +137,25 @@ test("the engine's cell placed beside an inverter: built-in DRC and LVS clean, w
   // A schematic of another length fails LVS against the drawn cell.
   const longer = { ...circuit, instances: circuit.instances.map((i) => (i.device === "rsil" ? { ...i, params: { ...i.params, l: 6 } } : i)) };
   assert.equal(runLvs(longer, layout, { pdk }).clean, false);
+  // In sync with its schematic, and an update keeps the PCell's cell.
+  assert.equal(diffLayoutAgainstSource(circuit, layout, { pdk }).inSync, true);
+  const wider = { ...circuit, instances: circuit.instances.map((i) => (i.device === pdk.defaultDevices.nmos ? { ...i, params: { ...i.params, w: (i.params?.w ?? 1) * 2 } } : i)) };
+  const eco = updateLayoutFromSource(wider, layout, { pdk });
+  assert.deepEqual(pcellFilesOf(eco.layout), files);
+  // By default the device is ours, whatever this computer has.
+  assert.deepEqual(pcellFilesOf(generateLayoutFromCell(circuit, { pdk })), []);
   // Drawn once: the next generation takes the cell already handed over.
-  generateLayoutFromCell(circuit, { pdk });
+  generateLayoutFromCell(circuit, { pdk }, ON);
   assert.equal(calls, 1);
 });
 
 test("an engine that fails: our generator draws it, with the reason, and the failure is not retried", () => {
   registerPcellEngine(pdk.id, standIn);
   const circuit = besideInverter({ l: 7 });
-  const layout = generateLayoutFromCell(circuit, { pdk });
+  const layout = generateLayoutFromCell(circuit, { pdk }, ON);
   assert.deepEqual(pcellFilesOf(layout), []);
   assert.ok(layout.notes?.some((n) => /the stand-in has only rsil/.test(n) && /Check the parameters/.test(n)), layout.notes?.join("\n"));
-  generateLayoutFromCell(circuit, { pdk });
+  generateLayoutFromCell(circuit, { pdk }, ON);
   assert.equal(calls, 1);
 });
 
@@ -154,7 +164,7 @@ test("a project keeps its cells in pcells/ and reads them back with no engine", 
   try {
     registerPcellEngine(pdk.id, standIn);
     const circuit = besideInverter();
-    const layout = generateLayoutFromCell(circuit, { pdk });
+    const layout = generateLayoutFromCell(circuit, { pdk }, ON);
     const [file] = pcellFilesOf(layout);
     assert.deepEqual(writeProjectPcells(dir, pdk.id, [layout]), [file]);
     assert.deepEqual(writeProjectPcells(dir, pdk.id, [layout]), [], "unchanged files are left alone");
@@ -162,7 +172,7 @@ test("a project keeps its cells in pcells/ and reads them back with no engine", 
     clearPcells();
     registerPcellEngine(pdk.id, null);
     assert.deepEqual(readProjectPcells(dir, pdk), []);
-    const again = generateLayoutFromCell(circuit, { pdk });
+    const again = generateLayoutFromCell(circuit, { pdk }, ON);
     assert.deepEqual(pcellFilesOf(again), [file]);
     assert.equal(runLvs(circuit, again, { pdk }).clean, true);
 
@@ -182,7 +192,7 @@ test("a project keeps its cells in pcells/ and reads them back with no engine", 
       clearPcells();
       const n = readProjectPcells(dir, pdk);
       assert.ok(n.some((x) => re.test(x) && /Regenerate/.test(x)), n.join("\n"));
-      assert.deepEqual(pcellFilesOf(generateLayoutFromCell(circuit, { pdk })), [], "not placed");
+      assert.deepEqual(pcellFilesOf(generateLayoutFromCell(circuit, { pdk }, ON)), [], "not placed");
     }
     rmSync(join(dir, file));
     writeFileSync(json, JSON.stringify(rec));

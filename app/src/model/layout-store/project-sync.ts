@@ -8,6 +8,8 @@ import type { MacroPrecheck } from "../../../../core/digital-macro.ts";
 import { macroSignoffChecks } from "../../../../core/macro-signoff.ts";
 import type { Pdk } from "../../../../core/pdk.ts";
 import { base64Bytes } from "../macros.ts";
+import { loadLayoutPcells } from "../pcells.ts";
+import { PCELL_DIR, pcellFilesOf } from "../../../../core/pcell.ts";
 import { backend } from "../../bridge.ts";
 import { foundryFileMismatch, missingFoundryFiles, pinnedTechFileSha256, provideFoundryGds } from "../../../../core/foundry-cells.ts";
 import { derived, pdkOf, useApp } from "../../store.ts";
@@ -85,7 +87,12 @@ export async function loadFoundryCells(layout: LayoutCell, pdkId = layout.pdk, e
     const cdl = pdk?.id === pdkId ? pdk.layout?.stdCells?.cdl : undefined;
     if (cdl) extra = [...extra, cdl];
   }
-  const missing = missingFoundryFiles(pdkId, layout, extra);
+  // The cells foundry PCells drew for it, from the project's pcells/ (or this computer's cache).
+  if (pdk?.id === pdkId && pcellFilesOf(layout).length) {
+    const api = await backend();
+    await loadLayoutPcells(pdk, layout, (o) => api.pcells(pdkId, o), useApp.getState().dir);
+  }
+  const missing = missingFoundryFiles(pdkId, layout, extra).filter((f) => !f.startsWith(`${PCELL_DIR}/`));
   if (!missing.length) return;
   const api = await backend();
   for (const f of missing) {

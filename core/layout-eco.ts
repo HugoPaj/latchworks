@@ -562,7 +562,9 @@ export function updateLayoutFromSource(circuit: Circuit, layout: LayoutCell, env
   const force = (opts.regenerate ?? []).filter((id) => layout.devices.some((d) => d.id === id));
   if (diff.inSync && !force.length) return { layout, summary, diff };
   const constraints = opts.layoutConstraints ?? layout.layoutConstraints ?? [];
-  const genOpts: GenerateOptions = { ...opts, layoutConstraints: constraints };
+  // A layout that places foundry PCells keeps drawing its devices with them (core/pcell.ts).
+  const pcells = opts.pcells ?? (layout.refs ?? []).some((r) => layout.library?.[r.cell]?.foundry?.pcell);
+  const genOpts: GenerateOptions = { ...opts, layoutConstraints: constraints, ...(pcells ? { pcells: true } : {}) };
   const wiring = wiringOf(opts);
   const route = wiring === "full";
   // Devices only: redrawn devices keep their own box's place, new ones go on the generator's access edge (y = 0), nothing joined.

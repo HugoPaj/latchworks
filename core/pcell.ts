@@ -8,8 +8,9 @@
 
 import type { Pdk, PdkDevice, PdkDevicePcell } from "./pdk.ts";
 import { sha256HexText } from "./sha256.ts";
-import { provideFoundryGds } from "./foundry-cells.ts";
-import { deriveRules, isLayer, METAL_STACK, newShapeId, type Box, type LayerName, type LayoutCell, type LayoutFoundry, type LayoutRect } from "./layout-types.ts";
+import { forgetFoundryGds, provideFoundryGds } from "./foundry-cells.ts";
+import type { Circuit } from "./netlist.ts";
+import { deriveRules, isLayer, METAL_STACK, newShapeId, paramsOf, type Box, type LayerName, type LayoutCell, type LayoutFoundry, type LayoutRect } from "./layout-types.ts";
 
 export const PCELL_RECORD_FORMAT = "latchworks.pcell/1";
 /** The project folder that keeps each cell a PCell drew (with its record beside it). */
@@ -64,7 +65,7 @@ export type PcellEngine = (pdk: Pdk, req: PcellRequest) => { record: PcellRecord
 
 const engines = new Map<string, PcellEngine>();
 const records = new Map<string, PcellRecord>();
-const failures = new Map<string, { error: string; missingRuntime?: boolean }>();
+const failures = new Map<string, { error: string; missingRuntime?: boolean; fix?: string }>();
 const rkey = (pdkId: string, file: string) => `${pdkId}\n${file}`;
 
 /** Lets the generator ask a host's engine (Python) for cells of this package. */
@@ -85,8 +86,50 @@ export function pcellRecordOf(pdkId: string, file: string): PcellRecord | null {
   return records.get(rkey(pdkId, file)) ?? null;
 }
 
-/** Forgets every cell and failure (tests). */
+/**
+ * Records why a cell cannot be drawn here, so the generator draws the device itself and says why:
+ * for a host whose engine runs elsewhere (the app asks its backend before it generates).
+ */
+export function notePcellFailure(pdkId: string, file: string, why: { error: string; missingRuntime?: boolean; fix?: string }): void {
+  failures.set(rkey(pdkId, file), why);
+}
+
+/** Forgets why this package's cells could not be drawn, so the next generation asks again. */
+export function forgetPcellFailures(pdkId: string): void {
+  for (const k of [...failures.keys()]) if (k.startsWith(`${pdkId}\n`)) failures.delete(k);
+}
+
+/** Why a cell could not be drawn here, when it could not. */
+export function pcellFailureOf(pdkId: string, file: string): { error: string; missingRuntime?: boolean; fix?: string } | null {
+  return failures.get(rkey(pdkId, file)) ?? null;
+}
+
+/**
+ * The cells a circuit's layout would place by PCell (its own instances and its subcircuits'), one
+ * request per cell, with the parameters the generator draws each device at. For a host that
+ * fetches them before generating (the app, from its backend).
+ */
+export function pcellRequestsOf(pdk: Pdk, circuit: Pick<Circuit, "instances" | "subcircuits">): { device: string; params: Record<string, number>; request: PcellRequest }[] {
+  const out = new Map<string, { device: string; params: Record<string, number>; request: PcellRequest }>();
+  for (const inst of [...circuit.instances, ...(circuit.subcircuits ?? []).flatMap((sc) => sc.instances)]) {
+    const device = (inst as { device?: unknown }).device;
+    if (typeof device !== "string" || pdk.layout?.devices?.[device]?.cell) continue;
+    const dev = pdk.devices.find((d) => d.id === device);
+    if (!dev || !devicePcell(pdk, dev.id)) continue;
+    const params = paramsOf(dev, inst as Parameters<typeof paramsOf>[1]);
+    try {
+      const request = pcellRequest(pdk, dev.id, params);
+      if (request && !out.has(request.file)) out.set(request.file, { device: dev.id, params, request });
+    } catch {
+      // A template the device has no value for: the generator says so when it draws the device.
+    }
+  }
+  return [...out.values()];
+}
+
+/** Forgets every cell (with its GDS bytes) and failure (tests). */
 export function clearPcells(): void {
+  for (const [k, r] of records) forgetFoundryGds(k.slice(0, k.indexOf("\n")), r.file);
   records.clear();
   failures.clear();
 }
@@ -161,7 +204,7 @@ export function pcellRequest(pdk: Pdk, deviceId: string, params: Record<string, 
  * engine's. Null when the package names no PCell for the device; `{note}` when it names one
  * that cannot be drawn here (the generator then draws the device itself).
  */
-export function resolvePcell(pdk: Pdk, deviceId: string, params: Record<string, number>): { record: PcellRecord } | { note: string; missingRuntime?: boolean } | null {
+export function resolvePcell(pdk: Pdk, deviceId: string, params: Record<string, number>): { record: PcellRecord } | { note: string; missingRuntime?: boolean; fix?: string } | null {
   let req: PcellRequest | null;
   try {
     req = pcellRequest(pdk, deviceId, params);
@@ -172,7 +215,7 @@ export function resolvePcell(pdk: Pdk, deviceId: string, params: Record<string, 
   const have = pcellRecordOf(pdk.id, req.file);
   if (have) return { record: have };
   const failed = failures.get(rkey(pdk.id, req.file));
-  if (failed) return { note: failed.error, ...(failed.missingRuntime ? { missingRuntime: true } : {}) };
+  if (failed) return { note: failed.error, ...(failed.missingRuntime ? { missingRuntime: true } : {}), ...(failed.fix ? { fix: failed.fix } : {}) };
   const engine = engines.get(pdk.id);
   if (!engine) return { note: "no PCell engine runs here", missingRuntime: true };
   const got = engine(pdk, req);
@@ -185,11 +228,11 @@ export function resolvePcell(pdk: Pdk, deviceId: string, params: Record<string, 
 }
 
 /** The note for a device drawn by Latchworks instead of the foundry's PCell. */
-export function pcellFallbackNote(instId: string, dev: PdkDevice, pdk: Pdk, why: { note: string; missingRuntime?: boolean }): string {
+export function pcellFallbackNote(instId: string, dev: PdkDevice, pdk: Pdk, why: { note: string; missingRuntime?: boolean; fix?: string }): string {
   const lib = devicePcell(pdk, dev.id)?.library.label ?? devicePcell(pdk, dev.id)?.pcell.library ?? "the foundry's library";
   return why.missingRuntime
     ? `${instId}: drawn by Latchworks, not by ${lib}: no Python with KLayout's module was found. Install the PCell runtime add-on (Help → Add-ons).`
-    : `${instId}: drawn by Latchworks, not by ${lib}: ${why.note.replace(/\.$/, "")}. Check the parameters, or report it with the package.`;
+    : `${instId}: drawn by Latchworks, not by ${lib}: ${why.note.replace(/\.$/, "")}. ${why.fix ?? "Check the parameters, or report it with the package."}`;
 }
 
 /** Why a project's cell differs from what this package would draw (another library or package version); null when it is current. */

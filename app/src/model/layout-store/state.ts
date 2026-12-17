@@ -73,6 +73,8 @@ export interface LayoutGenOptions {
   wiring?: Wiring;
   /** Diffusion shared between fingers ("shared", default), or an island per transistor or per finger. */
   diffusion?: "shared" | "per-device" | "per-finger";
+  /** Draw the devices the package names a foundry PCell for with it (core/pcell.ts; through the backend), else Latchworks' own. */
+  pcells?: boolean;
   /** How Generate places the devices: one row, PMOS over NMOS, or mirrored about a centre line; unset, mirrored when the cell has a vertical symmetry constraint, else one row. */
   floorplan?: Floorplan;
 }

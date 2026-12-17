@@ -706,6 +706,9 @@ function AnalysesFooter({ label }: { label: string }) {
 
 function LayoutOptionsFooter({ label }: { label: string }) {
   const gen = useLayout((s) => s.gen);
+  // Only a package that names foundry PCells (core/pcell.ts) offers drawing devices with them.
+  const pcellLibraries = useApp((s) => pdkOf(s.project, s.pdks)?.layout?.pcellLibraries);
+  const pcellLibs = Object.values(pcellLibraries ?? {});
   const cell = useApp((s) => s.project?.cells.find((c) => c.id === s.cellId) ?? null);
   const layout = useLayout((l) => (cell ? l.layouts[cell.id] ?? null : null));
   const diff = layout && cell ? sourceDiff(layout, cell) : null;
@@ -736,6 +739,9 @@ function LayoutOptionsFooter({ label }: { label: string }) {
           <button role="menuitemcheckbox" aria-checked={gen.addDummies} onClick={() => layoutActions.setGen({ addDummies: !gen.addDummies })}>{check(gen.addDummies)}Dummy fingers</button>
           <button role="menuitemcheckbox" aria-checked={gen.guardRings} onClick={() => layoutActions.setGen({ guardRings: !gen.guardRings })}>{check(gen.guardRings)}Guard rings</button>
           <button role="menuitemcheckbox" aria-checked={gen.bodyTies !== false} onClick={() => layoutActions.setGen({ bodyTies: gen.bodyTies === false })}>{check(gen.bodyTies !== false)}Body ties</button>
+          {pcellLibs.length > 0 && (
+            <button role="menuitemcheckbox" aria-checked={!!gen.pcells} title={`Draw the devices the package names with ${pcellLibs.map((l) => l.label ?? "the foundry's PCell library").join(", ")}; the rest stay Latchworks'`} onClick={() => layoutActions.setGen({ pcells: !gen.pcells })}>{check(!!gen.pcells)}Foundry PCells</button>
+          )}
           <hr />
           <p className="menu-title">Routing</p>
           {([["full", "Full", "Every net routed in the metal-3 channel"], ["no-channel", "Channel off", "Each device's metal-2 risers to the access edge; the nets stay on the ratsnest"], ["devices-only", "Devices only", "The devices placed with their terminal pads, nothing wired between them; every net stays on the ratsnest"]] as const).map(([v, text, tip]) => {

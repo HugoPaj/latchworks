@@ -24,6 +24,12 @@ export function provideFoundryGds(pdkId: string, file: string, bytes: Uint8Array
   for (const k of [...trees.keys()]) if (k.startsWith(key(pdkId, file) + "\n")) trees.delete(k);
 }
 
+/** Drops the bytes handed over for a file (a PCell's cell forgotten, core/pcell.ts). */
+export function forgetFoundryGds(pdkId: string, file: string): void {
+  files.delete(key(pdkId, file));
+  for (const k of [...trees.keys()]) if (k.startsWith(key(pdkId, file) + "\n")) trees.delete(k);
+}
+
 /** Registers how to read a package's foundry GDS files on demand (null when not installed). */
 export function registerFoundryLoader(pdkId: string, load: (file: string) => Uint8Array | null): void {
   loaders.set(pdkId, load);
