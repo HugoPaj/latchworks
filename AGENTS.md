@@ -927,6 +927,26 @@ source's `subset` cuts a library down to the named structures). `test/foundry-ce
 covers it with stand-in GDS; the bipolar tests in `test/signoff-engine.test.ts` run the
 foundry decks.
 
+Foundry PCells (`layout.pcellLibraries`, `layout.devices.<id>.pcell`; docs/pdk-package-format.md):
+a device drawn by the foundry's KLayout Python PCell, placed as a fixed foundry cell made at run
+time. Only on request (`GenerateOptions.pcells: true`: MCP `generate_and_verify_layout` `pcells`, the
+app's Generate options → Foundry PCells; `updateLayoutFromSource` keeps them when the layout already
+places one), and our generator otherwise and whenever the PCell cannot be drawn, with a note
+(`resolvePcell` in `core/pcell.ts`, pure: `pcellRequest` renders the parameters and the key,
+`registerPcellEngine`, `pcellRecordOf`, `pcellFilesOf`). `core/pcell-node.ts` finds the runtime
+(`findPcellRuntime`: LATCHWORKS_PYTHON, the `pcell-runtime` add-on, PATH, each importing `klayout`),
+runs `core/pcell-driver.ts` (JSON on stdin and stdout) and caches each cell in `<cache>/pcells/<pdk>/`;
+a project keeps them as `pcells/<device>-<key>.gds` and `.json` (`writeProjectPcells` before
+project.json, `readProjectPcells` on read, in `tools/cli.ts` and the dev backend), so it signs off
+without Python. The app fetches them from its backend before generating (`Backend.pcells`,
+`app/src/model/pcells.ts`; the dev backend's `pcells`; the desktop app refuses, `PCELLS_NOT_IN_DESKTOP`).
+CLI `pcells` and MCP `pcells` report the runtime, the package's PCell devices and the project's cells.
+IHP SG13G2's `rsil`, `rppd` and `rhigh` use IHP's `sg13g2_pycell_lib`. The add-on is packed by
+`tools/addons/build-pcell-runtime.sh` (not published). Tests: `test/pcell.test.ts`,
+`app/test/pcells.test.ts`, and `test/pcell-engine.test.ts` (in `npm run test:engine`: the three by
+IHP's PCell beside an inverter through every DRC and LVS deck; skipped without a runtime, IHP's
+library or the tools unless `LATCHWORKS_PCELL_REQUIRED=1` or `LATCHWORKS_SIGNOFF_REQUIRED=1`).
+
 Ways out (docs/leaving-latchworks.md: each format another tool reads, with the test that proves
 it). `export --format lyp` (MCP `export_design` `lyp`) writes the package's layers as KLayout layer
 properties (`klayoutLayerProperties` in `core/klayout-lyp.ts`, pure: every GDS pair the export can

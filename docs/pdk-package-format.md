@@ -784,6 +784,77 @@ Prove a cell like any device: lay it out alone and beside others, run every deck
 carries them in its bundled `pdk-data/<id>/tech/cells`, and the app reads them from its own
 backend, so nothing about a design leaves the computer.
 
+#### Foundry PCells (`pcellLibraries`, `devices.<id>.pcell`)
+
+A device may be drawn by the foundry's own generator instead of Latchworks': a KLayout Python
+PCell library the package installs. The cell is placed as a [foundry cell](#foundry-cells-cells)
+made at run time, so everything above holds for it (a black box to extraction and the built-in
+LVS, its own geometry to the decks). Our generator stays the default and the fallback: the PCell
+is used only when the generation asks for it (`pcells: true`: MCP `generate_and_verify_layout`
+`pcells`, the app's Generate options → Foundry PCells), so a layout does not depend on what the
+computer that generates it has installed.
+
+```json
+"pcellLibraries": {
+  "SG13_dev": {
+    "engine": "klayout-python",
+    "label": "IHP sg13g2_pycell_lib",
+    "paths": ["pycell/python", "pycell/python/pycell4klayout-api/source/python"],
+    "import": "sg13g2_pycell_lib",
+    "technology": "sg13g2",
+    "version": "IHP-Open-PDK 266cbed, pycell4klayout-api 9373e63, pypreprocessor cf1ff9b"
+  }
+},
+"devices": {
+  "rsil": {
+    "pcell": { "engine": "klayout-python", "library": "SG13_dev", "cell": "rsil",
+               "params": { "w": "{w}u", "l": "{l}u", "Calculate": "R" },
+               "pins": { "p": "PLUS0", "n": "MINUS0" } }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `pcellLibraries.<name>` | A library, by the name it registers under in KLayout. |
+| `engine` | `klayout-python`: Python with KLayout's `klayout` module (pip), `pya` made of `klayout.tl`, `klayout.db` and `klayout.rdb`. |
+| `paths` | Folders below the installed `tech` folder put first on Python's path; `sources` entries install them (pinned in `sources.lock.json`). |
+| `import`, `init` | The module whose import registers the library, and a function of it to call after (optional). |
+| `technology` | The KLayout technology the library is bound to (the layout drawn into gets it). |
+| `version` | The library's version (the commits it is installed from). Part of each cell's key; a project's cell of another version is kept as drawn, with a note. |
+| `env` | Variables the library reads, set when not already set (optional). |
+| `devices.<id>.pcell.library`, `cell` | The library and the PCell in it. |
+| `params` | The PCell's parameters: text with `{param}` replaced by the instance's value (`"{w}u"`), a whole `"{param}"` passed as the number, anything else as written. |
+| `pins` | Each device pin's terminal in the PCell (the `PIN_INFO__TERM_NAME` property on its pin shapes); a substrate or bulk pin left out gets a tie beside the cell. Each must be on a metal. |
+| `keepout` | Per layout layer, how far (nm) our shapes keep from the cell; the layer's spacing by default. |
+| `upright` | Why the cell may not be turned a quarter (its decks measure it along its own axes). Without it, a cell whose pins stand one above another (a resistor drawn along y) is turned so each pin's riser climbs clear of the others. |
+
+How it runs:
+
+- **The runtime**: `LATCHWORKS_PYTHON`, else the `pcell-runtime` add-on (a relocatable CPython with
+  a pinned `klayout` wheel: `tools/addons/build-pcell-runtime.sh`), else `python3` / `python` on PATH
+  that can import `klayout` (`findPcellRuntime` in `core/pcell-node.ts`). One driver
+  (`core/pcell-driver.ts`) reads a JSON request on stdin, draws the cell flattened into one
+  structure, writes it as GDS (no timestamps, no context) and answers with the Python and KLayout
+  versions, the outline, the layers and the pin shapes.
+- **The key**: SHA-256 of the package, its version, the library and its version, the cell and the
+  rendered parameters. Cells are cached in `<cache>/pcells/<pdk>/`.
+- **The project keeps each cell**: `pcells/<device>-<key>.gds` and its record `.json` (format
+  `latchworks.pcell/1`: engine, library and version, Python and KLayout versions, parameters,
+  SHA-256, outline, layers, pins), written when a layout that places it is saved. A project opens,
+  checks, exports and signs off from these files without Python; a damaged one is left out with a
+  note to regenerate.
+- **Without a runtime** (or when the PCell fails), the device is drawn by Latchworks, with a note
+  saying why and, when no Python is found, offering the add-on.
+- `cli pcells` and MCP `pcells` report the runtime, the package's PCell devices and the project's
+  cells.
+
+Mark a PCell only on a device whose cell passes every deck beside ours (`test/pcell-engine.test.ts`).
+IHP SG13G2 names one for `rsil`, `rppd` and `rhigh`. Not for its transistors (IHP's MOS PCell's gate
+pin is bare poly with no contact, and its fingers' gates are not joined, so nothing climbs to it),
+nor for `cmim` (its MINUS pin is the whole Metal5 bottom plate under the TopMetal1 top plate, so a
+riser from it would cross the top plate).
+
 #### Pad ring and seal ring (`padRing`, `sealRing`, `chipNotes`)
 
 A package that declares its foundry's I/O library as `cells` can describe how they make a ring,
@@ -1285,6 +1356,12 @@ is left out of the export, and the app says which.
 | Installed size | 28.2 MB (five corners; 9.8 MB before the full device set), + 25.0 MB of I/O cells | 0.8 MB | 0.4 MB + 1.0 MB of plug-ins, + 41.8 MB of I/O cells and 0.4 MB of device cells (`sg13g2_pr`: the HBTs, `pnpMPA` and the ESD diodes) |
 
 ## Not in the format yet
+
+- Foundry PCells: GF180MCU's `klayout_api_cells` draw no pins or labels, so its devices would need
+  their pins picked from the geometry (not done); IHP's MOS and MIM PCells are not used (see
+  [Foundry PCells](#foundry-pcells-pcelllibraries-devicesidpcell)). The desktop app does not run
+  PCells yet (it places the cells a project keeps; generating new ones takes the CLI's folder, the
+  MCP server or the browser build's backend).
 
 - IHP's `inductor2` and `inductor3` are offered from the PCell's w = 2 µm, but a coil whose inner
   diameter is too small for its crossings is not drawn (the generator says how large to make it);
