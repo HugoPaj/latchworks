@@ -654,12 +654,12 @@ test("every CLI command, fuzzed from its usage, exits 0, 1 or 2 with a message a
         if (choices.length && r() < 0.8) return pick(choices);
         if (/^(cell|into|child|top|id|name)$/.test(f)) return pick([cell.name, "nope", "a b", "x".repeat(300)]);
         if (/^(pdk|to)$/.test(f)) return pick(["sky130", "gf180mcu", "ihp-sg13g2", "nope"]);
-        if (/^(out|svg|dir|project|lib|from|sdc|verilog|archive|macro)$/.test(f)) return pick(["out", "sub/x", "proj", "nope.v", "s.tcl", ""]);
+        if (/^(out|svg|dir|project|lib|from|sdc|verilog|archive|macro|symbols|models|lyt|lyp)$/.test(f)) return pick(["out", "sub/x", "proj", "nope.v", "s.tcl", ""]);
         if (/^(turns|inner|width|spacing|length|gap|fingers|freq|clock|util|rot|fstart|fstop|points|die)$/.test(f)) return pick(["1", "2", "0", "-1", "1e300", "abc", "100", "0.5", "2000x1000", "1u"]);
         return pick(["vdd", "out", "a=b", "S:analog:in,E:vdd", "MET2,MET3", "2x2", "1,2", "x", "VPWR=vdd,VGND=0", "ua[0]=out", ""]);
       };
       for (let k = 0; k < CALLS; k++) {
-        const positional = cmd === "pdk" ? ["check", pick(["sky130", "nope", "proj"])] : cmd === "addons" ? [pick(["list", "status"])] : cmd === "script" ? [pick(["s.tcl", "nope.tcl"])] : cmd === "import-gds" ? [pick(["nope.gds", "s.tcl"])] : [pick(["proj", "proj", "proj", "nope", "proj/cells"]), ...(cmd === "diff-layout" ? ["proj"] : cmd === "import-xschem" ? [pick(["nope.sch", "proj"])] : [])];
+        const positional = cmd === "pdk" ? [pick(["check", "import"]), pick(["sky130", "nope", "proj", "pkg"])] : cmd === "addons" ? [pick(["list", "status"])] : cmd === "script" ? [pick(["s.tcl", "nope.tcl"])] : cmd === "import-gds" ? [pick(["nope.gds", "s.tcl"])] : [pick(["proj", "proj", "proj", "nope", "proj/cells"]), ...(cmd === "diff-layout" ? ["proj"] : cmd === "import-xschem" ? [pick(["nope.sch", "proj"])] : [])];
         const argv = [cmd, ...positional];
         for (const f of names) if (r() < 0.3) argv.push(`--${f}`, ...(/^(json|save|fill|no-|include|keep|post|remove|export-only|mirror|unpack|pgs|guard|probe|via|bend|isolate|xspice|sdf)/.test(f) && !offered(f).length ? [] : [valueOf(f)]));
         if (cmd === "em") argv.push("--export-only");

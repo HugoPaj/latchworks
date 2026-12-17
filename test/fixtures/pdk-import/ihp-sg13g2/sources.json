@@ -1,0 +1,288 @@
+{
+  "repository": "https://github.com/IHP-GmbH/IHP-Open-PDK",
+  "commit": "266cbed6138836b16a0e19f3728d1f515007870a",
+  "licence": "Apache-2.0 (LICENSE, from the repository root)",
+  "note": "Unchanged copies of IHP SG13G2 files for test/pdk-import.test.ts: the KLayout layer properties, technology and layer map, the xschem primitive symbols and the ngspice model and corner libraries (not the PSP parameter files the corner libraries include). Fetched from raw.githubusercontent.com at the commit.",
+  "files": {
+    "LICENSE": {
+      "upstream": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "klayout/tech/sg13g2.lyp": {
+      "upstream": "ihp-sg13g2/libs.tech/klayout/tech/sg13g2.lyp",
+      "sha256": "c9fd698498f3f798c2d3dc40f1aa0e0fcf646bd0a6e9e7522a008200487d5222"
+    },
+    "klayout/tech/sg13g2.lyt": {
+      "upstream": "ihp-sg13g2/libs.tech/klayout/tech/sg13g2.lyt",
+      "sha256": "a366de210602b93ffa1e48fd83abfd8b8247c63af545f08180387f53fc09fe1b"
+    },
+    "klayout/tech/sg13g2.map": {
+      "upstream": "ihp-sg13g2/libs.tech/klayout/tech/sg13g2.map",
+      "sha256": "7a359ddacd8f4517b5986e6cc46c436ba2232aaf6951f7d0f2849c920f338207"
+    },
+    "ngspice/models/cap_cmomf.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cap_cmomf.lib",
+      "sha256": "410001def252a236f221442efcea6353874d1614db593db4142ea3b8a499a207"
+    },
+    "ngspice/models/cap_cmomi.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cap_cmomi.lib",
+      "sha256": "ae6270ea4abf6ad409065d6d24df2a9aa5b121cba3d6facbc14d6a3ceb7b424f"
+    },
+    "ngspice/models/capacitors_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/capacitors_mod.lib",
+      "sha256": "ff9eb4cc9fdccc0645d9db0bd37e25e9fee2a633765910a7f55ac2084c49695f"
+    },
+    "ngspice/models/cornerCAP.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerCAP.lib",
+      "sha256": "4fc4a0f17ca2aef66ca38c2d2e7cead3307b69508d304ed073129565ec1c3e56"
+    },
+    "ngspice/models/cornerDIO.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerDIO.lib",
+      "sha256": "28e747e8f7437a3f539c5cc36f50c9d17c57c03ed463a4c9ee8f0a93a823fe0b"
+    },
+    "ngspice/models/cornerHBT.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerHBT.lib",
+      "sha256": "b907e1b9681d4ca389e511525dda0babe4193e9893d1ba07fad5751e6a08eddd"
+    },
+    "ngspice/models/cornerMOShv.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerMOShv.lib",
+      "sha256": "5a1f862dc304fdfe2fb9758b15d54809a688d83c3ce981dad2e8473b3e93481a"
+    },
+    "ngspice/models/cornerMOSlv.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerMOSlv.lib",
+      "sha256": "03d505847c880d233b341be115a1e5460edf4d8e9b3e8a7df791a52fa4455d67"
+    },
+    "ngspice/models/cornerRES.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/cornerRES.lib",
+      "sha256": "e0432415be26b0e530ea1acea44000c42d65904b406955464e4a7f97e95bfa2c"
+    },
+    "ngspice/models/diodes.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/diodes.lib",
+      "sha256": "e6211bd0318122fbeb707498ede893223c332098cbb21c441b28b9d8c365e83d"
+    },
+    "ngspice/models/resistors_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/resistors_mod.lib",
+      "sha256": "b79812f31c7b757013a872fe419ad8c1cea3416f77f82826ac3ba34a4506e60d"
+    },
+    "ngspice/models/sg13g2_bondpad.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_bondpad.lib",
+      "sha256": "19b3edd62d507bfaf03633b3dc3e89b4ab4d43187a309e8fc665cc5af28a0a4f"
+    },
+    "ngspice/models/sg13g2_dschottky_nbl1_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_dschottky_nbl1_mod.lib",
+      "sha256": "c3552c165acd21524043ff9a9b3938c71565722466e9568cf6b109408d5ff6da"
+    },
+    "ngspice/models/sg13g2_esd.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_esd.lib",
+      "sha256": "4a4fb26a87f64bc6ed807f161cc7b3afaeb8d5ca7230b08ebba728e805caa925"
+    },
+    "ngspice/models/sg13g2_hbt_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_hbt_mod.lib",
+      "sha256": "370f15b1a125a58cc44964cc7291f7d018e7b74c6731bd332a00fab53f94503d"
+    },
+    "ngspice/models/sg13g2_moscap_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moscap_mod.lib",
+      "sha256": "4873c91eb09fbd167d3239683535d7cb72c6a66ff7419a08ef2817e80c4d2f8d"
+    },
+    "ngspice/models/sg13g2_moshv_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moshv_mod.lib",
+      "sha256": "58ce3084c253f2d3753c3b95386e8f4b81dcadfed4f4503dce56862a556c3328"
+    },
+    "ngspice/models/sg13g2_moslv_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_mod.lib",
+      "sha256": "84ec57080b9dd4666417f05db6f7b34c8dd3f12118929f9b308018613bece16e"
+    },
+    "ngspice/models/sg13g2_svaricaphv_mod.lib": {
+      "upstream": "ihp-sg13g2/libs.tech/ngspice/models/sg13g2_svaricaphv_mod.lib",
+      "sha256": "b6ae39c7334c75c222ecdee9d6b04c9be48657e91351429aebac47d1192a9abb"
+    },
+    "xschem/sg13g2_pr/annotate_bip_params.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/annotate_bip_params.sym",
+      "sha256": "767d26d544a52af270ff605810e17c68498c32e5f45eaf64f57d3b301c463094"
+    },
+    "xschem/sg13g2_pr/annotate_fet_params.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/annotate_fet_params.sym",
+      "sha256": "abcebfdd0ffda54f9e1ef4d8b1f50a4523975cb6da64bf48b37a046c73f930aa"
+    },
+    "xschem/sg13g2_pr/bondpad.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/bondpad.sym",
+      "sha256": "140eeaf6c2d10eaa099616f6b547b5d178d6932b4e11c50d925763310bf5ce7f"
+    },
+    "xschem/sg13g2_pr/cap_cmim.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/cap_cmim.sym",
+      "sha256": "9ee49685dafada2faaf8e6e0816792ee146eb6b7ff85ad8ff96de218313a990c"
+    },
+    "xschem/sg13g2_pr/cap_cmomf.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/cap_cmomf.sym",
+      "sha256": "0ac816baba28bbfc33821d8f9e49d5cbaed9ee91c2ef13a05ca429f13d3825f2"
+    },
+    "xschem/sg13g2_pr/cap_cmomi.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/cap_cmomi.sym",
+      "sha256": "f6049ad0f27273b6b84b2927207ca81cb5119d24d0421515bc51107790e79cac"
+    },
+    "xschem/sg13g2_pr/cap_cpara.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/cap_cpara.sym",
+      "sha256": "97f0a42bb37759826fc603f0eccfd55c2a24dd67c047ba67e544d9297e877fa3"
+    },
+    "xschem/sg13g2_pr/cap_rfcmim.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/cap_rfcmim.sym",
+      "sha256": "5a23de620eb880df75562555bdd276992f0e8e7fe9874c0af202651b54705c2f"
+    },
+    "xschem/sg13g2_pr/dantenna.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/dantenna.sym",
+      "sha256": "a552d4e6de3f0b31f3af41bd2fc67d8c52c196a4292c7f2b0595647ae01ce1f0"
+    },
+    "xschem/sg13g2_pr/diodevdd_2kv.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/diodevdd_2kv.sym",
+      "sha256": "b572c0e9db75ecde9b0d6e8080a67e31dfe94dbfed0bbd31096a8f4579cecc2a"
+    },
+    "xschem/sg13g2_pr/diodevdd_4kv.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/diodevdd_4kv.sym",
+      "sha256": "5686423ad94e7d5809ab57c638cd6b229631fdb369fa819b3b1e172f569fd6a4"
+    },
+    "xschem/sg13g2_pr/diodevss_2kv.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/diodevss_2kv.sym",
+      "sha256": "306762ad12d25e3a3e866282c18fcae55c4fa86dd9c06900048a6dbf8154e842"
+    },
+    "xschem/sg13g2_pr/diodevss_4kv.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/diodevss_4kv.sym",
+      "sha256": "c8fa67a0182511ee5a3e0dfa64e20eaf8881f356e713210bc8d406330b48410a"
+    },
+    "xschem/sg13g2_pr/dpantenna.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/dpantenna.sym",
+      "sha256": "fb46fe927d6a08930cf765124f38a38d5e69d02d0728823d25a23cbccdbe8c2b"
+    },
+    "xschem/sg13g2_pr/gallery.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/gallery.sym",
+      "sha256": "7b62a01b107f47c4c3c1427d6dfe8ebd4fddd9205968699468b646b8675793d6"
+    },
+    "xschem/sg13g2_pr/inductor.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/inductor.sym",
+      "sha256": "7b4542146a127904be4ddb5069d3cd414936470593499abd9c204e3b90621b4e"
+    },
+    "xschem/sg13g2_pr/inductor3.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/inductor3.sym",
+      "sha256": "56c6db7b7fbeae03d3162cc9eeb41e99ee15f7ad4d826f465072e86bbf7cbad7"
+    },
+    "xschem/sg13g2_pr/isolbox.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/isolbox.sym",
+      "sha256": "dc0022e383a72e138f5c3708589b5da78573b98800d2c140515fc39b5327cb09"
+    },
+    "xschem/sg13g2_pr/moscap_n.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/moscap_n.sym",
+      "sha256": "6a82c8d060ed92286d7fa783d1976adfd92bd02441c9ee9f725f76d9341891b5"
+    },
+    "xschem/sg13g2_pr/moscap_p.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/moscap_p.sym",
+      "sha256": "cd0a277247876340c490808d927756e4750e361d68639fa017cec0e416bce6e2"
+    },
+    "xschem/sg13g2_pr/nmoscl_2.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/nmoscl_2.sym",
+      "sha256": "f132a6a8314844f9d63d8b9bb2704511220e190fc89995f41b6209c4e29e2596"
+    },
+    "xschem/sg13g2_pr/nmoscl_4.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/nmoscl_4.sym",
+      "sha256": "f5d805eb1dc3d0adcc224c94ff59756d22ef5d2cb66f24dd442b3f80bef3a0d6"
+    },
+    "xschem/sg13g2_pr/npn13G2.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2.sym",
+      "sha256": "9b2c1998f402c78f4088f8ba1f1088706fe7794ee7d477cd7e5c74a4c87cd83e"
+    },
+    "xschem/sg13g2_pr/npn13G2_5t.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2_5t.sym",
+      "sha256": "a5699e3a7c9e886fd7dff0865b387ef42882ddad60223d7f80a661e9e60e80d4"
+    },
+    "xschem/sg13g2_pr/npn13G2l.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2l.sym",
+      "sha256": "6459397b37a0535e2cb2a93ae84dbabbfec105a993e93525f6f10fa89267dd52"
+    },
+    "xschem/sg13g2_pr/npn13G2l_5t.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2l_5t.sym",
+      "sha256": "25085c7d0a7767a63693e8982a87ddb68e9a6845d4ae594762857a7f34678abc"
+    },
+    "xschem/sg13g2_pr/npn13G2v.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2v.sym",
+      "sha256": "e44d1f17b3d0b65432465b928bc29654fc3d771b20bd9ebca06413800a90740b"
+    },
+    "xschem/sg13g2_pr/npn13G2v_5t.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/npn13G2v_5t.sym",
+      "sha256": "e4cdbd7c17c23a9c39e930692561dc428f9b47b008ee0e9d5b6d70e08aa6c12a"
+    },
+    "xschem/sg13g2_pr/ntap1.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/ntap1.sym",
+      "sha256": "4793bb1189cb3a44307745c35d7ff8b6fdae3c7b9a36fb62fc549041eb307281"
+    },
+    "xschem/sg13g2_pr/ntap1_ring.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/ntap1_ring.sym",
+      "sha256": "0755b8ad0ab530691a456c7d7cbdc05cf3aea21053769e6a76225dd9cf49b46c"
+    },
+    "xschem/sg13g2_pr/pnpMPA.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/pnpMPA.sym",
+      "sha256": "75578bca8df867f8d71a1e2c171fbf12ff0eb6b16c690586e9fc39005773bfd9"
+    },
+    "xschem/sg13g2_pr/ptap1.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/ptap1.sym",
+      "sha256": "ca93ba7e1aefc330edfa3735186977289b77594f8f137b000e8f432634a8ecb9"
+    },
+    "xschem/sg13g2_pr/ptap1_ring.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/ptap1_ring.sym",
+      "sha256": "73a0e5fa7d2085746c0949ce52ccab9423d0668a5ab3c89fce18dade89dbfcd2"
+    },
+    "xschem/sg13g2_pr/rhigh.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/rhigh.sym",
+      "sha256": "c56ac41530f4d5f5dc188cddb9ab6696252be3f1b69e5a2f08bfae270984ac45"
+    },
+    "xschem/sg13g2_pr/rppd.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/rppd.sym",
+      "sha256": "3839b0dc68cfdf4e6a0c4e2092e9b1dcab9f2bf2fb7d177f48e8dd999d870f74"
+    },
+    "xschem/sg13g2_pr/rsil.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/rsil.sym",
+      "sha256": "cef488f0a8c699a28c28d68ee616d385692f21bedf7dcc0962730ba3ba8f44df"
+    },
+    "xschem/sg13g2_pr/schottky_nbl1.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/schottky_nbl1.sym",
+      "sha256": "71a0e3eb5da4d03998e0435c61fd5d238c10e73bc4e78adfabb34186295479af"
+    },
+    "xschem/sg13g2_pr/sg13_hv_nmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_hv_nmos.sym",
+      "sha256": "2dfd35ab773e7fb76dc266b990871e69a6f123117c6ab479e724ef668ae62dba"
+    },
+    "xschem/sg13g2_pr/sg13_hv_pmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_hv_pmos.sym",
+      "sha256": "0a6591bffe4ff5aafb386d74b801b63a073e7144f3ff78c0e4b598611bc2adcc"
+    },
+    "xschem/sg13g2_pr/sg13_hv_rf_nmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_hv_rf_nmos.sym",
+      "sha256": "9c27558ab26d08041a6fb2e787bcb638f356607dc6ab7430b96bd5a9fa1b0df9"
+    },
+    "xschem/sg13g2_pr/sg13_hv_rf_pmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_hv_rf_pmos.sym",
+      "sha256": "e5d22e7aeb92812ef258c9f3a87b890fe3f9d15afa2dd32766115857eb865c73"
+    },
+    "xschem/sg13g2_pr/sg13_lv_nmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_lv_nmos.sym",
+      "sha256": "4c65869259c7aea7ff30d8612c5017419423d55e27dbb0aea28323e7da49ba7d"
+    },
+    "xschem/sg13g2_pr/sg13_lv_pmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_lv_pmos.sym",
+      "sha256": "bc03331b71de250641ba1eb34c3b13bd3bb21a53ed7c329ecf6b0b1a7c53a6c1"
+    },
+    "xschem/sg13g2_pr/sg13_lv_rf_nmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_lv_rf_nmos.sym",
+      "sha256": "2e5f68ec9c1e9dab2009012d8651f845edcca57d314f79ed75813647d570e4b1"
+    },
+    "xschem/sg13g2_pr/sg13_lv_rf_pmos.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_lv_rf_pmos.sym",
+      "sha256": "5faa13b9f22fcb5bfaeedb36da7e28fe7d788ae7215145d3cabbbf658ffadfc5"
+    },
+    "xschem/sg13g2_pr/sg13_svaricap.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sg13_svaricap.sym",
+      "sha256": "3999f7161db388704ccb32e1488d3d60dd0328fb712fb2172d46da38f3462e27"
+    },
+    "xschem/sg13g2_pr/sub.sym": {
+      "upstream": "ihp-sg13g2/libs.tech/xschem/sg13g2_pr/sub.sym",
+      "sha256": "775c05bb3d205f41661312d5ebf83d3d03c006c1cfbce6b98dc0a12abcc4bf02"
+    }
+  }
+}

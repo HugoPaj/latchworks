@@ -9,3 +9,6 @@ test/fixtures/librelane/** -text
 
 # The Python package's raw files, read byte for byte.
 python/tests/fixtures/** -text
+
+# Upstream PDK files, kept byte for byte (their SHA-256 is pinned in sources.json).
+test/fixtures/pdk-import/** -text

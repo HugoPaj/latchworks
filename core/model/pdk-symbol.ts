@@ -42,7 +42,7 @@ export interface DeviceSymbol {
 const NUM = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?`;
 
 /** Splits an xschem file into its elements: a letter, then words and brace blocks, the block count per letter. */
-function xschemElements(text: string): { kind: string; words: string[]; blocks: string[] }[] {
+export function xschemElements(text: string): { kind: string; words: string[]; blocks: string[] }[] {
   const out: { kind: string; words: string[]; blocks: string[] }[] = [];
   let i = 0;
   const n = text.length;

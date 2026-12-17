@@ -25,6 +25,7 @@
 //   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 //   node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
 //   node tools/cli.ts pdk check <pdkId | packageDir> [--json]
+//   node tools/cli.ts pdk import <packageDir> [--lyt file.lyt] [--lyp file.lyp] [--map file.map] [--symbols dir] [--models dir] [--id id] [--name n] [--supply V] [--force] [--json]
 //   node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
 //   node tools/cli.ts plugin check <pluginDir> [--json]
 //   node tools/cli.ts plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
@@ -46,6 +47,7 @@ import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, r
 import { addSupplyPins, dieSizeProblem, layoutExtentProblem, MAX_DIE_UM, routeOpenNets, diffLayouts, exportGds, exportOasis, extractLayout, flattenLayout, formatCapDelta, formatResDelta, generateLayoutFromCell, layoutDiffJson, renderLayoutDiffSvg, runDrc, runLvs, supplyNets, type LayerName, type LayoutCell } from "../core/layout.ts";
 import { importGds, type GdsImport } from "../core/gds-import.ts";
 import { checkPdkPackage, pdkJsonOf } from "../core/pdk-check-node.ts";
+import { PdkImportError, runPdkImport } from "../core/pdk-import-node.ts";
 import { densityReport, densityScopeNote, dieAround } from "../core/density.ts";
 import { addFill } from "../core/fill.ts";
 import { characterizeLibertyAnalytical, generateLef, generateLiberty } from "../core/macro-char.ts";
@@ -337,8 +339,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["lib", "into", "project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name", "marketplace", "devices", "raw"]);
-const BOOL_FLAGS = new Set(["no-cache", "include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend", "offline", "no-sim"]);
+const VALUE_FLAGS = new Set(["lib", "into", "project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name", "marketplace", "devices", "raw", "lyt", "lyp", "symbols", "models"]);
+const BOOL_FLAGS = new Set(["no-cache", "include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend", "offline", "no-sim", "force"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -434,6 +436,10 @@ const USAGE = `Latchworks CLI
   pdk check <pdkId | packageDir> [--json]
           checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
           and, when installed, the files it names; exit 1 on any error
+  pdk import <packageDir> [--lyt file.lyt] [--lyp file.lyp] [--map file.map] [--symbols dir] [--models dir] [--id id] [--name n] [--supply V] [--force] [--json]
+          starts a package from the foundry's files: layers from KLayout's .lyp (and .lyt, .map beside it), devices from an
+          xschem symbol folder, pins, corners and model sets from its SPICE models; says what it filled and what is left
+          (rules, decks, how devices are drawn), then checks it as pdk check does (exit 1 until what is left is written)
   plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
           plug-ins (PDKs, symbols, tools, skills, scripts) from marketplaces: list shows what is installed and what each
           marketplace offers (--offline: as last read); install and update check the pinned SHA-256 and the plug-in's
@@ -451,7 +457,7 @@ export const COMMAND_FLAGS: Map<string, Set<string>> = (() => {
   const out = new Map<string, Set<string>>();
   let cmd = "";
   for (const line of USAGE.split("\n")) {
-    const head = /^  ([a-z][a-z-]*)(?: check| test)?\s+[<[]/.exec(line);
+    const head = /^  ([a-z][a-z-]*)(?: check| test| import)?\s+[<[]/.exec(line);
     if (head) cmd = head[1];
     else if (!/^\s{3,}/.test(line)) cmd = "";
     if (!cmd) continue;
@@ -1290,9 +1296,12 @@ function cmdMigrate(a: Args, io: Io): number {
   return 0;
 }
 
-/** `pdk check`: a PDK package's findings, each with where in pdk.json and what to do; exit 1 on any error. */
+/** `pdk check`: a PDK package's findings, each with where in pdk.json and what to do; exit 1 on any error. `pdk import`: a package started from the foundry's files. */
 function cmdPdk(a: Args, io: Io): number {
-  if (a.dir !== "check") throw new UsageError(`Use "pdk check <pdkId | packageDir>".`);
+  if (a.dir === "import") return cmdPdkImport(a, io);
+  if (a.dir !== "check") throw new UsageError(`Use "pdk check <pdkId | packageDir>" or "pdk import <packageDir> --lyt file.lyt".`);
+  const importOnly = ["lyt", "lyp", "map", "symbols", "models", "id", "name", "supply", "force"].find((k) => a.flags[k] !== undefined);
+  if (importOnly) throw new UsageError(`pdk check does not take --${importOnly}: it belongs to pdk import.`);
   const target = a.rest[0];
   if (!target) throw new UsageError(`Name the package: pdk check ${listPdkIds().join("|")}, or a folder holding pdk.json.`);
   const file = pdkJsonOf(target);
@@ -1304,6 +1313,45 @@ function cmdPdk(a: Args, io: Io): number {
     io.out.push(`${r.id ?? file}: ${r.errors} error${r.errors === 1 ? "" : "s"}, ${r.warnings} warning${r.warnings === 1 ? "" : "s"}${r.installed ? "" : " (data not installed)"}`);
   }
   return r.ok ? 0 : 1;
+}
+
+/** `pdk import`: writes the package, prints what was filled and what is left, then the check's findings. */
+function cmdPdkImport(a: Args, io: Io): number {
+  const dir = a.rest[0];
+  if (!dir) throw new UsageError("Name the package folder: pdk import <packageDir> --lyt file.lyt --symbols dir --models dir.");
+  if (a.rest.length > 1) throw new UsageError(`pdk import takes one folder, not "${a.rest.slice(1).join(" ")}".`);
+  const str = (k: string): string | undefined => {
+    const v = a.flags[k];
+    if (v === undefined) return undefined;
+    if (typeof v !== "string") throw new UsageError(`--${k} needs a value.`);
+    return v;
+  };
+  const supplyText = str("supply");
+  const supply = supplyText === undefined ? undefined : Number(supplyText);
+  if (supplyText !== undefined && !(Number.isFinite(supply) && supply! > 0)) throw new UsageError(`--supply is the core voltage in volts, such as 1.8 (got "${supplyText}").`);
+  let r;
+  try {
+    r = runPdkImport({ dir, lyt: str("lyt"), lyp: str("lyp"), map: str("map"), symbols: str("symbols"), models: str("models"), id: str("id"), name: str("name"), supply, force: a.flags.force === true });
+  } catch (e) {
+    if (e instanceof PdkImportError) throw new UsageError(e.message);
+    throw e;
+  }
+  const { report, check } = r;
+  if (a.flags.json) {
+    io.out.push(JSON.stringify({ ok: check.ok, dir: r.dir, id: report.id, written: r.written, report, check: { errors: check.errors, warnings: check.warnings, findings: check.findings } }, null, 2));
+    return check.ok ? 0 : 1;
+  }
+  io.out.push(`Wrote ${r.dir} (${r.written.length} files).`);
+  for (const f of report.filled) io.out.push(`filled  ${f}`);
+  for (const l of report.layers) io.out.push(`layer   ${l.layer.padEnd(10)} ${l.gds.join("/").padEnd(7)} ${l.from}`);
+  for (const d of report.devices) io.out.push(`device  ${d.id.padEnd(18)} ${d.kind.padEnd(10)} ${d.pins.join(" ")}${d.notes.length ? `\n        ${d.notes.join("\n        ")}` : ""}`);
+  for (const s of report.skipped) io.out.push(`skipped ${s.file}.sym: ${s.why}`);
+  if (report.unmapped.length) io.out.push(`note: ${report.unmapped.length} drawn layers of the .lyp have no layout layer (markers, fill, …) and are left out.`);
+  for (const p of report.problems) io.out.push(`note: ${p}`);
+  for (const l of report.left) io.out.push(`left    ${l.what}: ${l.fix}`);
+  for (const x of check.findings.filter((f) => f.severity === "error")) io.out.push(`error   ${x.path || "(file)"}: ${x.message}\n        ${x.fix}`);
+  io.out.push(`${report.id}: ${check.errors} error${check.errors === 1 ? "" : "s"}, ${check.warnings} warning${check.warnings === 1 ? "" : "s"} (pdk check ${r.dir} lists them all)`);
+  return check.ok ? 0 : 1;
 }
 
 /** Reads a GDS / OASIS file as the layout editor would: the layers it cannot map, with what to do, and the built-in DRC. */
