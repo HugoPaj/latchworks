@@ -24,6 +24,7 @@
 //                             [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
 //   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 //   node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
+//   node tools/cli.ts pcells  <projectDir> [--json]
 //   node tools/cli.ts pdk check <pdkId | packageDir> [--json]
 //   node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
 //   node tools/cli.ts plugin check <pluginDir> [--json]
@@ -55,7 +56,7 @@ import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, observedNets }
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, readTechFile, techDir, type LoadedPdk } from "../core/pdk-node.ts";
-import { readProjectPcells, writeProjectPcells } from "../core/pcell-node.ts";
+import { pcellsReport, readProjectPcells, writeProjectPcells } from "../core/pcell-node.ts";
 import { PCELL_DIR } from "../core/pcell.ts";
 import { emToolLaunch, runEmJob, runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { calibrateRfToFastHenry, EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
@@ -453,6 +454,9 @@ const USAGE = `Latchworks CLI
   pins    <projectDir> [--freeze | --clear] [--json]
           the versions the project is pinned to and what differs here (exit 1 when something does); --freeze
           ("Tapeout freeze") pins this Latchworks, the installed PDK, simulators and sign-off programs; --clear unpins
+  pcells  <projectDir> [--json]
+          the Python and KLayout that draw the package's foundry PCells, its PCell devices and the project's cells
+          in pcells/ (exit 1 when a cell is damaged or from another library version)
   pdk check <pdkId | packageDir> [--json]
           checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
           and, when installed, the files it names; exit 1 on any error
@@ -531,6 +535,29 @@ function load(dir: string) {
   }
   const pdk = loadPdk(project.pdk.id);
   return { project, pdk, env: { pdk, project } as Env };
+}
+
+/**
+ * The foundry PCells of the project's package: the Python and KLayout that draw them here (or why
+ * none, with the fix), the devices the package draws with them, and the cells in the project's
+ * pcells/ with any note (a damaged file, a cell from another library version).
+ */
+function cmdPcells(a: Args, io: Io): number {
+  const { pdk } = load(a.dir);
+  const r = pcellsReport(pdk, resolve(a.dir));
+  // Said here as warnings, not again as the folder's read notes.
+  for (const n of r.notes) if (saveNotices.includes(n)) saveNotices.splice(saveNotices.indexOf(n), 1);
+  const flagged = r.notes.length + r.cells.filter((c) => c.note).length;
+  if (a.flags.json) io.out.push(JSON.stringify({ ok: flagged === 0, pdk: pdk.id, ...r }, null, 2));
+  else {
+    io.out.push(r.runtime.found ? `PCell runtime: Python ${r.runtime.python}, KLayout ${r.runtime.klayout} (${r.runtime.source}: ${r.runtime.program})` : `PCell runtime: none (${r.runtime.reason}). ${r.runtime.fix}`);
+    if (!r.devices.length) io.out.push(`${pdk.id} draws every device with Latchworks' own generator.`);
+    for (const d of r.devices) io.out.push(`  ${d.device.padEnd(10)} ${d.library}/${d.cell}${d.installed ? "" : ` (not installed: run npm run setup ${pdk.id})`}`);
+    io.out.push(r.cells.length ? `Cells in ${PCELL_DIR}/:` : `No cells in ${PCELL_DIR}/.`);
+    for (const c of r.cells) io.out.push(`  ${c.file}  ${c.device} ${Object.entries(c.params).map(([k, v]) => `${k}=${v}`).join(" ")}  (Python ${c.python}, KLayout ${c.klayout})${c.note ? `\n    note: ${c.note}` : ""}`);
+    for (const n of r.notes) io.out.push(`warning: ${n}`);
+  }
+  return flagged ? 1 : 0;
 }
 
 /** The project's pins (core/version-pins.ts) that what is installed here does not meet; empty when it pins nothing. */
@@ -2492,6 +2519,7 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       else if (a.cmd === "new") code = cmdNew(a, io);
       else if (a.cmd === "check") code = await cmdCheck(a, io);
       else if (a.cmd === "pins") code = await cmdPins(a, io);
+      else if (a.cmd === "pcells") code = cmdPcells(a, io);
       else if (a.cmd === "sim") code = await cmdSim(a, io);
       else if (a.cmd === "verify") code = await cmdVerify(a, io);
       else if (a.cmd === "signoff") code = await cmdSignoff(a, io);

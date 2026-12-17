@@ -99,6 +99,7 @@ const PARITY: Record<string, Command> = {
     },
   },
   pins: { tool: "pin_versions", flags: { freeze: "action", clear: "action" } },
+  pcells: { tool: "pcells", flags: {} },
   pdk: { why: "pdk check reads a package's files before it is installed; get_pdk_devices lists an installed package's devices." },
   plugins: { tool: "plugins", flags: { marketplace: "marketplace", offline: "offline" } },
   plugin: {

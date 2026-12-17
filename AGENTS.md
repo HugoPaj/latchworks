@@ -2282,7 +2282,7 @@ config's key is the placeholder or a minisign public key).
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 42 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 43 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`; a relative `outDir` starts at the
 output folder, `--out` else `<project>/tapeout`, as each tool's description says); one item given where the

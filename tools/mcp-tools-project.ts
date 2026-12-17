@@ -6,7 +6,7 @@ import { addComment, anchorText, replyTo, setResolved, threads } from "../app/sr
 import { diffCells } from "../core/model/diff.ts";
 import type { Env } from "../core/model/symbols.ts";
 import type { Comment, CommentAnchor, Project } from "../core/model/types.ts";
-import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName, resolveInputFile } from "./mcp-core.ts";
+import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName, resolveInputFile, projectFolderOf } from "./mcp-core.ts";
 
 /** A plug-in action's results as a reply: refused (an error the agent reads) when any failed. */
 function pluginReply(rs: PluginResult[]) {
@@ -20,6 +20,7 @@ import { runningVersions } from "../core/versions-node.ts";
 import { addMarketplace, installPlugin, pluginsReport, removeMarketplace, removePlugin, updatePlugins } from "../core/plugins-node.ts";
 import { checkPlugin } from "../core/plugin-check-node.ts";
 import type { PluginResult } from "../core/plugins.ts";
+import { pcellsReport } from "../core/pcell-node.ts";
 
 /** Spec metrics at the nominal condition (for experiment comparison). */
 async function nominalMetrics(project: Project, cellName: string | undefined): Promise<Record<string, number | null>> {
@@ -137,6 +138,13 @@ export const projectTools: ToolDef[] = [
     } else if (action !== "show") throw new ToolError("action must be show, freeze or clear.");
     const problems = action === "show" && p.pins ? pinProblems(p, await runningVersions(p, t.pdk)) : [];
     return { json: { pdk: p.pdk, pins: p.pins ?? null, problems, ...(action === "show" && !p.pins ? { note: "Nothing is pinned. Freeze (action freeze) before a tapeout so the work can be reproduced." } : {}) } };
+  }),
+  defTool("pcells", async (server, a) => {
+    // cli pcells: the runtime, the package's PCell devices and the project folder's cells.
+    const t = target(server, a);
+    const dir = projectFolderOf(server);
+    const r = pcellsReport(t.pdk, dir);
+    return { json: { pdk: t.pdk.id, ...r, ...(dir ? {} : { note: "No project folder: start the server with --project <dir> to list the cells in pcells/." }) } };
   }),
   defTool("plugins", async (server, a) => {
     // cli plugins and cli plugin check: plug-ins are this computer's, not the project's.

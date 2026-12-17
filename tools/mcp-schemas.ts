@@ -937,6 +937,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       action: S.str("show, freeze or clear.", { enum: ["show", "freeze", "clear"] }),
     }),
   },
+  pcells: {
+    title: "Foundry PCells",
+    description: "The package's foundry PCells, as cli pcells does: the Python and KLayout that draw them on this computer (or why none, with the fix), the devices the package draws with a foundry PCell, and the project's cells in pcells/ (each with its parameters and the Python, KLayout and library that drew it; a note when it is damaged or from another library version). Without a runtime those devices are drawn by Latchworks' own generator; cells already in pcells/ still place, check and sign off.",
+    inputSchema: S.obj({}),
+  },
   plugins: {
     title: "Plug-ins",
     description: "Plug-ins on this computer (PDK packages, device symbols, tools, agent skills, Tcl scripts) and the marketplaces they come from, as cli plugins and cli plugin check do. action=list (default: what is installed, each marketplace's plug-ins and their updates; offline: as last read) · install (id; marketplace to choose one) · update (id, or every plug-in) · remove (id) · add_marketplace (source: a git address, or a folder inside the project) · remove_marketplace (marketplace) · check (dir: a plug-in folder inside the project; its findings and the SHA-256 a marketplace pins). Install checks the pinned SHA-256 and the plug-in's requires first. Only the official marketplace is reviewed by the Latchworks maintainers: install from another only what the user asked for.",
