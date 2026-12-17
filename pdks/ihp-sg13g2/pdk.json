@@ -2585,16 +2585,18 @@
         "signoff": true
       },
       "rsil": {
-        "pcell": { "engine": "klayout-python", "library": "SG13_dev", "cell": "rsil", "params": { "w": "{w}u", "l": "{l}u" }, "pins": { "p": "PLUS0", "n": "MINUS0" } },
+        "pcell": { "engine": "klayout-python", "library": "SG13_dev", "cell": "rsil", "params": { "w": "{w}u", "l": "{l}u", "Calculate": "R" }, "pins": { "p": "PLUS0", "n": "MINUS0" } },
         "layers": [{ "name": "RES", "gds": [24, 0], "grow": 0, "around": "body" }, { "name": "EXTBlock", "gds": [111, 0], "grow": 0, "around": "body" }, { "name": "PolyRes", "gds": [128, 0], "grow": 0, "around": "body" }],
         "signoff": true
       },
       "rppd": {
+        "pcell": { "engine": "klayout-python", "library": "SG13_dev", "cell": "rppd", "params": { "w": "{w}u", "l": "{l}u", "Calculate": "R" }, "pins": { "p": "PLUS0", "n": "MINUS0" } },
         "contactGap": 200,
         "layers": [{ "name": "EXTBlock", "gds": [111, 0], "grow": 0, "around": "body" }, { "name": "SalBlock", "gds": [28, 0], "grow": 0, "around": "body" }, { "name": "pSD", "gds": [14, 0], "grow": 180, "around": "cell" }, { "name": "PolyRes", "gds": [128, 0], "grow": 0, "around": "body" }],
         "signoff": true
       },
       "rhigh": {
+        "pcell": { "engine": "klayout-python", "library": "SG13_dev", "cell": "rhigh", "params": { "w": "{w}u", "l": "{l}u", "Calculate": "R" }, "pins": { "p": "PLUS0", "n": "MINUS0" } },
         "contactGap": 200,
         "layers": [{ "name": "EXTBlock", "gds": [111, 0], "grow": 0, "around": "body" }, { "name": "SalBlock", "gds": [28, 0], "grow": 0, "around": "body" }, { "name": "pSD", "gds": [14, 0], "grow": 180, "around": "cell" }, { "name": "nSD", "gds": [7, 0], "grow": 0, "around": "body" }, { "name": "PolyRes", "gds": [128, 0], "grow": 0, "around": "body" }],
         "signoff": true

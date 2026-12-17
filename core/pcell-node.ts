@@ -262,3 +262,37 @@ export function writeProjectPcells(projectDir: string, pdkId: string, layouts: L
   }
   return written;
 }
+
+/** What the CLI's `pcells` and the MCP `pcells` tool report: the runtime, the package's PCell devices, the project's cells. */
+export interface PcellsReport {
+  runtime: { found: true; python: string; klayout: string; source: "env" | "addon" | "path"; program: string } | { found: false; reason: string; fix: string };
+  devices: { device: string; library: string; cell: string; installed: boolean; libraryVersion: string }[];
+  cells: { file: string; device: string; params: PcellRecord["params"]; libraryVersion: string; python: string; klayout: string; note?: string }[];
+  notes: string[];
+}
+
+export function pcellsReport(pdk: Pdk & { dataDir?: string }, projectDir?: string): PcellsReport {
+  const notes = projectDir ? readProjectPcells(projectDir, pdk) : [];
+  const devices = Object.entries(pdk.layout?.devices ?? {})
+    .filter(([, d]) => d.pcell)
+    .map(([device, d]) => {
+      const lib = pdk.layout?.pcellLibraries?.[d.pcell!.library];
+      const tech = pdk.dataDir ? join(pdk.dataDir, "tech") : null;
+      return { device, library: d.pcell!.library, cell: d.pcell!.cell, installed: !!lib && !!tech && lib.paths.every((p) => existsSync(resolve(tech, p))), libraryVersion: lib?.version ?? "" };
+    });
+  const rt = devices.length ? findPcellRuntime() : null;
+  const runtime: PcellsReport["runtime"] = rt?.ok
+    ? { found: true, python: rt.python, klayout: rt.klayout, source: rt.source, program: rt.program }
+    : { found: false, reason: rt ? rt.reason : `the ${pdk.id} package names no foundry PCells`, fix: rt ? "Install the PCell runtime add-on (Help → Add-ons, or cli addons install pcell-runtime), or set LATCHWORKS_PYTHON to a Python with klayout." : "Nothing to do: its devices are drawn by Latchworks." };
+  const cells: PcellsReport["cells"] = [];
+  const dir = projectDir ? join(projectDir, PCELL_DIR) : null;
+  if (dir && existsSync(dir)) {
+    for (const name of readdirSync(dir).filter((n) => /\.gds$/.test(n)).sort()) {
+      const rec = pcellRecordOf(pdk.id, `${PCELL_DIR}/${name}`);
+      if (!rec) continue;
+      const note = pcellRecordNote(pdk, rec);
+      cells.push({ file: rec.file, device: rec.device, params: rec.params, libraryVersion: rec.libraryVersion, python: rec.python, klayout: rec.klayout, ...(note ? { note } : {}) });
+    }
+  }
+  return { runtime, devices, cells, notes };
+}

@@ -55,6 +55,8 @@ import { backAnnotate, backAnnotatePorts, extractParasiticSubckt, observedNets }
 import { runNetlist } from "../core/ngspice.ts";
 import { migrateProjectPdk } from "../core/pdk-migrate.ts";
 import { listPdkIds, loadPdk, readTechFile, techDir, type LoadedPdk } from "../core/pdk-node.ts";
+import { readProjectPcells, writeProjectPcells } from "../core/pcell-node.ts";
+import { PCELL_DIR } from "../core/pcell.ts";
 import { emToolLaunch, runEmJob, runSignoffJob, runSignoffJobs } from "../core/physical-tools.ts";
 import { calibrateRfToFastHenry, EM_TOOL_INFO, emReportJson, readEmRun } from "../core/em-job.ts";
 import { buildRfCell, emModelIntoCell, rfModelIntoProject, rfRequestFromArgs } from "../core/rf-cell.ts";
@@ -144,8 +146,25 @@ export function readProjectDir(dir: string): Project {
   // An older format read in: the first save of this folder keeps the old files (core/model/project-format.ts).
   if (read.backup && read.migration) pendingBackups.set(root, { files: read.backup, from: read.migration.from });
   else pendingBackups.delete(root);
+  // The cells foundry PCells drew for it (pcells/): it opens, checks and signs off without Python.
+  if (existsSync(join(root, PCELL_DIR))) {
+    let pdk: LoadedPdk | null = null;
+    try {
+      pdk = loadPdk(read.project.pdk.id);
+    } catch {
+      // A missing package is said by the command that needs it.
+    }
+    for (const n of pdk ? readProjectPcells(root, pdk) : []) {
+      if (pcellNoticesSaid.has(`${root}\n${n}`)) continue;
+      pcellNoticesSaid.add(`${root}\n${n}`);
+      saveNotices.push(n);
+    }
+  }
   return read.project;
 }
+
+/** The notes on a project's PCell cells already passed on (each once per folder). */
+const pcellNoticesSaid = new Set<string>();
 
 /** Folders read in an older format and not saved since: the backup their first save writes. */
 const pendingBackups = new Map<string, { files: Record<string, string>; from: number }>();
@@ -170,6 +189,9 @@ export function writeProjectDir(dir: string, project: Project, opts: { prune?: b
     saveNotices.push(migrationNotice(pending.from));
   }
   const files = toFiles(project);
+  // Each cell a foundry PCell drew for a saved layout is kept beside it (pcells/<device>-<key>.gds and .json),
+  // before the cell files that place it.
+  const pcells = writeProjectPcells(dir, project.pdk.id, project.cells.flatMap((c) => (c.layout ? [c.layout] : [])));
   // project.json last: a cell file that cannot be written leaves the folder as it was, not listing a file it lacks.
   for (const [name, text] of Object.entries(files).sort(([a], [b]) => Number(a === "project.json") - Number(b === "project.json"))) {
     const path = join(dir, name);
@@ -180,7 +202,7 @@ export function writeProjectDir(dir: string, project: Project, opts: { prune?: b
   }
   // A deleted or renamed RTL file goes from rtl/, as the app's save does.
   if (opts.prune !== false) pruneStaleRtl(dir, files);
-  return Object.keys(files);
+  return [...Object.keys(files), ...pcells.flatMap((f) => [f, f.replace(/\.gds$/, ".json")])];
 }
 
 class UsageError extends Error {}
