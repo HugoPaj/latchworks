@@ -99,6 +99,7 @@ const PARITY: Record<string, Command> = {
     },
   },
   pins: { tool: "pin_versions", flags: { freeze: "action", clear: "action" } },
+  pcells: { tool: "pcells", flags: {} },
   pdk: {
     why: "pdk check reads a package's files before it is installed; get_pdk_devices lists an installed package's devices. pdk import writes a new package folder from the foundry's files, a one-off step before any project uses it, while the server works on one project with its installed package.",
   },

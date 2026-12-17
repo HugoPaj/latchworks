@@ -47,6 +47,22 @@
       "archives": {
         "any": { "file": "yosys-wasm-any.tar.gz", "sha256": "0e8e72b9367cb5ec9d02fd5b24f598fcb323fcaa796f61ee2015cc338b6c3721", "size": 17970995 }
       }
+    },
+    {
+      "id": "pcell-runtime",
+      "name": "PCell runtime",
+      "description": "A relocatable Python (python-build-standalone) with KLayout's Python module, pinned. Draws the devices a PDK package names a foundry PCell for with the foundry's own generator (IHP's sg13g2_pycell_lib); without it those devices are drawn by Latchworks.",
+      "version": "3.12.8-klayout0.30.14",
+      "capabilities": ["pcell-klayout-python"],
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.klayout.de",
+      "program": "python3",
+      "env": "LATCHWORKS_PYTHON",
+      "archives": {
+        "linux-x64": { "file": "pcell-runtime-linux-x64.tar.gz", "sha256": null, "size": null },
+        "darwin-arm64": { "file": "pcell-runtime-darwin-arm64.tar.gz", "sha256": null, "size": null },
+        "win32-x64": { "file": "pcell-runtime-win32-x64.tar.gz", "sha256": null, "size": null }
+      }
     }
   ]
 }

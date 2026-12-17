@@ -182,6 +182,70 @@ test("a harness's empty layout and submission name the frame's own pins, layers 
   flagged(g, "layout.harnesses.caravel-analog.submission.text[\"verilog/rtl/user_defines.v\"]", "error", /declares no gpio pad modes/);
 });
 
+test("foundry PCells: a library and each device's pcell name what exists", () => {
+  const fresh = () => copy("ihp-sg13g2");
+  // The shipped package's libraries are listed as files to install.
+  assert.ok(pdkFileReferences(fresh()).some((r) => r.path === "layout.pcellLibraries.SG13_dev.paths[0]" && r.base === "tech"));
+  let p = fresh();
+  p.layout.pcellLibraries.SG13_dev.engine = "skill";
+  flagged(p, "layout.pcellLibraries.SG13_dev.engine", "error", /not a PCell engine/);
+  for (const bad of ["/abs/python", "../escape", "a/../../b", "C:\\lib", 7]) {
+    p = fresh();
+    p.layout.pcellLibraries.SG13_dev.paths = [bad];
+    flagged(p, "layout.pcellLibraries.SG13_dev.paths[0]", "error", /below the tech folder/);
+  }
+  p = fresh();
+  p.layout.pcellLibraries.SG13_dev.paths = [];
+  flagged(p, "layout.pcellLibraries.SG13_dev.paths", "error");
+  for (const bad of ["os; import x", "", "1lib", null]) {
+    p = fresh();
+    p.layout.pcellLibraries.SG13_dev.import = bad;
+    flagged(p, "layout.pcellLibraries.SG13_dev.import", "error");
+  }
+  p = fresh();
+  delete p.layout.pcellLibraries.SG13_dev.version;
+  flagged(p, "layout.pcellLibraries.SG13_dev.version", "error");
+  p = fresh();
+  p.layout.devices.rsil.pcell.library = "Nope";
+  flagged(p, "layout.devices.rsil.pcell.library", "error", /not a PCell library/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.params.w = "{width}u";
+  flagged(p, "layout.devices.rsil.pcell.params.w", "error", /not a parameter of rsil/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.params.w = { v: 1 };
+  flagged(p, "layout.devices.rsil.pcell.params.w", "error");
+  p = fresh();
+  delete p.layout.devices.rsil.pcell.pins.n;
+  flagged(p, "layout.devices.rsil.pcell.pins", "error", /pin n has no PCell terminal/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.pins.q = "X";
+  flagged(p, "layout.devices.rsil.pcell.pins.q", "error", /not a pin of rsil/);
+  // A substrate pin may be left out, but one that is given names a terminal.
+  p = fresh();
+  p.layout.devices.rsil.pcell.pins.b = "";
+  flagged(p, "layout.devices.rsil.pcell.pins.b", "error", /names no PCell terminal/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.pins.b = 3;
+  flagged(p, "layout.devices.rsil.pcell.pins.b", "error", /names no PCell terminal/);
+  // upright is the reason, as for a fixed cell (layout.cells.<id>.upright), not a switch.
+  p = fresh();
+  p.layout.devices.rsil.pcell.upright = "its decks measure it along its own axes";
+  assert.deepEqual(at(checkPdk(p).findings, "layout.devices.rsil.pcell.upright"), []);
+  p = fresh();
+  p.layout.devices.rsil.pcell.upright = true;
+  flagged(p, "layout.devices.rsil.pcell.upright", "error", /why the cell may not be turned/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.keepout = { MET9: 100, MET1: -1 };
+  flagged(p, "layout.devices.rsil.pcell.keepout.MET9", "error");
+  flagged(p, "layout.devices.rsil.pcell.keepout.MET1", "error", /0 or more/);
+  p = fresh();
+  p.layout.devices.rsil.cell = Object.keys(p.layout.cells)[0];
+  flagged(p, "layout.devices.rsil.pcell", "error", /both a fixed foundry cell and a PCell/);
+  p = fresh();
+  p.layout.devices.rsil.pcell = "rsil";
+  flagged(p, "layout.devices.rsil.pcell", "error");
+});
+
 test("files: not installed is a warning; a missing file is a warning that says to run setup", () => {
   const dir = mkdtempSync(join(tmpdir(), "latchworks-pdk-check-"));
   const cache = process.env.LATCHWORKS_CACHE;

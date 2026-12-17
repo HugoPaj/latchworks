@@ -11,6 +11,9 @@ import { fileURLToPath } from "node:url";
 import { addonsReport, installAddon, removeAddon } from "../core/addons-node.ts";
 import { addMarketplace, installPlugin, pluginsReport, removeMarketplace, removePlugin, updatePlugins } from "../core/plugins-node.ts";
 import { pluginScripts, readPluginScript } from "../core/plugins-installed.ts";
+import { pcellsForApp, pcellsReport, writeProjectPcells } from "../core/pcell-node.ts";
+import { readProjectFiles } from "../app/src/model/files.ts";
+import type { Project } from "../core/model/types.ts";
 import { foundryGdsBytes } from "../core/foundry-cells.ts";
 import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
@@ -699,6 +702,17 @@ function recoveryFile(key: unknown): string {
   return join(recoveryDir(), `${key}.json`);
 }
 
+/** Writes pcells/ for the layouts a save holds (core/pcell-node.ts), from what this process drew or this computer's cache. */
+function writeProjectPcellsOf(root: string, files: Record<string, string>): void {
+  let project: Project;
+  try {
+    project = readProjectFiles(files).project;
+  } catch {
+    return; // A project that does not read is refused by its own checks.
+  }
+  writeProjectPcells(root, project.pdk.id, project.cells.flatMap((c) => (c.layout ? [c.layout] : [])));
+}
+
 export const handlers: Record<string, Handler> = {
   listPdks: () => listPdkIds().map((id) => pdkInfoOf(loadPdk(id))),
   saveCustomPdk: ({ json }) => pdkInfoOf(saveCustomPdk(String(json ?? ""))),
@@ -786,6 +800,13 @@ export const handlers: Record<string, Handler> = {
       if (name && emJobs.get(name) === stop) emJobs.delete(name);
     }
   },
+  // Foundry PCells (core/pcell-node.ts): the cells the app's generator and export need, from the
+  // project's pcells/, this computer's cache or Python; and the runtime and the package's PCell devices.
+  pcells: ({ pdkId, dir, requests, files }) => {
+    const pdk = loadPdk(String(pdkId ?? ""));
+    return pcellsForApp(pdk, { ...(typeof dir === "string" && dir ? { dir: assertSafeDir(dir) } : {}), requests: Array.isArray(requests) ? requests : [], files: Array.isArray(files) ? files : [] });
+  },
+  pcellsStatus: ({ pdkId, dir }) => pcellsReport(loadPdk(String(pdkId ?? "")), typeof dir === "string" && dir ? assertSafeDir(dir) : undefined),
   // A foundry cell's GDS file (bipolars, pads) from the installed PDK, for layout export.
   readPdkCellFile: ({ pdkId, file }) => {
     const id = String(pdkId ?? "");
@@ -943,6 +964,8 @@ export const handlers: Record<string, Handler> = {
   writeProject: ({ dir, files }) => {
     const root = assertSafeDir(dir);
     if (changedBehindOurBack(root)) throw new Error("CHANGED_ON_DISK: another program changed the project folder; reloading it before saving.");
+    // The cells foundry PCells drew for its layouts, into pcells/ before the cell files that place them.
+    writeProjectPcellsOf(root, files as Record<string, string>);
     // project.json last (as the desktop backend's sorted map writes it): a cell file that cannot be written leaves the folder as it was.
     for (const [rel, text] of Object.entries(files as Record<string, string>).sort(([a], [b]) => Number(a === "project.json") - Number(b === "project.json"))) {
       const cleanRel = assertSafeRelPath(rel);

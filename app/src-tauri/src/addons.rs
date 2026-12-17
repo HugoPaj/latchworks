@@ -738,7 +738,7 @@ mod tests {
     fn the_catalog_is_pinned_or_plainly_unpublished() {
         let c = catalog();
         let ids: Vec<&str> = c["addons"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["openems", "xyce", "yosys"]);
+        assert_eq!(ids, ["openems", "xyce", "yosys", "pcell-runtime"]);
         for a in c["addons"].as_array().unwrap() {
             for (_, arc) in a["archives"].as_object().unwrap() {
                 assert!(arc["sha256"].is_null() || is_pinned_sha256(arc["sha256"].as_str().unwrap()));

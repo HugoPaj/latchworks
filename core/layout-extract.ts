@@ -778,7 +778,9 @@ export function extractLayout(layout: LayoutCell, envOrPdk?: LayoutEnv | Pdk): E
       terms[role] = hit ? netOf(hit) : "?";
     }
     // A placement that names no schematic device (read from a GDS) is joined with its parallel copies below, as the decks do.
-    devices.push({ id: op.tag, kind: f.kind, w: 0, l: 0, fingers: 1, m: 1, terms, bbox: op.bbox, ...(op.untagged ? {} : { tag: op.tag }), device: f.device });
+    // A cell a foundry PCell drew carries the size it was drawn at (core/pcell.ts).
+    const w = f.pcell ? (f.params?.w ?? 0) : 0, l = f.pcell ? (f.params?.l ?? 0) : 0;
+    devices.push({ id: op.tag, kind: f.kind, w, l, fingers: 1, m: 1, terms, bbox: op.bbox, ...(op.untagged ? {} : { tag: op.tag }), device: f.device });
   }
 
   // Parallel passives / diodes / bipolars of one instance (or of none: untagged copies of one

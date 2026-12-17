@@ -9,7 +9,7 @@ import { clearHighlight, highlightNetAndDevice } from "../crossprobe.ts";
 import { type LayerPreset, type LayoutDrawer, type LayoutGenOptions, type LayoutPt, type LayoutTool, get, set } from "./state.ts";
 import { currentLayout } from "./project-sync.ts";
 import { layoutExtraction } from "./worker-sync.ts";
-import { fail, generateFor, putLayout, schematicCircuit } from "./helpers.ts";
+import { fail, fetchPcellsFor, generateFor, putLayout, schematicCircuit } from "./helpers.ts";
 import { layoutActions } from "../layout-store.ts";
 
 export const viewActions = {
@@ -18,9 +18,13 @@ export const viewActions = {
   },
 
   /** Generates the layout of the open schematic cell from its devices and nets. */
-  generateFromSchematic() {
+  generateFromSchematic(pcellsFetched = false): void | Promise<void> {
     try {
       const { cell } = schematicCircuit();
+      // The foundry PCells its devices name, from the backend first (the generator cannot run Python
+      // here); asked again on each Generate, once.
+      const fetching = pcellsFetched ? null : fetchPcellsFor(cell);
+      if (fetching) return fetching.then(() => viewActions.generateFromSchematic(true));
       // The generator always brings the supply and ground nets the devices use out as pins.
       const layout = generateFor(cell);
       const blocks = layout.refs?.length ?? 0;

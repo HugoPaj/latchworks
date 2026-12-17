@@ -10,6 +10,7 @@ import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } 
 import { symbolsFromFiles } from "./model/pdk-symbol.ts";
 import { foundryFileMismatch, PACK_OVER_BYTES, PACKED_SUFFIX, pinnedTechFileSha256, registerFoundryLoader } from "./foundry-cells.ts";
 import { pluginPdkPackages, pluginSymbolDirs } from "./plugins-installed.ts";
+import { enablePcells } from "./pcell-node.ts";
 
 const BUNDLED_PDK_IDS = ["sky130", "gf180mcu", "ihp-sg13g2"] as const;
 const SAFE_PDK_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -219,6 +220,8 @@ function withPluginSymbols<T extends Pdk>(pdk: T): T {
 /** Lets the GDS exporter read the package's foundry cells (`layout.cells`) from its installed tech folder. */
 function withFoundryCells(pdk: LoadedPdk): LoadedPdk {
   registerFoundryLoader(pdk.id, (file) => readTechFile(pdk, file));
+  // A package that names foundry PCells draws them with Python here (core/pcell-node.ts).
+  enablePcells(pdk);
   return pdk;
 }
 

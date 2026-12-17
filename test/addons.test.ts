@@ -73,8 +73,8 @@ const fetchOf = (bytes: Buffer, seen: string[] = []) =>
 
 // ---------- the catalog ----------
 
-test("the catalog: openEMS, Xyce and Yosys, each with a licence, capabilities and one archive per platform (or one for any), pinned or plainly unpublished", () => {
-  assert.deepEqual(ADDONS.map((a) => a.id), ["openems", "xyce", "yosys"]);
+test("the catalog: openEMS, Xyce, Yosys and the PCell runtime, each with a licence, capabilities and one archive per platform (or one for any), pinned or plainly unpublished", () => {
+  assert.deepEqual(ADDONS.map((a) => a.id), ["openems", "xyce", "yosys", "pcell-runtime"]);
   for (const a of ADDONS) {
     assert.ok(a.name && a.description.length > 40 && a.version && a.license && a.homepage.startsWith("https://"));
     assert.ok(a.capabilities.length > 0);
@@ -86,6 +86,7 @@ test("the catalog: openEMS, Xyce and Yosys, each with a licence, capabilities an
     }
   }
   assert.ok(ADDONS.find((a) => a.id === "openems")!.archives["win32-x64"], "openEMS is offered on Windows too");
+  assert.deepEqual(Object.keys(ADDONS.find((a) => a.id === "pcell-runtime")!.archives).sort(), ["darwin-arm64", "linux-x64", "win32-x64"], "the PCell runtime on every desktop platform");
   assert.equal(ADDON_CATALOG.release, "addons-v1");
 });
 
@@ -232,7 +233,7 @@ test("openEMS and Xyce are found as their variable, else the add-on, else PATH",
     assert.equal(x.available, true);
     assert.equal(x.command, join(root, "xyce", "bin", "Xyce"));
     assert.match(x.version ?? "", /7\.9\.0-test/);
-    const st = listAddons({ root, platform: "linux-x64" }).filter((s) => s.id !== "yosys");
+    const st = listAddons({ root, platform: "linux-x64" }).filter((s) => s.id === "openems" || s.id === "xyce");
     assert.deepEqual(st.map((s) => [s.id, s.installed, s.source]), [["openems", true, "addon"], ["xyce", true, "addon"]]);
   });
   await withEnv({ LATCHWORKS_ADDONS: root, LATCHWORKS_OPENEMS: own, PATH: "/nonexistent" }, () => {
@@ -258,7 +259,7 @@ test("cli addons: list (and --json), install of an unpublished add-on says so, a
     const j = JSON.parse((await runCli(["addons", "list", "--json"])).stdout);
     assert.equal(j.release, "addons-v1");
     assert.equal(j.dir, root);
-    assert.deepEqual(j.addons.map((a: { id: string }) => a.id), ["openems", "xyce", "yosys"]);
+    assert.deepEqual(j.addons.map((a: { id: string }) => a.id), ["openems", "xyce", "yosys", "pcell-runtime"]);
     const st = JSON.parse((await runCli(["addons", "status", "xyce", "--json"])).stdout);
     assert.deepEqual(st.addons.map((a: { id: string }) => a.id), ["xyce"]);
     if (ADDONS.every((a) => Object.values(a.archives).every((x) => x!.sha256 === null))) {
