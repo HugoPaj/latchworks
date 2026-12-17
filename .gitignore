@@ -2,6 +2,8 @@ node_modules
 .cache/
 results/
 *.raw
+# The Python package reads these ngspice files in its tests.
+!python/tests/fixtures/*.raw
 app/src-tauri/resources
 app/src-tauri/target/
 app/src-tauri/gen/
