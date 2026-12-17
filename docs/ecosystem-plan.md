@@ -211,7 +211,8 @@ What was built:
   - Results: SKY130 lays out all 28 devices clean, and `nfet_01v8`, `res_high_po` and
     `cap_mim_m3_1` simulate.
 
-The official index is prepared, not published (no repository was created). It holds
+The official index is published (2026-12-17) as https://github.com/HugoPaj/latchworks-plugins, the
+three PDKs pinned at 7c57aea; its check workflow passes and installs all four plug-ins. It holds
 `marketplace.json`, `sources.json`, `scripts/pin.mjs` (which writes the index and computes the
 hashes Latchworks checks), `plugins/xyce/`, a README, `.github/CODEOWNERS` (HugoPaj), and
 `.github/workflows/check.yml` (`pin.mjs --check`, `plugin check` and `plugin test` on every entry,
