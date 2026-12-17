@@ -269,6 +269,9 @@ export interface PdkSource {
   subset?: { from: string; to: string; structures: string[]; sha256?: string; also?: string[] }[];
 }
 
+/** The engines a package may draw PCells with (docs/pdk-package-format.md, PCells). */
+export const PCELL_ENGINES = ["klayout-python"] as const;
+
 /**
  * A foundry PCell library the package installs (`sources`) and draws devices with
  * (docs/pdk-package-format.md, PCells). `engine` "klayout-python": Python with KLayout's `klayout`

@@ -7,7 +7,7 @@
 import { SHUTTLE_TEMPLATES } from "./digital-flow.ts";
 import { evalExpr } from "./expr.ts";
 import { isLayer, LAYER } from "./layout-types.ts";
-import type { Pdk } from "./pdk.ts";
+import { PCELL_ENGINES, type Pdk } from "./pdk.ts";
 import { validateCustomPdk } from "./pdk-migrate.ts";
 import { symbolProblems } from "./model/pdk-symbol.ts";
 import { SIGNOFF_CHECKS, signoffChecks } from "./signoff-checks.ts";
@@ -287,6 +287,28 @@ function checkLayout(p: Record<string, any>, f: Findings) {
     if (!isGds(d.gds)) f.error(`layout.derived[${i}].gds`, "A derived layer needs \"gds\": [layer, datatype].", "Give two whole numbers.");
   });
 
+  // Foundry PCell libraries (docs/pdk-package-format.md, PCells).
+  const libs = isObj(L.pcellLibraries) ? Object.keys(L.pcellLibraries) : [];
+  if (L.pcellLibraries !== undefined && !isObj(L.pcellLibraries)) f.error("layout.pcellLibraries", "pcellLibraries must be an object of libraries by name.", `Write it as ${DOCS} describes (PCells), or leave it out.`);
+  for (const [name, lib] of entries(L.pcellLibraries)) {
+    const at = `layout.pcellLibraries${pathKey(name)}`;
+    if (!isObj(lib)) {
+      f.error(at, `The PCell library ${name} must be an object.`, "Give its engine, paths, import and version.");
+      continue;
+    }
+    if (!(PCELL_ENGINES as readonly unknown[]).includes(lib.engine)) f.error(`${at}.engine`, `"${String(lib.engine)}" is not a PCell engine.`, `Use one of: ${PCELL_ENGINES.join(", ")}.`);
+    const paths = list(lib.paths);
+    if (!paths.length) f.error(`${at}.paths`, `${name} names no folder to import it from.`, "List its Python folders, below the package's tech folder, in paths.");
+    paths.forEach((x, i) => {
+      if (!isStr(x) || /^([\\/]|[A-Za-z]:)/.test(x) || x.split(/[\\/]/).includes("..")) f.error(`${at}.paths[${i}]`, `A library folder must be a path below the tech folder (got ${JSON.stringify(x)}).`, "Give a relative path without .., as setup installs it under tech/.");
+    });
+    if (!isStr(lib.import) || !/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(lib.import)) f.error(`${at}.import`, `${name} needs the Python module to import (got ${JSON.stringify(lib.import)}).`, "Give the module's dotted name, e.g. sg13g2_pycell_lib.");
+    if (lib.init !== undefined && (!isStr(lib.init) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(lib.init))) f.error(`${at}.init`, `${name}'s init must name a function of the module.`, "Give the function's name, or leave init out.");
+    if (!isStr(lib.version)) f.error(`${at}.version`, `${name} has no version.`, "Give the library's version (the commits it was installed from): a cell drawn by another version is kept with a note.");
+    if (lib.technology !== undefined && !isStr(lib.technology)) f.error(`${at}.technology`, `${name}'s technology must be a name.`, "Give the KLayout technology it registers under, or leave it out.");
+    for (const [k, v] of entries(lib.env)) if (typeof v !== "string") f.error(`${at}.env${pathKey(k)}`, `The variable ${k} must be text.`, "Give it as a string.");
+  }
+
   // Devices as drawn.
   for (const [id, d] of entries(L.devices)) {
     const at = `layout.devices${pathKey(id)}`;
@@ -310,6 +332,7 @@ function checkLayout(p: Record<string, any>, f: Findings) {
     if (d.foundryFindings !== undefined && d.cell === undefined) f.warn(`${at}.foundryFindings`, `${id} records findings inside its foundry cell but is not drawn as one.`, "Give the device its cell, or remove foundryFindings.");
     const params = isObj(dev.params) ? Object.keys(dev.params) : [];
     for (const k of Object.keys(isObj(d.signoffExcept) ? d.signoffExcept : {})) f.ref(`${at}.signoffExcept${pathKey(k)}`, k, params, `a parameter of ${id}`);
+    if (d.pcell !== undefined) checkDevicePcell(`${at}.pcell`, id, d, dev, params, libs, f);
   }
 
   // Foundry cells.
@@ -489,6 +512,35 @@ function checkLayout(p: Record<string, any>, f: Findings) {
   for (const k of Object.keys(isObj(L.em) && isObj(L.em.layers) ? L.em.layers : {})) named(`layout.em.layers${pathKey(k)}`, k);
 }
 
+/** A device drawn by a foundry PCell (`layout.devices.<id>.pcell`): its library, parameters and pins. */
+function checkDevicePcell(at: string, id: string, d: Record<string, any>, dev: Record<string, any>, params: string[], libs: string[], f: Findings) {
+  const pc = d.pcell;
+  if (!isObj(pc)) return f.error(at, `${id}'s pcell must be an object.`, "Give its engine, library, cell, params and pins.");
+  if (d.cell !== undefined) f.error(at, `${id} is both a fixed foundry cell and a PCell.`, "Keep one of cell and pcell.");
+  if (!(PCELL_ENGINES as readonly unknown[]).includes(pc.engine)) f.error(`${at}.engine`, `"${String(pc.engine)}" is not a PCell engine.`, `Use one of: ${PCELL_ENGINES.join(", ")}.`);
+  f.ref(`${at}.library`, pc.library, libs, "a PCell library (a key of layout.pcellLibraries)");
+  if (!isStr(pc.cell)) f.error(`${at}.cell`, `${id} names no PCell.`, "Give the PCell's name in its library.");
+  if (!isObj(pc.params) || !Object.keys(pc.params).length) f.error(`${at}.params`, `${id} passes no parameters to its PCell.`, "Map the PCell's parameters to the device's, e.g. \"w\": \"{w}u\".");
+  for (const [k, v] of entries(pc.params)) {
+    if (!["string", "number", "boolean"].includes(typeof v)) f.error(`${at}.params${pathKey(k)}`, `The parameter ${k} must be text, a number or true/false.`, "Give a value, or a template such as \"{w}u\".");
+    else if (typeof v === "string") for (const m of v.matchAll(/\{([^{}]*)\}/g)) f.ref(`${at}.params${pathKey(k)}`, m[1], params, `a parameter of ${id}`);
+  }
+  const pins = list(dev.pins).filter(isObj);
+  if (!isObj(pc.pins)) f.error(`${at}.pins`, `${id} does not say which of the PCell's terminals is which pin.`, "Map each device pin to the PCell's terminal name, e.g. \"p\": \"PLUS0\".");
+  else {
+    for (const k of Object.keys(pc.pins)) f.ref(`${at}.pins${pathKey(k)}`, k, pins.map((x) => x.name).filter(isStr), `a pin of ${id}`);
+    for (const pin of pins) {
+      if (!isStr(pin.name) || pin.role === "substrate" || pin.role === "bulk") continue;
+      if (!isStr(pc.pins[pin.name])) f.error(`${at}.pins`, `${id}'s pin ${pin.name} has no PCell terminal.`, `Add "${pin.name}": the terminal's name in the PCell.`);
+    }
+  }
+  if (pc.upright !== undefined && typeof pc.upright !== "boolean") f.error(`${at}.upright`, "upright must be true or false.", "Set it to true to keep the cell from being turned, or leave it out.");
+  for (const [k, v] of entries(pc.keepout)) {
+    if (!isLayer(k)) f.error(`${at}.keepout${pathKey(k)}`, `"${k}" is not a layout layer.`, "Key the clearance by a layout layer name.");
+    if (!isNum(v) || v < 0) f.error(`${at}.keepout${pathKey(k)}`, `The clearance on ${k} must be a number of nm, 0 or more.`, "Give it in nm.");
+  }
+}
+
 function checkXschem(p: Record<string, any>, f: Findings) {
   if (!isObj(p.xschem)) return;
   const ids = deviceIds(p);
@@ -527,6 +579,7 @@ export function pdkFileReferences(pdk: Pdk): PdkFileReference[] {
     walk(t, `layout.signoff${pathKey(tool)}`, "tech", "tech");
   }
   for (const [id, c] of entries(L.cells)) if (isObj(c)) add(`layout.cells${pathKey(id)}.file`, "tech", c.file);
+  for (const [name, lib] of entries(L.pcellLibraries)) list(isObj(lib) ? lib.paths : []).forEach((x, i) => add(`layout.pcellLibraries${pathKey(name)}.paths[${i}]`, "tech", x));
   if (isObj(L.lvsBlackBox)) add("layout.lvsBlackBox.lef", "tech", L.lvsBlackBox.lef);
   if (isObj(L.padRing)) {
     add("layout.padRing.netlist", "tech", L.padRing.netlist);
