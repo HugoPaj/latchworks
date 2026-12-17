@@ -24,7 +24,8 @@ export const viewActions = {
       // The foundry PCells its devices name, from the backend first (the generator cannot run Python
       // here); asked again on each Generate, once.
       const fetching = pcellsFetched ? null : fetchPcellsFor(cell);
-      if (fetching) return fetching.then(() => viewActions.generateFromSchematic(true));
+      // Only for the cell it was asked for: another opened meanwhile is left alone.
+      if (fetching) return fetching.then(() => (useApp.getState().cellId === cell.id ? viewActions.generateFromSchematic(true) : undefined));
       // The generator always brings the supply and ground nets the devices use out as pins.
       const layout = generateFor(cell);
       const blocks = layout.refs?.length ?? 0;

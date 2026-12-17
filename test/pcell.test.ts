@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -16,7 +16,7 @@ import { diffLayoutAgainstSource, updateLayoutFromSource } from "../core/layout-
 import { readGds, writeGds } from "../core/gds.ts";
 import { loadPdk } from "../core/pdk-node.ts";
 import { clearPcells, PCELL_RECORD_FORMAT, pcellFilesOf, pcellRecordNote, pcellRecordProblems, pcellRequest, registerPcellEngine, renderPcellParams, type PcellEngine, type PcellRecord } from "../core/pcell.ts";
-import { pcellCacheDir, pcellsForApp, readProjectPcells, resetPcellRuntime, writeProjectPcells } from "../core/pcell-node.ts";
+import { pcellCacheDir, pcellRuntimeCacheDir, pcellsForApp, pcellsReport, readProjectPcells, resetPcellRuntime, writeProjectPcells } from "../core/pcell-node.ts";
 import { toCircuit, type Circuit } from "../core/model/circuit.ts";
 import { inverterCell } from "../app/src/model/examples.ts";
 import { chain } from "./signoff-circuits.ts";
@@ -219,6 +219,21 @@ test("a project's pcells/ is never read or written through a link, and only pcel
     assert.throws(() => writeProjectPcells(a, pdk.id, [layout]), /not a folder.*Make it a folder/);
     assert.deepEqual(readdirSync(outside), []);
     assert.match(readProjectPcells(a, pdk).join("\n"), /not a folder/);
+    // Also when the folder it leads to already holds the very cells: refused, not taken as saved.
+    const real = join(root, "real");
+    assert.deepEqual(writeProjectPcells(real, pdk.id, [layout]), [file]);
+    rmSync(join(a, "pcells"));
+    symlinkSync(join(real, "pcells"), join(a, "pcells"));
+    assert.throws(() => writeProjectPcells(a, pdk.id, [layout]), /not a folder/);
+    assert.deepEqual(pcellsReport(pdk, a).cells, [], "the report lists nothing through the link");
+    // A dangling link and a file: the same refusal and note, never a crash.
+    for (const make of [() => symlinkSync(join(root, "nowhere"), join(a, "pcells")), () => writeFileSync(join(a, "pcells"), "x")]) {
+      rmSync(join(a, "pcells"), { force: true });
+      make();
+      assert.throws(() => writeProjectPcells(a, pdk.id, [layout]), /not a folder/);
+      assert.match(readProjectPcells(a, pdk).join("\n"), /not a folder/);
+      assert.deepEqual(pcellsReport(pdk, a).cells, []);
+    }
 
     // A cell's GDS a link to a file outside: replaced by the cell, the outside file untouched.
     const b = join(root, "b");
@@ -251,29 +266,48 @@ test("a project's pcells/ is never read or written through a link, and only pcel
   }
 });
 
-test("the cache is the runtime's own: a cell another runtime drew, or one with no runtime, is not served", () => {
+test("the cache is the runtime's own: a cell another runtime drew, or one with no runtime, is not served", { skip: process.platform === "win32" ? "the stand-in runtime is a shell script" : false }, () => {
   const root = mkdtempSync(join(tmpdir(), "latchworks-pcell-cache-"));
   const saved = { cache: process.env.LATCHWORKS_CACHE, python: process.env.LATCHWORKS_PYTHON };
+  const plant = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    const base = join(dir, capturedRecord.file.slice("pcells/".length).replace(/\.gds$/, ""));
+    writeFileSync(`${base}.gds`, capturedGds);
+    writeFileSync(`${base}.json`, JSON.stringify(capturedRecord));
+  };
+  const served = () => {
+    clearPcells();
+    return pcellsForApp(pdk, { files: [capturedRecord.file] }).cells.length === 1;
+  };
   try {
     process.env.LATCHWORKS_CACHE = root;
-    process.env.LATCHWORKS_PYTHON = join(root, "no-python");
-    resetPcellRuntime();
-    // A valid cell where the cache kept it before it was kept per runtime, and in some runtime's folder.
-    for (const dir of [pcellCacheDir(pdk.id), join(pcellCacheDir(pdk.id), "0123456789ab")]) {
-      mkdirSync(dir, { recursive: true });
-      const base = join(dir, capturedRecord.file.slice("pcells/".length).replace(/\.gds$/, ""));
-      writeFileSync(`${base}.gds`, capturedGds);
-      writeFileSync(`${base}.json`, JSON.stringify(capturedRecord));
-    }
     registerPcellEngine(pdk.id, standIn);
     const layout = generateLayoutFromCell(besideInverter(), { pdk }, ON);
     assert.deepEqual(pcellFilesOf(layout), [capturedRecord.file]);
-    clearPcells();
-    const ans = pcellsForApp(pdk, { files: [capturedRecord.file] });
-    assert.deepEqual(ans.cells, []);
-    assert.equal(ans.failed.length, 1);
-    // Saving a layout that places it, with nothing in memory: nothing from that cache is copied in.
+    // Where the cache kept cells before it was kept per runtime, and in another runtime's folder.
+    plant(pcellCacheDir(pdk.id));
+    plant(join(pcellCacheDir(pdk.id), "0123456789ab"));
+
+    // No runtime: nothing is served from the cache, and nothing from it is saved into a project.
+    process.env.LATCHWORKS_PYTHON = join(root, "no-python");
+    resetPcellRuntime();
+    assert.equal(pcellRuntimeCacheDir(pdk.id), null);
+    assert.equal(served(), false);
     assert.deepEqual(writeProjectPcells(join(root, "project"), pdk.id, [layout]), []);
+
+    // A runtime (a stand-in that answers the probe): the other folders are still not its own.
+    const py = join(root, "python");
+    writeFileSync(py, `#!/bin/sh\ncat >/dev/null\necho '{"ok":true,"python":"3.12.0","klayout":"0.30.14"}'\n`);
+    chmodSync(py, 0o755);
+    process.env.LATCHWORKS_PYTHON = py;
+    resetPcellRuntime();
+    const own = pcellRuntimeCacheDir(pdk.id);
+    assert.ok(own && !["", "0123456789ab"].includes(own.slice(pcellCacheDir(pdk.id).length + 1)), own ?? "no runtime");
+    assert.equal(served(), false);
+    // Its own folder is.
+    plant(own);
+    assert.equal(served(), true);
+    assert.deepEqual(writeProjectPcells(join(root, "project"), pdk.id, [layout]), [capturedRecord.file]);
   } finally {
     for (const [k, v] of [["LATCHWORKS_CACHE", saved.cache], ["LATCHWORKS_PYTHON", saved.python]] as const) {
       if (v === undefined) delete process.env[k];

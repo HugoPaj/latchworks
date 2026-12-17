@@ -7,7 +7,7 @@
 // another version of it, which would draw other geometry on another computer.
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -39,9 +39,7 @@ function driverFile(): string {
   const file = join(dir, `driver-${sha256(PCELL_DRIVER_PY).slice(0, 12)}.py`);
   if (!existsSync(file)) {
     mkdirSync(dir, { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, PCELL_DRIVER_PY);
-    renameSync(tmp, file);
+    writeAtomic(file, PCELL_DRIVER_PY);
   }
   return file;
 }
@@ -143,6 +141,24 @@ function runtimeCacheDir(pdkId: string, rt: { program: string; python: string; k
   return join(pcellCacheDir(pdkId), sha256(`${rt.program}\n${rt.python}\n${rt.klayout}\n${sha256(PCELL_DRIVER_PY)}`).slice(0, 12));
 }
 
+/** What is at `path` itself (a link is not followed); null when nothing is. */
+function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+/** Whether a project's pcells/ is a real folder (false when absent); throws `notFolder` when it is a link or a file. */
+function pcellsFolder(dir: string, notFolder: () => Error): boolean {
+  const st = lstatOrNull(dir);
+  if (!st) return false;
+  if (!st.isDirectory()) throw notFolder();
+  return true;
+}
+
 /** Plain files only: a link (which may lead out of the folder) is never read or written through. */
 function isPlainFile(path: string): boolean {
   try {
@@ -154,13 +170,20 @@ function isPlainFile(path: string): boolean {
 
 /** Writes a file by a temporary one renamed into place (a link at `path` is replaced, never followed). */
 function writeAtomic(path: string, data: string | Uint8Array): void {
-  const tmp = `${path}.${process.pid}.tmp`;
+  // A fresh name, created exclusively: a link already there is never written through.
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmp, data);
+    writeFileSync(tmp, data, { flag: "wx" });
     renameSync(tmp, path);
   } finally {
     rmSync(tmp, { force: true });
   }
+}
+
+/** The cache folder of the runtime found here, or null when there is none (tests). */
+export function pcellRuntimeCacheDir(pdkId: string): string | null {
+  const rt = findPcellRuntime();
+  return rt.ok ? runtimeCacheDir(pdkId, rt) : null;
 }
 
 function readCached(pdkId: string, file: string): { record: PcellRecord; bytes: Uint8Array } | null {
@@ -248,8 +271,9 @@ export function enablePcells(pdk: Pdk & { dataDir?: string }): void {
  */
 export function readProjectPcells(projectDir: string, pdk: Pdk): string[] {
   const dir = join(projectDir, PCELL_DIR);
-  if (!existsSync(dir)) return [];
-  if (!lstatSync(dir).isDirectory()) return [`${PCELL_DIR}/ is not a folder (a link or a file), so its cells are not used. Make it a folder and regenerate the layout.`];
+  const st = lstatOrNull(dir);
+  if (!st) return [];
+  if (!st.isDirectory()) return [`${PCELL_DIR}/ is not a folder (a link or a file), so its cells are not used. Make it a folder and regenerate the layout.`];
   const notes: string[] = [];
   for (const name of readdirSync(dir).filter((n) => /^[A-Za-z0-9_]+-[0-9a-f]{12}\.json$/.test(n)).sort()) {
     const json = join(dir, name);
@@ -293,6 +317,8 @@ export function writeProjectPcells(projectDir: string, pdkId: string, layouts: L
   const files = [...new Set(layouts.flatMap(pcellFilesOf))].filter((f) => PCELL_FILE.test(f));
   const written: string[] = [];
   const dir = join(projectDir, PCELL_DIR);
+  // Checked before anything in it is read: a link would be read and written through.
+  if (files.length) pcellsFolder(dir, () => new Error(`${PCELL_DIR}/ in ${projectDir} is not a folder (a link or a file). Make it a folder, then save again.`));
   for (const file of files) {
     let record = pcellRecordOf(pdkId, file);
     let bytes = foundryGdsBytes(pdkId, file);
@@ -306,7 +332,6 @@ export function writeProjectPcells(projectDir: string, pdkId: string, layouts: L
     const json = gds.replace(/\.gds$/, ".json");
     const text = JSON.stringify(record, null, 2) + "\n";
     if (isPlainFile(gds) && isPlainFile(json) && sha256(readFileSync(gds)) === record.sha256 && readFileSync(json, "utf8") === text) continue;
-    if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error(`${PCELL_DIR}/ in ${projectDir} is not a folder (a link or a file). Make it a folder, then save again.`);
     mkdirSync(dir, { recursive: true });
     writeAtomic(gds, bytes);
     writeAtomic(json, text);
@@ -338,8 +363,9 @@ export function pcellsReport(pdk: Pdk & { dataDir?: string }, projectDir?: strin
     : { found: false, reason: rt ? rt.reason : `the ${pdk.id} package names no foundry PCells`, fix: rt ? "Install the PCell runtime add-on (Help → Add-ons, or cli addons install pcell-runtime), or set LATCHWORKS_PYTHON to a Python with klayout." : "Nothing to do: its devices are drawn by Latchworks." };
   const cells: PcellsReport["cells"] = [];
   const dir = projectDir ? join(projectDir, PCELL_DIR) : null;
-  if (dir && existsSync(dir)) {
-    for (const name of readdirSync(dir).filter((n) => /\.gds$/.test(n)).sort()) {
+  // Only what readProjectPcells read: a real folder, plain files, cell names.
+  if (dir && lstatOrNull(dir)?.isDirectory()) {
+    for (const name of readdirSync(dir).filter((n) => PCELL_FILE.test(`${PCELL_DIR}/${n}`) && isPlainFile(join(dir, n))).sort()) {
       const rec = pcellRecordOf(pdk.id, `${PCELL_DIR}/${name}`);
       if (!rec) continue;
       const note = pcellRecordNote(pdk, rec);

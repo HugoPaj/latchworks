@@ -139,7 +139,8 @@ export const layoutXlActions = {
       const { circuit, cell, pdk } = eco();
       // The PCell cells a resized or added device needs, from the backend first, as Generate does.
       const fetching = pcellsFetched ? null : fetchPcellsFor(cell, currentLayout());
-      if (fetching) return fetching.then(() => layoutXlActions.updateFromSource(opts, true));
+      // Only for the cell it was asked for: another opened meanwhile is left alone.
+      if (fetching) return fetching.then(() => (derived()?.cell.id === cell.id ? layoutXlActions.updateFromSource(opts, true) : undefined));
       let summary: EcoSummary | null = null;
       const done = applyEdit((layout) => {
         const r = updateLayoutFromSource(circuit, layout, { pdk }, { ...generateOptionsFor(cell), ...opts });
