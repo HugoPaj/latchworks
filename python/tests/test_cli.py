@@ -103,3 +103,10 @@ def test_a_program_path_with_a_space(monkeypatch, tmp_path):
     exe.write_text("")
     monkeypatch.setenv("LATCHWORKS_CLI", str(exe))
     assert _cli.find_cli() == [str(exe), "cli"]
+
+
+def test_windows_command_line_words(monkeypatch):
+    """On Windows the words keep their backslashes and lose their quotes."""
+    monkeypatch.setattr(_cli.os, "name", "nt")
+    line = r'"C:\Program Files\Python\python.exe" "C:\Users\First Last\cli.py" --x'
+    assert _cli._split(line) == [r"C:\Program Files\Python\python.exe", r"C:\Users\First Last\cli.py", "--x"]

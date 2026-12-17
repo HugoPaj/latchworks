@@ -55,11 +55,19 @@ def _checkout_cli(start: Path) -> Path | None:
     return None
 
 
+def _split(value: str) -> list[str]:
+    """A command line as its words. On Windows backslashes are kept (paths), and the quotes round
+    a word, which `shlex` keeps there, are taken off."""
+    if os.name != "nt":
+        return shlex.split(value)
+    return [w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "\"'" else w for w in shlex.split(value, posix=False)]
+
+
 def _command_of(value: str) -> list[str]:
     """LATCHWORKS_CLI as a command: a command line that takes the CLI's arguments, or a single
     program (the app, whose `cli` is added; the MCP executable, likewise; a `cli.ts`, run by node)."""
     # A path to a program, spaces and all ("C:\\Users\\First Last\\...\\latchworks.exe").
-    parts = [value] if Path(value).is_file() else shlex.split(value, posix=os.name != "nt")
+    parts = [value] if Path(value).is_file() else _split(value)
     if len(parts) != 1:
         return parts
     p = parts[0]
