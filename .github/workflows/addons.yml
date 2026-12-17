@@ -8,6 +8,9 @@ name: Add-ons
 #   xyce-<platform>.tar.gz      Xyce, serial, for harmonic balance and .LIN: tools/addons/build-xyce.sh
 #   yosys-wasm-any.tar.gz       Yosys compiled to WebAssembly (YoWASP's @yowasp/yosys at a pinned
 #                               release), one archive for every computer: tools/addons/pack-yosys-wasm.sh
+#   pcell-runtime-<platform>.tar.gz  CPython (python-build-standalone) with KLayout's Python module,
+#                               both pinned, which draws the foundry PCells a package names:
+#                               tools/addons/build-pcell-runtime.sh
 # Each archive holds `<id>/tool.json` (how to start it), the program and its libraries, MANIFEST
 # (sources, commits, each file's SHA-256) and LICENSE. Each build runs its smoke deck, then the
 # packed copy is installed through the app's own installer (core/addons-node.ts, a local
@@ -23,7 +26,7 @@ on:
       parts:
         description: Which add-ons to build
         type: choice
-        options: [all, openems, xyce, yosys]
+        options: [all, openems, xyce, yosys, pcell-runtime]
         default: all
       publish:
         description: Upload the archives to the prerelease (only when it has none yet)
@@ -176,13 +179,55 @@ jobs:
           path: yosys-wasm-any.tar.gz
           if-no-files-found: error
 
+  pcell-runtime:
+    name: PCell runtime for ${{ matrix.platform }}
+    if: inputs.parts == 'all' || inputs.parts == 'pcell-runtime'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: darwin-arm64, os: macos-15 }
+          - { platform: darwin-x64, os: macos-13 }
+          - { platform: win32-x64, os: windows-2022 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The pinned interpreter (checked against its SHA-256) and KLayout's wheel; a smoke PCell.
+      - name: Pack
+        run: bash tools/addons/build-pcell-runtime.sh "$RUNNER_TEMP/pcell-work" pack ${{ matrix.platform }}
+      - name: Archive
+        run: |
+          COPYFILE_DISABLE=1 tar -C pack -czf "pcell-runtime-${{ matrix.platform }}.tar.gz" pcell-runtime
+          ls -l pcell-runtime-*.tar.gz
+      # The app's installer on the archive; then IHP's library and the sign-off programs, and IHP's
+      # resistors drawn by IHP's PCell through the installed runtime alone, through every deck.
+      - name: Install with the app's installer and draw IHP's PCells with it
+        run: |
+          addons=$(mktemp -d)
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons install pcell-runtime --archive "pcell-runtime-${{ matrix.platform }}.tar.gz"
+          LATCHWORKS_ADDONS="$addons" node tools/cli.ts addons status pcell-runtime
+          node tools/setup.ts ihp-sg13g2 --skip-engine --skip-yosys --skip-avt
+          LATCHWORKS_ADDONS="$addons" LATCHWORKS_PCELL_REQUIRED=1 node --test test/pcell-engine.test.ts test/pcell.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcell-runtime-${{ matrix.platform }}
+          path: pcell-runtime-*.tar.gz
+          if-no-files-found: error
+
   # Only when every build passed: a release is never added to afterwards (a new build goes into
   # addons-v2), so publishing with one platform's archive missing would leave that platform without
   # the add-on until the next release.
   publish:
     name: Publish to the prerelease
     if: ${{ inputs.publish && inputs.parts == 'all' }}
-    needs: [openems, xyce, yosys]
+    needs: [openems, xyce, yosys, pcell-runtime]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -202,12 +247,12 @@ jobs:
             exit 1
           fi
           # Every archive core/addons.json names, or nothing is published.
-          for f in yosys-wasm-any openems-linux-x64 openems-darwin-arm64 openems-win32-x64 xyce-linux-x64 xyce-darwin-arm64; do
+          for f in yosys-wasm-any openems-linux-x64 openems-darwin-arm64 openems-win32-x64 xyce-linux-x64 xyce-darwin-arm64 pcell-runtime-linux-x64 pcell-runtime-darwin-arm64 pcell-runtime-darwin-x64 pcell-runtime-win32-x64; do
             test -s "dist/$f.tar.gz" || { echo "dist/$f.tar.gz is missing: build it again before publishing." >&2; exit 1; }
           done
           gh release create "$ADDONS_RELEASE" dist/*.tar.gz --prerelease --target "$GITHUB_SHA" \
-            --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION, Yosys WebAssembly)" \
-            --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later), Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION) and Yosys compiled to WebAssembly (ISC, YoWASP's @yowasp/yosys, https://codeberg.org/YoWASP/yosys). Each archive's MANIFEST lists its sources. Not an app release."
+            --title "Latchworks add-ons (openEMS ${OPENEMS_COMMIT:0:7}, Xyce $XYCE_VERSION, Yosys WebAssembly, PCell runtime)" \
+            --notes "On-demand programs the Latchworks app installs when asked, built by .github/workflows/addons.yml at $GITHUB_SHA: openEMS (GPL-3.0-or-later, https://github.com/thliebig/openEMS/tree/$OPENEMS_COMMIT, with CSXCAD $CSXCAD_COMMIT and fparser $FPARSER_COMMIT, LGPL-3.0-or-later), Xyce $XYCE_VERSION serial (GPL-3.0-or-later, https://github.com/Xyce/Xyce/tree/Release-$XYCE_VERSION) Yosys compiled to WebAssembly (ISC, YoWASP's @yowasp/yosys, https://codeberg.org/YoWASP/yosys) and the PCell runtime (CPython from python-build-standalone, PSF, with KLayout's Python module, GPL-3.0-or-later, https://www.klayout.de). Each archive's MANIFEST lists its sources. Not an app release."
       - name: The pins for core/addons.json
         run: |
           for f in dist/*.tar.gz; do
