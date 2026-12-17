@@ -48,6 +48,7 @@ import { capArrayOrder, capArrayProblem, capArrayShape, mimArrayUnits } from "./
 import { bipolarUnit, capacitorUnit, diffResistorUnit, diodeUnit, wellResistorUnit, junctionDiodeUnit, mimUnit, mosVaractorUnit, pairVaractorUnit, resistorUnit, schottkyUnit, serpentineResistorUnit, slotResistorUnit } from "./layout-passives.ts";
 
 import { foundryUnit } from "./layout-foundry-place.ts";
+import { pcellFallbackNote, pcellLayoutCell, resolvePcell } from "./pcell.ts";
 import { inductorUnit } from "./layout-inductor.ts";
 import { addSupplyPins, devicesNets, supplyNets } from "./layout-supply-pins.ts";
 import { runAntennaCheck, runDrc, type DrcViolation } from "./layout-drc.ts";
@@ -70,6 +71,12 @@ export function wiringOf(opts: Pick<GenerateOptions, "route" | "wiring">): Wirin
 export type PinEdge = "N" | "S" | "E" | "W";
 
 export interface GenerateOptions {
+  /**
+   * Draw the devices the package names a foundry PCell for with that PCell (the default, when a
+   * Python with KLayout's module is found or the project keeps the cell); false draws them all
+   * with Latchworks' own generator.
+   */
+  pcells?: boolean;
   /**
    * Dummy fingers at both ends of every MOS strip: real transistor fingers with gate, source,
    * drain and bulk on the bulk net (LVS compares them as dummies).
@@ -480,11 +487,21 @@ export function buildUnits(circuit: Circuit, env: LayoutEnv, opts: GenerateOptio
       notes.push(`${inst.id}: ${legs} legs of ${(lNm / legs / 1000).toFixed(3)} µm would be shorter than the body is wide; it is drawn straight. Use fewer legs.`);
       legs = 0;
     }
+    // The foundry's own PCell, when the package names one and it can be drawn here; else ours, and said why.
+    let pcellChild: LayoutCell | null = null;
+    const pc = !cellId && opts.pcells !== false ? resolvePcell(pdk, dev.id, p) : null;
+    if (pc && "record" in pc) {
+      try {
+        pcellChild = pcellLayoutCell(pdk, dev, pc.record, p);
+      } catch (e) {
+        notes.push(pcellFallbackNote(inst.id, dev, pdk, { note: (e as Error).message }));
+      }
+    } else if (pc) notes.push(pcellFallbackNote(inst.id, dev, pdk, pc));
     const list: Unit[] = [];
     for (let k = 0; k < m; k++) {
       const unitId = inst.id;
       const devLayout = pdk.layout?.devices?.[dev.id];
-      if (cellId) list.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, cellId, m));
+      if (cellId || pcellChild) list.push(foundryUnit(pdk, rules, k ? `${inst.id}_${k + 1}` : inst.id, inst.id, dev, nets, pcellChild ?? cellId!, m));
       else if (dev.kind === "resistor" && diffBody?.layer === "NWELL") list.push(wellResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.tieGap ?? 0));
       else if (dev.kind === "resistor" && diffBody) list.push(diffResistorUnit(rules, unitId, dev, nets, wNm, lNm, p, diffBody, devLayout?.contactGap ?? 0, devLayout?.tieGap ?? 0));
       // A long one stands upright, so a resistor split into segments in series packs side by side.

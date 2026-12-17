@@ -269,6 +269,51 @@ export interface PdkSource {
   subset?: { from: string; to: string; structures: string[]; sha256?: string; also?: string[] }[];
 }
 
+/**
+ * A foundry PCell library the package installs (`sources`) and draws devices with
+ * (docs/pdk-package-format.md, PCells). `engine` "klayout-python": Python with KLayout's `klayout`
+ * module imports `import` (after `init()` when given) with `paths` first on `sys.path`; the import
+ * registers the library under its name (and `technology`, when the library is bound to one).
+ */
+export interface PdkPcellLibrary {
+  engine: "klayout-python";
+  /** Folders below the installed tech folder put first on Python's path. */
+  paths: string[];
+  /** The Python package that registers the library when imported. */
+  import: string;
+  /** A function of that package to call after the import, when the import alone registers nothing. */
+  init?: string;
+  /** The KLayout technology the library is bound to (IHP's `sg13g2`), set on the layout it draws into. */
+  technology?: string;
+  /** What is installed (the upstream commits), recorded with every cell it draws. */
+  version: string;
+  /** Environment variables the library reads, set when not already set. */
+  env?: Record<string, string>;
+  /** What the library is, for messages ("IHP sg13g2_pycell_lib"). */
+  label?: string;
+}
+
+/**
+ * A device drawn by a foundry PCell (`layout.devices.<id>.pcell`). `params` are the PCell's own,
+ * with `{name}` standing for the instance's value of the device parameter `name` (`"{w}u"` gives
+ * the string "0.5u"; a template that is exactly `"{w}"` gives the number). `pins` names, for each
+ * device pin, the PCell's terminal it is (the PCell's pin shapes carry their terminal's name); a
+ * substrate or bulk pin left out gets a tie beside the cell.
+ */
+export interface PdkDevicePcell {
+  engine: "klayout-python";
+  /** A key of `layout.pcellLibraries`. */
+  library: string;
+  /** The PCell's name in the library. */
+  cell: string;
+  params: Record<string, string | number | boolean>;
+  pins: Record<string, string>;
+  /** Clearance (nm) other shapes keep from the cell per layout layer; by default the layer's spacing. */
+  keepout?: Record<string, number>;
+  /** Why the cell may not be turned a quarter (its decks measure it along its own axes). */
+  upright?: string;
+}
+
 /** One mask layer of the PDK: its own name and its GDS numbers. */
 export interface PdkMaskLayer {
   /** The PDK's name for the layer ("li1", "Metal1"), shown beside the generic one. */
@@ -520,6 +565,13 @@ export interface PdkDeviceLayout {
    * generating it. Each of its multiplier copies is one placement of the cell.
    */
   cell?: string;
+  /**
+   * Lay the device out with the foundry's own PCell (`core/pcell.ts`), when a Python with
+   * KLayout's module is found: each multiplier copy is one placement of the cell the PCell draws
+   * at the instance's parameters, placed as a fixed foundry cell. Without the runtime, or when
+   * the PCell fails, the generator draws the device itself and says why.
+   */
+  pcell?: PdkDevicePcell;
   /**
    * `-rd` variables the KLayout LVS deck needs to compare this device (GF180MCU's
    * `{ "poly_res": "2k" }`): for a process option the deck extracts one value of per run.
@@ -982,6 +1034,8 @@ export interface PdkLayout {
   devices?: Record<string, PdkDeviceLayout>;
   /** Fixed foundry cells by id (bipolars, I/O pads, seal rings), placed as the foundry drew them. */
   cells?: Record<string, PdkFoundryCell>;
+  /** The foundry's PCell libraries, by the name the library registers (`SG13_dev`), that devices' `pcell` draw with. */
+  pcellLibraries?: Record<string, PdkPcellLibrary>;
   /**
    * Foundry cells that Magic/Netgen sign-off LVS compares as closed boxes (`core/signoff.ts`):
    * `lef` is the foundry's LEF of them under the installed tech folder (`cells/...`), read as

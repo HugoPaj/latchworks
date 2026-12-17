@@ -258,6 +258,13 @@ export interface LayoutFoundry {
    * port on a macro input a digital input pad).
    */
   macro?: { contentHash: string; cdl: string; powerNet: string; groundNet: string; pinDirections?: Record<string, "input" | "output" | "inout"> };
+  /**
+   * A cell a foundry PCell drew for this placement (`core/pcell.ts`): `file` is then the
+   * project's `pcells/<device>-<key>.gds`. `params` are the device's own parameters it was drawn
+   * at (w, l in µm), which extraction gives the device.
+   */
+  pcell?: { library: string; cell: string; key: string; libraryVersion: string };
+  params?: Record<string, number>;
 }
 
 /** One box on a GDS layer the layout model does not draw (see `LayoutCell.extraGds`). */
