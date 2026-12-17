@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readGds } from "../core/gds.ts";
+import { foundryGdsBytes, provideFoundryGds } from "../core/foundry-cells.ts";
+import { readGds, writeGds } from "../core/gds.ts";
 import { klayoutLayerProperties, lypEntries } from "../core/klayout-lyp.ts";
 import { exportGds, generateLayoutFromCell } from "../core/layout.ts";
 import { toCircuit } from "../core/model/circuit.ts";
@@ -17,6 +18,12 @@ const TEMPLATES = ["miller_opamp", "bandgap", "rf_lc_vco"];
 for (const id of listPdkIds().filter((p) => ["sky130", "gf180mcu", "ihp-sg13g2"].includes(p))) {
   test(`[${id}] the .lyp names every layer the GDS export writes, once, with its package name`, () => {
     const pdk = loadPdk(id);
+    // Without the package's data installed (CI), each foundry cell stands in as an empty structure
+    // of its name: the test reads only what the export draws itself.
+    const absent = new Map<string, Set<string>>();
+    for (const c of Object.values(pdk.layout!.cells ?? {}))
+      if (c.file && c.structure && !c.drawn && !foundryGdsBytes(id, c.file)) absent.set(c.file, (absent.get(c.file) ?? new Set()).add(c.structure));
+    for (const [file, names] of absent) provideFoundryGds(id, file, writeGds({ name: "stand_in", userUnit: 0.001, dbUnit: 1e-9, cells: [...names].map((name) => ({ name })) }));
     const entries = lypEntries(pdk);
     const pairs = new Set(entries.map((e) => `${e.layer}/${e.datatype}`));
     assert.equal(pairs.size, entries.length, "one entry per GDS pair");

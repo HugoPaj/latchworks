@@ -9,6 +9,7 @@
 // so this runs without `npm run setup`. test/librelane-engine.test.ts runs the decks on it.
 
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ import { runCli, writeProjectDir } from "../tools/cli.ts";
 import { createMcpServer, handleJsonRpc, type McpServer } from "../tools/mcp-server.ts";
 import { newProject } from "../tools/mcp-core.ts";
 
-const FIX = new URL("./fixtures/librelane/", import.meta.url).pathname;
+const FIX = fileURLToPath(new URL("./fixtures/librelane/", import.meta.url));
 const RUN = join(FIX, "counter/runs/t1");
 const PNL = readFileSync(join(RUN, "final/pnl/counter.pnl.v"), "utf8");
 const CELLS = parseCdlSubckts(readFileSync(join(FIX, "sky130_fd_sc_hd-pins.cdl"), "utf8"));

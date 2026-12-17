@@ -13,6 +13,7 @@
 // Skipped without the programs or the installed decks; LATCHWORKS_SIGNOFF_REQUIRED=1 fails instead.
 
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,7 @@ import { memoryFs, runMagicScript } from "../core/tcl-magic.ts";
 const required = !!process.env.LATCHWORKS_SIGNOFF_REQUIRED;
 const dir = mkdtempSync(join(tmpdir(), "latchworks-ways-out-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // A KLayout with its layout view: LATCHWORKS_KLAYOUT, else `klayout` on PATH (not the bundled strmrun).
 const klayoutProgram = (() => {

@@ -10,6 +10,7 @@
 // LATCHWORKS_LIBRELANE_REQUIRED=1 fail instead.
 
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,7 @@ import { parseLef } from "../core/macro-char.ts";
 import { runCli, writeProjectDir } from "../tools/cli.ts";
 import { newProject } from "../tools/mcp-core.ts";
 
-const FIX = new URL("./fixtures/librelane/counter/", import.meta.url).pathname;
+const FIX = fileURLToPath(new URL("./fixtures/librelane/counter/", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "latchworks-librelane-engine-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 

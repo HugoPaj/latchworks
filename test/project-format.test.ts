@@ -5,6 +5,7 @@
 // Also the version pins (core/version-pins.ts) through the CLI's `pins` and MCP `pin_versions`.
 
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +30,7 @@ import { readProjectDir, runCli } from "../tools/cli.ts";
 import { checkSummary, FIXTURES_DIR } from "../tools/format-fixtures.ts";
 import { createMcpServer, handleJsonRpc, type JsonRpcMessage, type McpServer } from "../tools/mcp-server.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const temps: string[] = [];
 const tempDir = () => {
   const d = mkdtempSync(join(tmpdir(), "lw-format-"));
