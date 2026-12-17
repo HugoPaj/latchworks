@@ -89,6 +89,7 @@ node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <na
 node tools/cli.ts plugin check <pluginDir> [--json]
 node tools/cli.ts plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
 node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
+node tools/cli.ts pcells  <projectDir> [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 node tools/cli.ts import-macro <projectDir> (--dir <macroDir> | --librelane <runDir>) [--cell name] [--ground net] [--save] [--json]
 node tools/cli.ts harden  <projectDir> [--verilog file.v] [--top name] [--sdc file.sdc] [--clock MHz] [--util 0.55] [--max-layer MET4] [--no-eco] [--isolate-ground [--dnwell-tie net] [--ground net]] [--xspice] [--sdf] [--out dir] [--save] [--json]
@@ -935,7 +936,8 @@ places one), and our generator otherwise and whenever the PCell cannot be drawn,
 (`resolvePcell` in `core/pcell.ts`, pure: `pcellRequest` renders the parameters and the key,
 `registerPcellEngine`, `pcellRecordOf`, `pcellFilesOf`). `core/pcell-node.ts` finds the runtime
 (`findPcellRuntime`: LATCHWORKS_PYTHON, the `pcell-runtime` add-on, PATH, each importing `klayout`),
-runs `core/pcell-driver.ts` (JSON on stdin and stdout) and caches each cell in `<cache>/pcells/<pdk>/`;
+runs `core/pcell-driver.ts` (JSON on stdin and stdout) and caches each cell in `<cache>/pcells/<pdk>/<runtime>/`
+(one folder per Python, KLayout and driver, checked before a hit: the key leaves the runtime out);
 a project keeps them as `pcells/<device>-<key>.gds` and `.json` (`writeProjectPcells` before
 project.json, `readProjectPcells` on read, in `tools/cli.ts` and the dev backend), so it signs off
 without Python. The app fetches them from its backend before generating (`Backend.pcells`,

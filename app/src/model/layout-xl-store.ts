@@ -27,7 +27,7 @@ import { layoutCoreOrSelf, wrapsCore } from "../../../core/layout-core.ts";
 import { layoutCircuit } from "../../../core/model/circuit.ts";
 import type { Cell } from "../../../core/model/types.ts";
 import { actions, currentCell, derived, useApp } from "../store.ts";
-import { applyEdit, currentLayout, fail, generateOptionsFor, layoutActions, placedCellId, useLayout } from "./layout-store.ts";
+import { applyEdit, currentLayout, fail, fetchPcellsFor, generateOptionsFor, layoutActions, placedCellId, useLayout } from "./layout-store.ts";
 
 interface LayoutXlState {
   /** The inspector panel is shown (Q). */
@@ -134,9 +134,12 @@ export const layoutXlActions = {
    * blocks placed beside it and routed, removed ones taken out, resized ones redrawn where they
    * stand, rewired ones joined to their new nets. Hand edits elsewhere stay.
    */
-  updateFromSource(opts: { removeOrphans?: boolean } = {}) {
+  updateFromSource(opts: { removeOrphans?: boolean } = {}, pcellsFetched = false): void | Promise<void> {
     try {
       const { circuit, cell, pdk } = eco();
+      // The PCell cells a resized or added device needs, from the backend first, as Generate does.
+      const fetching = pcellsFetched ? null : fetchPcellsFor(cell, currentLayout());
+      if (fetching) return fetching.then(() => layoutXlActions.updateFromSource(opts, true));
       let summary: EcoSummary | null = null;
       const done = applyEdit((layout) => {
         const r = updateLayoutFromSource(circuit, layout, { pdk }, { ...generateOptionsFor(cell), ...opts });

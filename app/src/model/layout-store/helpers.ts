@@ -215,9 +215,12 @@ export function generateOptionsFor(cell: Cell, extraPorts: string[] = []): Gener
  * (core/pcell.ts), so `generateFor` places them; one it cannot get is drawn by Latchworks, with a
  * note. Null when there is nothing to fetch, so generating stays synchronous. Never rejects.
  */
-export function fetchPcellsFor(cell: Cell): Promise<void> | null {
+export function fetchPcellsFor(cell: Cell, layout?: LayoutCell | null): Promise<void> | null {
   const d = derived();
-  if (!get().gen.pcells || !d || !Object.keys(d.env.pdk.layout?.pcellLibraries ?? {}).length) return null;
+  // Asked when Foundry PCells is on, or when the layout being updated already places one (the
+  // update keeps drawing its devices by their PCell).
+  const placesPcell = !!layout && (layout.refs ?? []).some((r) => layout.library?.[r.cell]?.foundry?.pcell);
+  if (!(get().gen.pcells || placesPcell) || !d || !Object.keys(d.env.pdk.layout?.pcellLibraries ?? {}).length) return null;
   const circuit = layoutCircuit(cell, d.env).circuit;
   forgetPcellFailures(d.env.pdk.id);
   if (!pcellsToFetch(d.env.pdk, circuit)) return null;

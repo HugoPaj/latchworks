@@ -6,8 +6,8 @@
 #
 #   tools/addons/build-pcell-runtime.sh <work dir> <pack dir> [platform]
 #
-# platform: linux-x64, darwin-arm64, darwin-x64 or win32-x64 (default: this computer's). The pack
-# is laid out as
+# platform: linux-x64, darwin-arm64 or win32-x64, the platforms the app and its sign-off programs
+# are built for (default: this computer's). The pack is laid out as
 #
 #   pcell-runtime/python/        CPython (bin/python3; python.exe on Windows) with klayout installed
 #   pcell-runtime/tool.json      how the app starts it (core/addons.ts, app/src-tauri/src/addons.rs)
@@ -32,18 +32,16 @@ if [ -z "$platform" ]; then
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=linux-x64 ;;
     Darwin-arm64) platform=darwin-arm64 ;;
-    Darwin-x86_64) platform=darwin-x64 ;;
     MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) platform=win32-x64 ;;
-    *) echo "No PCell runtime for $(uname -sm): it is packed for linux-x64, darwin-arm64, darwin-x64 and win32-x64." >&2; exit 2 ;;
+    *) echo "No PCell runtime for $(uname -sm): it is packed for linux-x64, darwin-arm64 and win32-x64." >&2; exit 2 ;;
   esac
 fi
 # The interpreters of python-build-standalone $PBS_RELEASE, pinned by the release's SHA256SUMS.
 case "$platform" in
   linux-x64) triple=x86_64-unknown-linux-gnu; sha=c8032747c8e44ce0164236fa70a6b767a43ef778dc51b99bd18f25984f8cba3b ;;
   darwin-arm64) triple=aarch64-apple-darwin; sha=5dfd4d81ad8ea0407e6153ed998a5fba332275c60ece81c6db2b58e443de60b9 ;;
-  darwin-x64) triple=x86_64-apple-darwin; sha=ea29fd1b174daf71ff0b3d14e7a36f8afc3ded2a2b086d1d39b8a4ee95dada24 ;;
   win32-x64) triple=x86_64-pc-windows-msvc; sha=088964802ba013b6e4d727a0841b0c8328108e629d52b2f5a6ba8813074d3694 ;;
-  *) echo "Unknown platform $platform: use linux-x64, darwin-arm64, darwin-x64 or win32-x64." >&2; exit 2 ;;
+  *) echo "Unknown platform $platform: use linux-x64, darwin-arm64 or win32-x64." >&2; exit 2 ;;
 esac
 if [ "$PBS_RELEASE" != 20250106 ] || [ "$PYTHON_VERSION" != 3.12.8 ]; then
   echo "The interpreters' SHA-256 are pinned for python-build-standalone 20250106 (CPython 3.12.8): pin the new release's here first." >&2

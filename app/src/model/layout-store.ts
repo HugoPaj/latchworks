@@ -35,7 +35,7 @@ export {
 } from "./layout-store/state.ts";
 export { canRedo, canUndo, currentLayout, hydrateLayouts, loadFoundryCells, placedMacroPrechecksOf, resetLayoutStore, syncLayoutsFromProject, withSupplyPins } from "./layout-store/project-sync.ts";
 export { extractPex, layoutExtraction, liveAnalysis, requestAnalysis } from "./layout-store/worker-sync.ts";
-export { applyEdit, fail, generateOptionsFor, layerAndNetAt, markedNets, placedCellId, postLayoutPrep, schematicCircuit, selectedItems, selectedRefIds } from "./layout-store/helpers.ts";
+export { applyEdit, fail, fetchPcellsFor, generateOptionsFor, layerAndNetAt, markedNets, placedCellId, postLayoutPrep, schematicCircuit, selectedItems, selectedRefIds } from "./layout-store/helpers.ts";
 
 export const layoutActions = {
   ...viewActions,

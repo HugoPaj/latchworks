@@ -8,12 +8,12 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import type { Pdk } from "./pdk.ts";
 import { PCELL_DRIVER_PY } from "./pcell-driver.ts";
-import { devicePcell, PCELL_ADDON, PCELL_DIR, pcellFilesOf, pcellRecordNote, pcellRecordOf, pcellRecordProblems, pcellRequest, providePcell, registerPcellEngine, resolvePcell, type PcellEngine, type PcellRecord, type PcellRequest } from "./pcell.ts";
+import { devicePcell, PCELL_ADDON, PCELL_DIR, PCELL_FILE, pcellFilesOf, pcellRecordNote, pcellRecordOf, pcellRecordProblems, pcellRequest, providePcell, registerPcellEngine, resolvePcell, type PcellEngine, type PcellRecord, type PcellRequest } from "./pcell.ts";
 import { foundryGdsBytes } from "./foundry-cells.ts";
 import { addonLaunch } from "./addons-node.ts";
 import type { LayoutCell } from "./layout-types.ts";
@@ -129,67 +129,106 @@ export function findPcellRuntime(): PcellRuntime {
   return found;
 }
 
-/** Where drawn cells are kept between runs: <cache>/pcells/<pdk>/<device>-<key>.gds and .json. */
+/** Where drawn cells are kept between runs: <cache>/pcells/<pdk>/<runtime>/<device>-<key>.gds and .json. */
 export function pcellCacheDir(pdkId: string): string {
   return join(cacheRoot(), "pcells", pdkId);
 }
 
-function readCached(pdkId: string, file: string): { record: PcellRecord; bytes: Uint8Array } | null {
-  const base = join(pcellCacheDir(pdkId), file.slice(PCELL_DIR.length + 1).replace(/\.gds$/, ""));
+/**
+ * The cache folder of the cells this runtime draws. The key leaves the runtime out (a project's
+ * cells stay valid on another computer), so the cache is kept per runtime and driver: a cell another
+ * KLayout drew is never handed out as this one's.
+ */
+function runtimeCacheDir(pdkId: string, rt: { program: string; python: string; klayout: string }): string {
+  return join(pcellCacheDir(pdkId), sha256(`${rt.program}\n${rt.python}\n${rt.klayout}\n${sha256(PCELL_DRIVER_PY)}`).slice(0, 12));
+}
+
+/** Plain files only: a link (which may lead out of the folder) is never read or written through. */
+function isPlainFile(path: string): boolean {
   try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Writes a file by a temporary one renamed into place (a link at `path` is replaced, never followed). */
+function writeAtomic(path: string, data: string | Uint8Array): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, data);
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function readCached(pdkId: string, file: string): { record: PcellRecord; bytes: Uint8Array } | null {
+  if (!PCELL_FILE.test(file)) return null;
+  const rt = findPcellRuntime();
+  if (!rt.ok) return null;
+  const base = join(runtimeCacheDir(pdkId, rt), file.slice(PCELL_DIR.length + 1).replace(/\.gds$/, ""));
+  try {
+    if (!isPlainFile(`${base}.gds`) || !isPlainFile(`${base}.json`)) return null;
     const bytes = new Uint8Array(readFileSync(`${base}.gds`));
     const record = JSON.parse(readFileSync(`${base}.json`, "utf8"));
-    if (pcellRecordProblems(record, sha256(bytes)).length || record.file !== file) return null;
+    if (pcellRecordProblems(record, sha256(bytes)).length || record.file !== file || record.pdk?.id !== pdkId) return null;
     return { record, bytes };
   } catch {
     return null;
   }
 }
 
-/** Draws one cell with the runtime, or reads it from the cache. */
+/** Draws one cell with the runtime, or reads it from this runtime's cache. */
 function drawPcell(pdk: Pdk & { dataDir?: string }, req: PcellRequest): { record: PcellRecord; bytes: Uint8Array } | { error: string; missingRuntime?: boolean } {
-  const cached = readCached(pdk.id, req.file);
-  if (cached) return cached;
   const found = devicePcell(pdk, req.device);
   if (!found) return { error: `the ${pdk.id} package names no PCell for ${req.device}` };
+  if (!PCELL_FILE.test(req.file)) return { error: `${req.file} is not a ${PCELL_DIR}/<device>-<key>.gds name` };
   const lib = found.library;
   const tech = pdk.dataDir ? join(pdk.dataDir, "tech") : null;
   const paths = (lib.paths ?? []).map((p) => (tech ? resolve(tech, p) : p));
   if (!tech || !paths.length || !paths.every((p) => existsSync(p))) return { error: `${lib.label ?? req.library} is not installed; run \`npm run setup ${pdk.id}\` (or reinstall the PDK in the app)` };
   const rt = findPcellRuntime();
   if (!rt.ok) return { error: rt.reason, missingRuntime: true };
-  const dir = pcellCacheDir(pdk.id);
+  const cached = readCached(pdk.id, req.file);
+  if (cached) return cached;
+  const dir = runtimeCacheDir(pdk.id, rt);
   mkdirSync(dir, { recursive: true });
   const base = join(dir, req.file.slice(PCELL_DIR.length + 1).replace(/\.gds$/, ""));
   const out = `${base}.${process.pid}.gds`;
-  const reply = runDriver(rt, { paths, import: lib.import, init: lib.init ?? "", library: req.library, technology: lib.technology ?? "", cell: req.cell, params: req.params, structure: req.structure, out, env: lib.env ?? {} });
-  if (!reply.ok || !reply.bbox || !existsSync(out)) return { error: reply.error ?? "the PCell wrote no GDS" };
-  const bytes = new Uint8Array(readFileSync(out));
-  const record: PcellRecord = {
-    format: "latchworks.pcell/1",
-    pdk: { id: pdk.id, version: pdk.version },
-    device: req.device,
-    engine: "klayout-python",
-    library: req.library,
-    libraryVersion: req.libraryVersion,
-    cell: req.cell,
-    params: req.params,
-    key: req.key,
-    file: req.file,
-    structure: req.structure,
-    sha256: sha256(bytes),
-    python: reply.python ?? rt.python,
-    klayout: reply.klayout ?? rt.klayout,
-    bbox: reply.bbox,
-    layers: reply.layers ?? [],
-    pins: reply.pins ?? [],
-    ...(reply.texts?.length ? { texts: reply.texts } : {}),
-  };
-  const problems = pcellRecordProblems(record, record.sha256);
-  if (problems.length) return { error: `the PCell's answer is unusable: ${problems.join("; ")}` };
-  renameSync(out, `${base}.gds`);
-  writeFileSync(`${base}.json`, JSON.stringify(record, null, 2) + "\n");
-  return { record, bytes };
+  try {
+    const reply = runDriver(rt, { paths, import: lib.import, init: lib.init ?? "", library: req.library, technology: lib.technology ?? "", cell: req.cell, params: req.params, structure: req.structure, out, env: lib.env ?? {} });
+    if (!reply.ok || !reply.bbox || !isPlainFile(out)) return { error: reply.error ?? "the PCell wrote no GDS" };
+    const bytes = new Uint8Array(readFileSync(out));
+    const record: PcellRecord = {
+      format: "latchworks.pcell/1",
+      pdk: { id: pdk.id, version: pdk.version },
+      device: req.device,
+      engine: "klayout-python",
+      library: req.library,
+      libraryVersion: req.libraryVersion,
+      cell: req.cell,
+      params: req.params,
+      key: req.key,
+      file: req.file,
+      structure: req.structure,
+      sha256: sha256(bytes),
+      python: reply.python ?? rt.python,
+      klayout: reply.klayout ?? rt.klayout,
+      bbox: reply.bbox,
+      layers: reply.layers ?? [],
+      pins: reply.pins ?? [],
+      ...(reply.texts?.length ? { texts: reply.texts } : {}),
+    };
+    const problems = pcellRecordProblems(record, record.sha256);
+    if (problems.length) return { error: `the PCell's answer is unusable: ${problems.join("; ")}` };
+    // The record last: a cache entry is used only when both files are there and agree.
+    renameSync(out, `${base}.gds`);
+    writeAtomic(`${base}.json`, JSON.stringify(record, null, 2) + "\n");
+    return { record, bytes };
+  } finally {
+    rmSync(out, { force: true });
+  }
 }
 
 const engineFor = new Map<string, PcellEngine>();
@@ -210,17 +249,23 @@ export function enablePcells(pdk: Pdk & { dataDir?: string }): void {
 export function readProjectPcells(projectDir: string, pdk: Pdk): string[] {
   const dir = join(projectDir, PCELL_DIR);
   if (!existsSync(dir)) return [];
+  if (!lstatSync(dir).isDirectory()) return [`${PCELL_DIR}/ is not a folder (a link or a file), so its cells are not used. Make it a folder and regenerate the layout.`];
   const notes: string[] = [];
   for (const name of readdirSync(dir).filter((n) => /^[A-Za-z0-9_]+-[0-9a-f]{12}\.json$/.test(n)).sort()) {
+    const json = join(dir, name);
     const gds = join(dir, name.replace(/\.json$/, ".gds"));
+    if (!isPlainFile(json)) {
+      notes.push(`${PCELL_DIR}/${name} is not a plain file (a link?), so its cell is not used. Regenerate the layout to draw it again.`);
+      continue;
+    }
     let record: unknown;
     try {
-      record = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      record = JSON.parse(readFileSync(json, "utf8"));
     } catch {
       notes.push(`${PCELL_DIR}/${name} is not JSON, so its cell is not used. Regenerate the layout to draw it again.`);
       continue;
     }
-    if (!existsSync(gds)) {
+    if (!isPlainFile(gds)) {
       notes.push(`${PCELL_DIR}/${name} has no GDS beside it. Regenerate the layout to draw it again.`);
       continue;
     }
@@ -245,8 +290,9 @@ export function readProjectPcells(projectDir: string, pdk: Pdk): string[] {
  * lacks (its GDS and its record), from what this process drew or read. Returns the files written.
  */
 export function writeProjectPcells(projectDir: string, pdkId: string, layouts: LayoutCell[]): string[] {
-  const files = [...new Set(layouts.flatMap(pcellFilesOf))];
+  const files = [...new Set(layouts.flatMap(pcellFilesOf))].filter((f) => PCELL_FILE.test(f));
   const written: string[] = [];
+  const dir = join(projectDir, PCELL_DIR);
   for (const file of files) {
     let record = pcellRecordOf(pdkId, file);
     let bytes = foundryGdsBytes(pdkId, file);
@@ -259,10 +305,11 @@ export function writeProjectPcells(projectDir: string, pdkId: string, layouts: L
     const gds = join(projectDir, file);
     const json = gds.replace(/\.gds$/, ".json");
     const text = JSON.stringify(record, null, 2) + "\n";
-    if (existsSync(gds) && existsSync(json) && sha256(readFileSync(gds)) === record.sha256 && readFileSync(json, "utf8") === text) continue;
-    mkdirSync(join(projectDir, PCELL_DIR), { recursive: true });
-    writeFileSync(gds, bytes);
-    writeFileSync(json, text);
+    if (isPlainFile(gds) && isPlainFile(json) && sha256(readFileSync(gds)) === record.sha256 && readFileSync(json, "utf8") === text) continue;
+    if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error(`${PCELL_DIR}/ in ${projectDir} is not a folder (a link or a file). Make it a folder, then save again.`);
+    mkdirSync(dir, { recursive: true });
+    writeAtomic(gds, bytes);
+    writeAtomic(json, text);
     written.push(file);
   }
   return written;
@@ -334,6 +381,10 @@ export function pcellsForApp(pdk: Pdk & { dataDir?: string }, o: { dir?: string;
   }
   for (const file of o.files ?? []) {
     if (typeof file !== "string" || cells.has(file)) continue;
+    if (!PCELL_FILE.test(file)) {
+      failed.push({ file, error: `${file} is not a ${PCELL_DIR}/<device>-<key>.gds name` });
+      continue;
+    }
     const record = pcellRecordOf(pdk.id, file);
     const bytes = foundryGdsBytes(pdk.id, file);
     const hit = record && bytes ? { record, bytes } : readCached(pdk.id, file);

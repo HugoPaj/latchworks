@@ -220,6 +220,20 @@ test("foundry PCells: a library and each device's pcell name what exists", () =>
   p = fresh();
   p.layout.devices.rsil.pcell.pins.q = "X";
   flagged(p, "layout.devices.rsil.pcell.pins.q", "error", /not a pin of rsil/);
+  // A substrate pin may be left out, but one that is given names a terminal.
+  p = fresh();
+  p.layout.devices.rsil.pcell.pins.b = "";
+  flagged(p, "layout.devices.rsil.pcell.pins.b", "error", /names no PCell terminal/);
+  p = fresh();
+  p.layout.devices.rsil.pcell.pins.b = 3;
+  flagged(p, "layout.devices.rsil.pcell.pins.b", "error", /names no PCell terminal/);
+  // upright is the reason, as for a fixed cell (layout.cells.<id>.upright), not a switch.
+  p = fresh();
+  p.layout.devices.rsil.pcell.upright = "its decks measure it along its own axes";
+  assert.deepEqual(at(checkPdk(p).findings, "layout.devices.rsil.pcell.upright"), []);
+  p = fresh();
+  p.layout.devices.rsil.pcell.upright = true;
+  flagged(p, "layout.devices.rsil.pcell.upright", "error", /why the cell may not be turned/);
   p = fresh();
   p.layout.devices.rsil.pcell.keepout = { MET9: 100, MET1: -1 };
   flagged(p, "layout.devices.rsil.pcell.keepout.MET9", "error");

@@ -15,6 +15,8 @@ import { deriveRules, isLayer, METAL_STACK, newShapeId, paramsOf, type Box, type
 export const PCELL_RECORD_FORMAT = "latchworks.pcell/1";
 /** The project folder that keeps each cell a PCell drew (with its record beside it). */
 export const PCELL_DIR = "pcells";
+/** A cell's file in a project: `pcells/<device>-<key>.gds`, nothing else (no folder, no other name). */
+export const PCELL_FILE = /^pcells\/[A-Za-z0-9_]+-[0-9a-f]{12}\.gds$/;
 export const PCELL_ADDON = "pcell-runtime";
 
 type Nm4 = [number, number, number, number];
@@ -253,7 +255,7 @@ export function pcellRecordProblems(rec: unknown, bytesSha256?: string): string[
   const out: string[] = [];
   if (r.format !== PCELL_RECORD_FORMAT) out.push(`its format is ${JSON.stringify(r.format)}, not ${PCELL_RECORD_FORMAT}`);
   for (const k of ["device", "library", "libraryVersion", "cell", "key", "file", "structure", "sha256"] as const) if (typeof r[k] !== "string" || !r[k]) out.push(`it has no ${k}`);
-  if (typeof r.file === "string" && !new RegExp(`^${PCELL_DIR}/[A-Za-z0-9_]+-[0-9a-f]{12}\\.gds$`).test(r.file)) out.push(`its file ${JSON.stringify(r.file)} is not a ${PCELL_DIR}/<device>-<key>.gds name`);
+  if (typeof r.file === "string" && !PCELL_FILE.test(r.file)) out.push(`its file ${JSON.stringify(r.file)} is not a ${PCELL_DIR}/<device>-<key>.gds name`);
   if (!r.pdk || typeof r.pdk.id !== "string" || typeof r.pdk.version !== "string") out.push("it names no PDK");
   const box = (b: unknown) => Array.isArray(b) && b.length === 4 && b.every((v) => typeof v === "number" && Number.isFinite(v));
   const pair = (g: unknown) => Array.isArray(g) && g.length === 2 && g.every((v) => Number.isInteger(v) && v >= 0 && v < 65536);

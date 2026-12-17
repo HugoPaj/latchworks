@@ -838,7 +838,8 @@ How it runs:
   structure, writes it as GDS (no timestamps, no context) and answers with the Python and KLayout
   versions, the outline, the layers and the pin shapes.
 - **The key**: SHA-256 of the package, its version, the library and its version, the cell and the
-  rendered parameters. Cells are cached in `<cache>/pcells/<pdk>/`.
+  rendered parameters. Cells are cached in `<cache>/pcells/<pdk>/<runtime>/`, one folder per
+  Python, KLayout and driver.
 - **The project keeps each cell**: `pcells/<device>-<key>.gds` and its record `.json` (format
   `latchworks.pcell/1`: engine, library and version, Python and KLayout versions, parameters,
   SHA-256, outline, layers, pins), written when a layout that places it is saved. A project opens,
@@ -1360,8 +1361,9 @@ is left out of the export, and the app says which.
 - Foundry PCells: GF180MCU's `klayout_api_cells` draw no pins or labels, so its devices would need
   their pins picked from the geometry (not done); IHP's MOS and MIM PCells are not used (see
   [Foundry PCells](#foundry-pcells-pcelllibraries-devicesidpcell)). The desktop app does not run
-  PCells yet (it places the cells a project keeps; generating new ones takes the CLI's folder, the
-  MCP server or the browser build's backend).
+  PCells yet: it opens a saved layout that places them, but does not read `pcells/`, so its Generate
+  draws those devices itself and its GDS export and decks refuse such a layout; the CLI, the MCP
+  server and the browser build's backend draw, keep and sign them off.
 
 - IHP's `inductor2` and `inductor3` are offered from the PCell's w = 2 µm, but a coil whose inner
   diameter is too small for its crossings is not drawn (the generator says how large to make it);

@@ -86,7 +86,7 @@ test("the catalog: openEMS, Xyce, Yosys and the PCell runtime, each with a licen
     }
   }
   assert.ok(ADDONS.find((a) => a.id === "openems")!.archives["win32-x64"], "openEMS is offered on Windows too");
-  assert.deepEqual(Object.keys(ADDONS.find((a) => a.id === "pcell-runtime")!.archives).sort(), ["darwin-arm64", "darwin-x64", "linux-x64", "win32-x64"], "the PCell runtime on every desktop platform");
+  assert.deepEqual(Object.keys(ADDONS.find((a) => a.id === "pcell-runtime")!.archives).sort(), ["darwin-arm64", "linux-x64", "win32-x64"], "the PCell runtime on every desktop platform");
   assert.equal(ADDON_CATALOG.release, "addons-v1");
 });
 

@@ -61,7 +61,6 @@
       "archives": {
         "linux-x64": { "file": "pcell-runtime-linux-x64.tar.gz", "sha256": null, "size": null },
         "darwin-arm64": { "file": "pcell-runtime-darwin-arm64.tar.gz", "sha256": null, "size": null },
-        "darwin-x64": { "file": "pcell-runtime-darwin-x64.tar.gz", "sha256": null, "size": null },
         "win32-x64": { "file": "pcell-runtime-win32-x64.tar.gz", "sha256": null, "size": null }
       }
     }

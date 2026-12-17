@@ -528,13 +528,16 @@ function checkDevicePcell(at: string, id: string, d: Record<string, any>, dev: R
   const pins = list(dev.pins).filter(isObj);
   if (!isObj(pc.pins)) f.error(`${at}.pins`, `${id} does not say which of the PCell's terminals is which pin.`, "Map each device pin to the PCell's terminal name, e.g. \"p\": \"PLUS0\".");
   else {
-    for (const k of Object.keys(pc.pins)) f.ref(`${at}.pins${pathKey(k)}`, k, pins.map((x) => x.name).filter(isStr), `a pin of ${id}`);
+    for (const k of Object.keys(pc.pins)) {
+      f.ref(`${at}.pins${pathKey(k)}`, k, pins.map((x) => x.name).filter(isStr), `a pin of ${id}`);
+      if (!isStr(pc.pins[k])) f.error(`${at}.pins${pathKey(k)}`, `${id}'s pin ${k} names no PCell terminal.`, "Give the terminal's name in the PCell, or leave the pin out (a substrate or bulk pin may be left out).");
+    }
     for (const pin of pins) {
       if (!isStr(pin.name) || pin.role === "substrate" || pin.role === "bulk") continue;
       if (!isStr(pc.pins[pin.name])) f.error(`${at}.pins`, `${id}'s pin ${pin.name} has no PCell terminal.`, `Add "${pin.name}": the terminal's name in the PCell.`);
     }
   }
-  if (pc.upright !== undefined && typeof pc.upright !== "boolean") f.error(`${at}.upright`, "upright must be true or false.", "Set it to true to keep the cell from being turned, or leave it out.");
+  if (pc.upright !== undefined && !isStr(pc.upright)) f.error(`${at}.upright`, "upright must say why the cell may not be turned a quarter.", "Give the reason as text (its decks measure it along its own axes), or leave it out.");
   for (const [k, v] of entries(pc.keepout)) {
     if (!isLayer(k)) f.error(`${at}.keepout${pathKey(k)}`, `"${k}" is not a layout layer.`, "Key the clearance by a layout layer name.");
     if (!isNum(v) || v < 0) f.error(`${at}.keepout${pathKey(k)}`, `The clearance on ${k} must be a number of nm, 0 or more.`, "Give it in nm.");

@@ -28,7 +28,9 @@ import { chain } from "./signoff-circuits.ts";
 
 process.env.LATCHWORKS_SIGNOFF_CACHE = "0";
 
+// The runtime and IHP's library are required with either variable; the decks only with the sign-off one.
 const required = !!process.env.LATCHWORKS_PCELL_REQUIRED || !!process.env.LATCHWORKS_SIGNOFF_REQUIRED;
+const signoffRequired = !!process.env.LATCHWORKS_SIGNOFF_REQUIRED;
 const pdk = loadPdk("ihp-sg13g2");
 const DEVICES = Object.entries(pdk.layout?.devices ?? {}).filter(([, d]) => d.pcell).map(([id]) => id);
 const runtime = findPcellRuntime();
@@ -83,7 +85,7 @@ test(`IHP's PCell library draws ${DEVICES.join(", ")}, placed clean in the built
 
 for (const c of decks) {
   const absent = c.tools.filter((t) => !toolPath(t));
-  test(`${c.title}: ${DEVICES.join(", ")} drawn by IHP's PCell are clean alone and beside an inverter`, { skip: skip || (absent.length && !required ? `${absent.join(", ")} not installed` : false), timeout: 1_800_000 }, () => {
+  test(`${c.title}: ${DEVICES.join(", ")} drawn by IHP's PCell are clean alone and beside an inverter`, { skip: skip || (absent.length && !signoffRequired ? `${absent.join(", ")} not installed` : false), timeout: 1_800_000 }, () => {
     assert.ok(layouts.length, "the layouts were generated");
     for (const { name, circuit, layout } of layouts) {
       const job = buildSignoffJob(c.check, { pdk, layout, circuit });
@@ -96,7 +98,7 @@ for (const c of decks) {
 
 for (const c of decks.filter((d) => d.kind === "lvs")) {
   const absent = c.tools.filter((t) => !toolPath(t));
-  test(`${c.title}: a schematic resistor of another length than IHP's PCell drew fails`, { skip: skip || (absent.length && !required ? `${absent.join(", ")} not installed` : false), timeout: 900_000 }, () => {
+  test(`${c.title}: a schematic resistor of another length than IHP's PCell drew fails`, { skip: skip || (absent.length && !signoffRequired ? `${absent.join(", ")} not installed` : false), timeout: 900_000 }, () => {
     const drawn = layouts.find((l) => l.name === "beside an inverter");
     assert.ok(drawn, "the layouts were generated");
     const wrong = { ...drawn.circuit, instances: drawn.circuit.instances.map((i) => (i.device === "rsil" ? { ...i, params: { ...i.params, l: 7 } } : i)) };
@@ -108,7 +110,7 @@ for (const c of decks.filter((d) => d.kind === "lvs")) {
   });
 }
 
-test("the cells kept in a project's pcells/ place and sign off again with no Python", { skip: skip || (decks.some((c) => c.tools.some((t) => !toolPath(t))) && !required ? "a sign-off program is not installed" : false), timeout: 900_000 }, () => {
+test("the cells kept in a project's pcells/ place and sign off again with no Python", { skip: skip || (decks.some((c) => c.tools.some((t) => !toolPath(t))) && !signoffRequired ? "a sign-off program is not installed" : false), timeout: 900_000 }, () => {
   const drawn = layouts.find((l) => l.name === "beside an inverter");
   assert.ok(drawn, "the layouts were generated");
   const dir = mkdtempSync(join(tmpdir(), "latchworks-pcell-engine-"));

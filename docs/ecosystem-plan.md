@@ -334,8 +334,8 @@ The answer to "devices you did not even think of": the foundry's own generator d
   1. For the spike: the user's own Python with `klayout` installed.
   2. Then an optional **PCell runtime add-on**, installed like the others (`core/addons.json`,
      pinned by SHA-256): a relocatable Python (python-build-standalone) with a pinned `klayout`
-     wheel and whatever the PCell libraries import, for linux-x64, darwin-arm64, darwin-x64 and
-     win32-x64. The app offers it when a package names a PCell and none is found.
+     wheel and whatever the PCell libraries import, for linux-x64, darwin-arm64 and win32-x64
+     (the platforms the app and its sign-off programs are built for). The app offers it when a package names a PCell and none is found.
   3. Found as `LATCHWORKS_PYTHON`, else the add-on, else a Python on PATH that has `klayout`. The
      add-on comes before PATH: a system Python often lacks `klayout`, refuses `pip install`
      (externally managed), or has another `klayout` version, which would draw other geometry on
@@ -401,8 +401,8 @@ Done (2026-12-17):
 - Surfaces: CLI `pcells`, MCP `pcells` and `generate_and_verify_layout` `pcells` (parity table),
   the app's Generate options → Foundry PCells (the browser build, through the dev backend's `pcells`).
 - Add-on: `tools/addons/build-pcell-runtime.sh` (python-build-standalone 20250106, CPython 3.12.8,
-  pip `klayout` 0.30.14, all pinned) and its job in `addons.yml` for linux-x64, darwin-arm64,
-  darwin-x64 and win32-x64. In `core/addons.json` with null pins: not built, not published.
+  pip `klayout` 0.30.14, all pinned) and its job in `addons.yml` for linux-x64, darwin-arm64
+  and win32-x64. In `core/addons.json` with null pins: not built, not published.
 - Proof: `test/pcell-engine.test.ts` (in `npm run test:engine`). IHP's `rsil`, `rppd` and `rhigh` drawn
   by IHP's PCell, alone at m=2 and beside an inverter of ours, are clean in Magic DRC, KLayout DRC,
   Netgen LVS and KLayout LVS. A schematic of another length fails both LVS decks. The project's cells
@@ -415,8 +415,9 @@ Left out:
   top plate, so a riser from it would cross the top plate. Both stay ours.
 - GF180MCU's `klayout_api_cells`: they draw no pins or labels, so their terminals would have to be
   picked from the geometry. Not installed.
-- The desktop app: it places the cells a project keeps, but it neither draws new ones nor writes
-  `pcells/` on save (`PCELLS_NOT_IN_DESKTOP`). Next step: `latchworks-mcp --pcell` over stdin and
+- The desktop app: it opens a saved layout that places PCell cells, but it neither draws new ones,
+  reads `pcells/` (so Generate draws those devices itself, and GDS export and the decks refuse such a
+  layout), nor writes `pcells/` on save (`PCELLS_NOT_IN_DESKTOP`). Next step: `latchworks-mcp --pcell` over stdin and
   stdout, as `--harden` is run, from a Rust command beside `harden_digital`.
 - The add-on goes into a new release (`addons-v2`), with the catalog's `release` changed to match.
 
