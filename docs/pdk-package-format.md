@@ -38,6 +38,47 @@ into the installer (`resources/pdks/<id>/pdk.json`, `resources/pdk-data/<id>/mod
 `resources/pdk-data/<id>/plugins/<plugin>.osdi`), so the installed app needs no
 download and users never compile anything. The three packages add about 12 MB.
 
+## Starting a package from the foundry's files
+
+`pdk import` writes a first package from the files most open PDKs already ship:
+
+```
+node tools/cli.ts pdk import mypdk --lyt <pdk>/libs.tech/klayout/tech/<pdk>.lyt \
+  --symbols <pdk>/libs.tech/xschem/<lib>_pr --models <pdk>/libs.tech/ngspice/models --supply 1.2
+```
+
+(`latchworks cli pdk import …` in the installed app.) What it reads:
+
+- **KLayout's `.lyp`** (and the `.lyt` and `.map` beside it, or `--lyp`, `--map`): each layer's
+  name and GDS layer and datatype, and the grid. The layout layers (`DIFF`, `POLY`, `CONT`,
+  `MET1` …) are found from the technology's connectivity, bottom up, else from the layers' names.
+  Poly and the metals get their pin and label purposes.
+- **The xschem symbol folder**: one device per symbol of a device type (`nmos`, `pmos`,
+  `resistor`, `capacitor`, `inductor`, `diode`, `npn`, `pnp`). The device takes the template's
+  `model` as its id. Its pins and their roles come from the symbol (and the model's subcircuit),
+  its parameters from the template, and its `spice` line from the symbol's `format`. The symbol
+  is copied to `symbols/`, and the xschem export section is written.
+- **The SPICE model folder**: the corners come from the corner library (a file of `.lib` sections
+  such as `mos_tt`, `res_typ`, `bcs`, `wcs`) that reads the default NMOS's model. Every other
+  corner library a device needs becomes a model set. The files are copied to `data/models/`, so
+  the package simulates on its own once the compiled models it lists are built.
+
+It then says what it filled and what is left for you, and runs `pdk check` on the folder. Until
+you write what is left, the command exits 1:
+
+- the manifest's foundry, node, licence, upstream and summary;
+- `layout.rules` and `layout.unit`;
+- `layout.devices` (how each device is drawn) and `layout.signoff` (the decks);
+- each transistor's ratings (the core supply's maximum until you set them);
+- the temperature range (−40 to 125 °C until you set it);
+- the OSDI plug-ins of the models ngspice has not built in.
+
+Read each imported device before you use it. A symbol whose `format` is a Tcl expression gets a
+plain SPICE line with a note. Pins keep the foundry's names, so a resistor's may be `p`, `m`,
+`bn`. `--force` writes over a package already in the folder; a project folder is refused.
+`test/pdk-import.test.ts` imports IHP SG13G2's own files and lists every way the result differs
+from [`pdks/ihp-sg13g2`](../pdks/ihp-sg13g2/pdk.json).
+
 ## `pdk.json`, section by section
 
 SKY130 is the worked example. The complete file is [`pdks/sky130/pdk.json`](../pdks/sky130/pdk.json).

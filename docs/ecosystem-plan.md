@@ -307,6 +307,79 @@ download code in `tools/setup.ts`.
 Done when: importing IHP SG13G2's upstream layer and symbol files gives the layers and devices of
 our package, with the differences explained.
 
+Done 2026-12-17. `cli pdk import <packageDir> --lyt file.lyt --symbols dir --models dir
+[--supply V]` writes a package folder: `pdk.json`, `symbols/`, and the model files under
+`data/models/`.
+
+- Layers (`core/pdk-import-layers.ts`): the `.lyp`'s names and GDS numbers, the `.lyt`'s grid and
+  connectivity (the metal stack is read bottom up from it, else from the layers' names), and the
+  `.map`'s label purposes. Colours are read but not kept: the format has no field for them.
+- Devices (`core/pdk-import-devices.ts`): each xschem symbol of a device type becomes a device.
+  Its pins are the model's subcircuit ports where they are words, else the symbol's; roles go by
+  name, then by place. Its parameters come from the template, lengths in µm. Its SPICE line comes
+  from the symbol's `format`, and a Tcl format falls back to pins, model and parameters with a note.
+  The symbol is copied with its pins renamed to the device's.
+- Models: the corners come from the corner library that reads the default NMOS's model. Every
+  other corner library a device needs is a model set. The model types ngspice lacks are listed as
+  plug-ins to compile.
+- The xschem export section (symbol, attributes, corner code) is written too.
+- The report says what was filled and what is left: manifest, design rules, routing unit,
+  `layout.devices`, decks, ratings, temperature and compiled models. `pdk check` then runs on the
+  folder: exit 1 until those are written, exit 2 on bad usage.
+
+`test/pdk-import.test.ts` imports IHP-Open-PDK 266cbed6's own files
+(`test/fixtures/pdk-import/ihp-sg13g2`, Apache-2.0, each file's SHA-256 pinned). The result
+matches `pdks/ihp-sg13g2` on every layer by GDS number and name, and on every device by id, kind
+and pins. It also matches on the corners and the five model sets, and on the four transistors'
+SPICE lines. The differences are listed in the test, each with why:
+
+- Layers: GatPoly's label purpose (IHP has no GatPoly.text), the inductor marker's pin and label
+  purposes, and nSD, which the package leaves out.
+- Device pin names: IHP's numbered subcircuit ports, PLUS/MINUS, bn. The roles always agree.
+- Model sets: the ESD diodes' own set.
+- `inductor2`: upstream it is `inductor.sym`.
+- 19 devices IHP has and the package does not offer yet: RF transistors, MOM and RF MIM
+  capacitors, MOS capacitors, tap resistors, the isolation box and the Schottky diode.
+
+SKY130's and GF180MCU's `.lyp` and `.lyt` (open_pdks builds) were checked by hand while the layer
+reader was written. SKY130 gives the package's layers except the N-well's pin and label. On
+GF180MCU the metals get no pin purpose (the package uses the label layer as the pin), the MIM
+(FuseTop) is not found by name, and Metal6 and its via are mapped although the package does not
+use them. The hostile-input tables use both naming styles.
+
+Left out:
+
+- Magic tech files and LEF technology: no foundry asked.
+- Rules, decks and `layout.devices`: nothing in these files says how a device is drawn.
+- Monte Carlo lines, mismatch, measured noise, AVt and capacitance: `measure-*` fills the measured
+  ones once the package installs.
+- An MCP tool: the parity table says why. Importing is a one-off step before any project uses the
+  package, and the server works on one project with an installed package.
+- Symbols for devices with a terminal the symbol does not draw (IHP's resistors and the varactor,
+  whose substrate is the `body` attribute). These keep their kind's drawing, with a note.
+
+ciel, evaluated. ciel 3.3 is a Python CLI over open_pdks builds that are published as
+`.tar.zst` per library on GitHub releases (`fossi-foundation/ciel-releases`, or ChipFoundry's
+mirror). It enables one version per family under `PDK_ROOT`.
+
+- What it would replace: the download step of `tools/setup.ts` for SKY130 and GF180MCU. That step
+  already fetches ciel's own release tarballs (`sky130-2fdf40d5…/common.tar.zst` and the library
+  archives) by URL. It would also replace IHP's raw-file downloads, if a ciel build of the commit
+  we pin existed. ciel-releases has one IHP build, `ihp-sg13g2-ddb601a4` (April 2025: 332 MB of
+  common files, 0.2 MB of `sg13g2_pr`), and none at 266cbed6.
+- What we would lose:
+  - Setup would need Python with ciel's dependencies on every computer and in the bundle.
+    `npm run setup` and the app need only Node today.
+  - ciel does not check a download's hash: it trusts the release's tag. Ours pins each archive's
+    and file's SHA-256 (`sources.lock.json`, `subset[].sha256`).
+  - ciel installs whole libraries. We take a subset (the pad library cut to 13 cells, Brotli-packed
+    for the bundle).
+  - ciel's version is an open_pdks commit. We pin IHP at an IHP-Open-PDK commit of our choice.
+- Decision: do not adopt the tool. Keep reading ciel's release archives directly where they exist
+  (SKY130, GF180MCU), with our hashes. The two prechecks keep running ciel itself in their own
+  Python environments, as Tiny Tapeout and ChipFoundry do. Revisit if ciel publishes IHP builds at
+  the commits we pin, or adds published hashes.
+
 ### C3. Foundry PCells
 
 The answer to "devices you did not even think of": the foundry's own generator draws the device.

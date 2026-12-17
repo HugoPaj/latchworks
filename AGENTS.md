@@ -85,6 +85,7 @@ node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fa
 node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] [--via-fence] [--bend] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts pdk check <pdkId | packageDir> [--json]
+node tools/cli.ts pdk import <packageDir> [--lyt file.lyt] [--lyp file.lyp] [--map file.map] [--symbols dir] [--models dir] [--id id] [--name n] [--supply V] [--force] [--json]
 node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
 node tools/cli.ts plugin check <pluginDir> [--json]
 node tools/cli.ts plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
@@ -377,6 +378,28 @@ installed (`pdkFileReferences`; missing data is a warning to run `npm run setup`
 cells in their LEF and each harness frame against its template (`harnessFrameProblems`). Each
 finding has a severity, a JSON path, a message and a fix; exit 1 on any error. Tests:
 `test/pdk-check.test.ts`.
+
+`pdk import` starts a package from the foundry's own files (docs/pdk-package-format.md, Starting
+a package from the foundry's files). `core/pdk-import-layers.ts` (pure) reads KLayout's `.lyp`
+(`parseLyp`), `.lyt` (`parseLyt`: grid, connectivity, symbols) and the LEF/DEF `.map`
+(`parseLayerMap`), and `mapLayers` finds the layout layers from the connectivity bottom up, else
+by name. Poly and the metals get pin and label purposes. `core/pdk-import-devices.ts` (pure)
+reads xschem symbols (`readXschemDeviceSymbol`, `xschemAttrs`) and SPICE libraries
+(`parseSpiceLibrary`: `.lib` sections, includes, subcircuits, models; `cornerLibraries`,
+`compiledModelTypes`). `importDevices` makes a device per symbol of a device kind: pins from the
+subcircuit's ports, roles by name then place, parameters from the template in µm, the SPICE line
+from the format (a Tcl format falls back to pins, model and parameters), and the symbol renamed
+to the device's pins. `importPdk` (`core/pdk-import.ts`) assembles the package. Its corners come
+from the corner library that reads the default NMOS, model sets from the others, and an xschem
+section too. Its report lists what was filled and what is left (manifest, rules, unit,
+`layout.devices`, decks, ratings, compiled models). `runPdkImport` (`core/pdk-import-node.ts`)
+reads the files (the `.lyp` and `.map` beside a `.lyt`). It writes `pdk.json` last, after
+`symbols/` and `data/models/`, refuses a project folder or an existing package without
+`--force`, then runs `checkPdkPackage`: exit 1 until what is left is written, 2 on bad usage.
+No MCP tool: the parity table says why. Tests: `test/pdk-import.test.ts` (IHP-Open-PDK
+266cbed6's files in `test/fixtures/pdk-import/ihp-sg13g2`, SHA-256 pinned in `sources.json`,
+against `pdks/ihp-sg13g2`: every layer and device, each difference listed with why; hostile
+inputs for every parser; the CLI).
 
 Symbols in the package (docs/pdk-package-format.md, Symbols): a device's `symbol` names an entry of
 `Pdk.symbols`, read from `<package>/symbols/<name>.json` (`PdkSymbolDef`: shapes, pins, box, name and
