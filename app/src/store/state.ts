@@ -71,6 +71,7 @@ export type Modal =
   | "runs"
   | "gds-import"
   | "addons"
+  | "plugins"
   | "updates";
 
 export type WorkspaceId = "schematic" | "layout" | "digital";

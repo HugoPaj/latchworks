@@ -13,6 +13,8 @@ import { SERVER_NAME, SERVER_VERSION, PROTOCOLS, type Store, type McpServer, typ
 import { ensureAppLink, agentNameOf } from "./mcp-session.ts";
 import { TOOLS } from "./mcp-tools.ts";
 import { takeSaveNotices } from "./cli.ts";
+import { pluginSkills } from "../core/plugins-installed.ts";
+import { readFileSync } from "node:fs";
 import { badEnumArgs, badShapeArgs, canonicalEnums, misplacedArgHint, missingArgs, TOOL_SCHEMAS, unknownArgKeys, wrapLoneItems } from "./mcp-schemas.ts";
 
 // ---------- resources and prompts ----------
@@ -27,8 +29,12 @@ function listResources(server: McpServer) {
       { uri: `latchworks://cell/${encodeURIComponent(c.name)}/netlist`, name: `${c.name} netlist`, description: `SPICE netlist of ${c.name}.`, mimeType: "text/x-spice" },
       { uri: `latchworks://cell/${encodeURIComponent(c.name)}/schematic.svg`, name: `${c.name} schematic`, description: `SVG schematic of ${c.name}.`, mimeType: "image/svg+xml" },
     ]),
+    // The agent skills of the plug-ins installed on this computer (core/plugins-installed.ts).
+    ...pluginSkills().map((k) => ({ uri: skillUri(k.plugin, k.name), name: `${k.name} (skill)`, description: k.description || `An agent skill from the ${k.plugin} plug-in.`, mimeType: "text/markdown" })),
   ];
 }
+
+const skillUri = (plugin: string, name: string) => `latchworks://skills/${encodeURIComponent(plugin)}/${encodeURIComponent(name)}`;
 
 async function readResource(server: McpServer, uri: string) {
   const p = server.store.read();
@@ -40,6 +46,8 @@ async function readResource(server: McpServer, uri: string) {
   }
   if (uri === "latchworks://pdks") return { uri, mimeType: "application/json", text: JSON.stringify((await TOOLS[0].run(server, {})).json, null, 1) };
   if (uri === "latchworks://templates") return { uri, mimeType: "application/json", text: JSON.stringify(STARTER_TEMPLATES.map((t) => ({ id: t.id, name: t.name, category: t.category, description: t.description, analyses: t.analyses })), null, 1) };
+  const skill = pluginSkills().find((k) => skillUri(k.plugin, k.name) === uri);
+  if (skill) return { uri, mimeType: "text/markdown", text: readFileSync(skill.file, "utf8") };
   const m = /^latchworks:\/\/cell\/([^/]+)\/(netlist|schematic\.svg)$/.exec(uri);
   if (m) {
     const cell = cellArg(p, decodeURIComponent(m[1]));

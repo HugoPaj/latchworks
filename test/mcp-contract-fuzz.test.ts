@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPdk } from "../core/pdk-node.ts";
@@ -44,6 +44,17 @@ import { TOOL_SCHEMAS, badShapeArgs, wrapLoneItems } from "../tools/mcp-schemas.
 import { COMMAND_FLAGS, readProjectDir, writeProjectDir } from "../tools/cli.ts";
 import { cleanNetName, type Cell, type Project } from "../core/model/types.ts";
 import { connectivity } from "../core/model/connectivity.ts";
+
+// The plugins tool and CLI command work on this computer's plug-ins and reach marketplaces over the
+// network: here they get a folder of their own whose one marketplace is a local, empty one.
+const pluginsHome = mkdtempSync(join(tmpdir(), "lw-fuzz-plugins-"));
+mkdirSync(join(pluginsHome, "market"));
+writeFileSync(join(pluginsHome, "market", "marketplace.json"), JSON.stringify({ format: "latchworks.marketplace/0", name: "local", plugins: [] }));
+writeFileSync(join(pluginsHome, "marketplaces.json"), JSON.stringify({ marketplaces: [{ name: "local", url: join(pluginsHome, "market") }] }));
+process.env.LATCHWORKS_PLUGINS = join(pluginsHome, "installed");
+mkdirSync(process.env.LATCHWORKS_PLUGINS);
+writeFileSync(join(process.env.LATCHWORKS_PLUGINS, "marketplaces.json"), readFileSync(join(pluginsHome, "marketplaces.json")));
+process.on("exit", () => rmSync(pluginsHome, { recursive: true, force: true }));
 
 const SEED = Number(process.env.LATCHWORKS_FUZZ_SEED ?? 20261215);
 const CALLS = Number(process.env.LATCHWORKS_FUZZ_CALLS ?? 12);

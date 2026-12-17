@@ -1,0 +1,16 @@
+{
+  "format": "latchworks.project/0",
+  "name": "ring_vco",
+  "pdk": {
+    "id": "sky130",
+    "version": "2026.11.20-4"
+  },
+  "corner": "tt",
+  "cells": [
+    {
+      "id": "cmxqbyuoz6efu",
+      "name": "ring_vco",
+      "file": "cells/ring_vco.cell.json"
+    }
+  ]
+}

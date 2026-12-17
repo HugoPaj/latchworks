@@ -187,3 +187,38 @@ export function lastSweepValue(path: string, plot: PlotInfo): number | null {
     closeSync(fd);
   }
 }
+
+/**
+ * A SPICE raw file in ngspice's binary form (one or more plots, each with its header), as
+ * `parseRaw` and other tools (the Python package's reader, xschem, Python's spicelib) read it.
+ * `cli sim --raw` writes one per cell. A plot's `title` defaults to "latchworks".
+ */
+export function writeRaw(plots: { title?: string; name: string; variables: { name: string; type: string }[]; points: number; data: ArrayLike<number>[]; imag?: ArrayLike<number>[] }[], date = new Date()): Buffer {
+  const parts: Buffer[] = [];
+  for (const p of plots) {
+    const complex = !!p.imag;
+    const header = [
+      `Title: ${(p.title ?? "latchworks").replace(/[\r\n]+/g, " ")}`,
+      `Date: ${date.toUTCString()}`,
+      `Plotname: ${p.name.replace(/[\r\n]+/g, " ")}`,
+      `Flags: ${complex ? "complex" : "real"}`,
+      `No. Variables: ${p.variables.length}`,
+      `No. Points: ${p.points}`,
+      "Variables:",
+      ...p.variables.map((v, i) => `\t${i}\t${v.name.replace(/\s+/g, "_")}\t${v.type || "notype"}`),
+      "Binary:",
+      "",
+    ].join("\n");
+    const width = complex ? 16 : 8;
+    const body = Buffer.alloc(p.points * p.variables.length * width);
+    let off = 0;
+    for (let k = 0; k < p.points; k++) {
+      for (let v = 0; v < p.variables.length; v++, off += width) {
+        body.writeDoubleLE(p.data[v][k] ?? NaN, off);
+        if (complex) body.writeDoubleLE(p.imag![v][k] ?? 0, off + 8);
+      }
+    }
+    parts.push(Buffer.from(header, "latin1"), body);
+  }
+  return Buffer.concat(parts);
+}

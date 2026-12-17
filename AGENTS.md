@@ -18,12 +18,13 @@ core/      PDK-agnostic engine: netlister, ngspice/Xyce/VACASK runners, raw file
   model/        schematic document model shared by app, CLI, MCP server and tests:
                 types, symbols (geometry), connectivity, circuit, checks, analyses,
                 edit, diff, templates, xschem
-pdks/      one package per PDK (SKY130, GF180MCU, IHP SG13G2)
+pdks/      one package per PDK (SKY130, GF180MCU, IHP SG13G2), each also a plug-in (latchworks-plugin.json)
 relay/     self-hostable relay for live sessions (plaintext and E2EE opaque rooms)
 tools/     cli.ts, MCP server (mcp-server.ts and mcp-*.ts), setup, bundling, CI checks, dev backend
 test/      unit (*.test.ts) and simulator (*-engine.test.ts) suites
 skills/    agent skills (latchworks-ic-design)
 examples/  example projects; tt-analog-testchip/ is a test chip built by one script (build.ts)
+python/    the Python package `latchworks` over `latchworks cli … --json` (not bundled, not on PyPI yet)
 ```
 
 Nothing in `app/` or `core/` names a PDK; everything process-specific comes from `pdks/`.
@@ -43,6 +44,8 @@ Node 24 or later runs the TypeScript directly; there is no build step for `core/
 | Built-in DRC/LVS/PEX vs Magic, KLayout, Netgen (writes `docs/correlation.md`) | `node tools/correlation.ts` |
 | App type-check / tests / web build | `cd app && npm ci && npm run typecheck && npm test && npm run build` |
 | Rust backend unit tests (run in CI) | `cd app/src-tauri && cargo test` |
+| Python package tests and examples (any Python 3.10+, with NumPy and pytest) | `cd python && pip install -e ".[test]" && pytest` |
+| A plug-in folder checked, then its PDK's devices laid out and simulated | `node tools/cli.ts plugin check <dir>`, `node tools/cli.ts plugin test <dir>` |
 | App in a browser with a dev backend | `cd app && npm run backend` and `npm run dev` |
 | Desktop app | `cd app && npx tauri dev` |
 | README and website screenshots (needs `npm run dev` and `npm run backend`) | `cd app && node test/readme-screenshots.ts` |
@@ -62,7 +65,7 @@ apart, `LATCHWORKS_SIGNOFF_PART=padring|other`); alone, it runs every package.
 ```
 node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 node tools/cli.ts check   <projectDir> [--cell name] [--json]
-node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--json]
+node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--raw dir] [--json]
 node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -82,6 +85,9 @@ node tools/cli.ts em      <projectDir> [--cell name] [--solver openems|palace|fa
 node tools/cli.ts rf      <projectDir> [--cell name] [--kind inductor|transformer|line|momcap] [--turns n] [--inner µm] [--width µm] [--spacing µm] [--topology t] [--pgs] [--guard-ring] [--line cpw|microstrip] [--length µm] [--gap µm] [--fingers n] [--freq GHz] [--via-fence] [--bend] | --probe-frame [--signals-w a,b] [--signals-e c] [--ground net] [--save] [--json]
 node tools/cli.ts addons  [list|status|install <id>|remove <id>] [--archive file.tar.gz] [--json]
 node tools/cli.ts pdk check <pdkId | packageDir> [--json]
+node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
+node tools/cli.ts plugin check <pluginDir> [--json]
+node tools/cli.ts plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
 node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
 node tools/cli.ts script  <file.tcl> [--project dir] [--cell name] [--pdk id] [--save] [--json]
 node tools/cli.ts import-macro <projectDir> (--dir <macroDir> | --librelane <runDir>) [--cell name] [--ground net] [--save] [--json]
@@ -2146,6 +2152,109 @@ the prerelease and prints the pins to put in `core/addons.json`. A new build goe
 release, never over the old one. Tests: `test/addons.test.ts` (stand-in fetch, no network) and
 `cargo test` (`addons::tests`).
 
+## Plug-ins and marketplaces
+
+docs/plugins.md is the format (API 1) and how to use it. The plug-in code:
+
+- `core/plugins.ts` (pure):
+  - the manifest (`latchworks.plugin/0`, `PLUGIN_API_VERSION` 1, `readManifest`,
+    `manifestFindings`; `pcells` and `simulators` refused with `LATER_KINDS`' reasons) and
+    `pluginFit` (`requires` against the app's version through `satisfiesVersion` in
+    `core/version-pins.ts`, and the API);
+  - the marketplace index (`latchworks.marketplace/0`, `readMarketplace`; sources `{git, commit,
+    path?}`, `{url}`, `{path}`, each with `sha256`);
+  - the content hash's text (`pluginTreeDigestText`);
+  - the report the CLI, the backends and the dialog share (`PluginsReport`);
+  - `missingPdkMessage` (the plug-in a project's PDK needs, or one that is off).
+- `core/plugins-installed.ts`: what the enabled plug-ins bring, loaded whole or off with why
+  (`loadPluginFolder`, `installedPlugins` memoised on the folder's manifests and records):
+  - `pluginPdkPackages`, which `loadPdk` and `listPdkIds` read before the bundled ones, a plug-in
+    of a bundled id replacing it, with data from `pluginPdkDataDir` in `core/pdk-node.ts`;
+  - `pluginSymbolDirs`;
+  - `pluginTool`, which `addonLaunch` falls back to: LATCHWORKS_<TOOL>, add-on, plug-in, bundled,
+    PATH;
+  - `pluginSkills` (the MCP resources `latchworks://skills/<plugin>/<name>`);
+  - `pluginScripts` / `readPluginScript`.
+- `core/plugins-node.ts`: the marketplaces and the installer.
+  - `<plugins>/marketplaces.json` lists the marketplaces; without it, only the official one,
+    `OFFICIAL_MARKETPLACE`. `<plugins>/.marketplaces/<name>/` keeps the last copy read, so
+    `missingPdk` works offline.
+  - `addMarketplace` says that a marketplace other than the official one is not reviewed.
+  - `installPlugin` (`findEntry`, staging, the hash pin, id and version against the manifest,
+    `pluginFit`, the platform's pinned archive merged without replacing a file, `checkPlugin`
+    with `installing`, the install record, a rename with the old copy put back), `updatePlugins`
+    and `removePlugin` (a bundled plug-in is refused).
+  - `bundledPlugins`: `pdks/*/latchworks-plugin.json` and `signoff-tools`.
+  - `pluginsReport`.
+  - GitHub sources take the codeload tarball, else git (`init`, `fetch --depth 1 <commit>`, a
+    full fetch when that is refused, `checkout` with `core.autocrlf=false`). A symbolic link in
+    a fetched plug-in is refused.
+- `core/plugin-check-node.ts`: `checkPlugin` (`cli plugin check`) and `pluginTreeSha256`.
+  - It extends `checkPdkPackage` with paths prefixed by the manifest entry.
+  - It checks symbols against their PDK (the plug-in's own, else the installed one), `tool.json`
+    (a program from `archives` is a warning until installed), skills' front matter, scripts
+    through `Tcl.parse`, and symbolic links.
+- `tools/plugin-test.ts` (`cli plugin test`): each PDK read as an installed plug-in's
+  (`loadPdkFile`).
+  - Every device with a layout goes through `deviceMatrixCell` in `tools/device-matrix.ts`
+    (shared with `test/composition-matrix-engine.test.ts`; the CLI passes `postLayout` and
+    `runPlannedHeadless` in as `MatrixRunners`, since importing `tools/cli.ts` from it deadlocks
+    on its top-level await).
+  - The generated layout must be built-in DRC and LVS clean. With ngspice and the models, the
+    schematic and the lumped extraction simulate with the operating point kept.
+  - What is missing is skipped and said.
+- The CLI's `plugins` and `plugin check|test`, and MCP `plugins` (in the parity table). A
+  command on a project whose PDK is missing names the plug-in (`load` in `tools/cli.ts`).
+- The dev backend: `pluginsStatus`, `pluginAction`, `pluginScripts`, `readPluginScript`.
+- The desktop app, `app/src-tauri/src/plugins.rs`:
+  - It reads the enabled plug-ins natively (`installed_in`, `satisfies_version` as the core's):
+    `plugin_pdk` in `read_pdk` / `pdk_data_dir` / `pdk_tech_dir` / `list_pdks` (with `plugin`;
+    symbols through `with_all_symbols`), `plugin_tool_launch` in `addons::addon_launch` and
+    `signoff::tool_launch`, and the scripts.
+  - `plugins_status` and `plugins_action` run the bundled CLI (`cli_program`:
+    LATCHWORKS_MCP_EXE, else `<resources>/mcp/latchworks-mcp`; `cli plugins … --json` with
+    LATCHWORKS_APP_VERSION).
+- The UI:
+  - Help → Plug-ins (`app/src/ui/Plugins.tsx`: Installed, Marketplaces, Add-ons; the rows from
+    `app/src/model/plugins-view.ts`).
+  - `startPluginsCheck`'s toast, once per version, for plug-ins an update turned off.
+  - The Welcome rail's Plug-ins.
+  - A project whose PDK is missing opens Plug-ins with `missingPdkMessage`.
+  - The Tcl console's Plug-in scripts menu (`runPluginScript`).
+- `tools/bundle.ts` copies each `latchworks-plugin.json` with its package.
+- Tests:
+  - `test/plugins.test.ts`: the formats, the bundled manifests (version equal to pdk.json's),
+    plug-in check, a git marketplace end to end with a third-party PDK (missing-PDK message,
+    tampered pin, install, use, update, off on `requires`, remove), an archive source, the CLI
+    and MCP;
+  - `app/test/plugins-view.test.ts`;
+  - `cargo test` (`plugins::tests`).
+- The official index is prepared outside this repository; see docs/ecosystem-plan.md B.
+
+## Python package
+
+`python/` is the `latchworks` package (Python 3.10+, NumPy). Latchworks never starts it.
+
+- `_cli.py`:
+  - `find_cli` looks for LATCHWORKS_CLI (a program, with `cli` added for the app or
+    `latchworks-mcp`, `node` for a `cli.ts`, or a command line), then the installed app per OS,
+    then `node tools/cli.ts` of a checkout above the package or the current folder.
+  - `run` maps keywords to flags. Exit 0 and 1 are results; exit 2 raises `LatchworksError`
+    with the CLI's message.
+- `commands.py`: typed `check`, `sim` (`raw=True` reads `cli sim --raw <dir>`'s files),
+  `verify`, `signoff`, `export`, `new`, `pdk`.
+- `raw.py`: `read_raw` / `parse_raw` for ngspice and Xyce raw files: binary and ASCII, real and
+  complex, several plots, a partial last plot.
+- `project.py`: `Project`, to change values in a copy.
+- Examples: `examples/corner_sweep.py`, `optimise_compensation.py` and `batch_signoff.py`, on
+  copies of `examples/projects/`.
+- Tests: `tests/test_raw.py` (fixtures ngspice wrote, `-text`), `tests/test_cli.py` (a stand-in
+  CLI) and `tests/test_installed.py` (the real CLI; skipped without one).
+- `build.yml` runs the tests and the three examples against the installed app on Linux, macOS
+  and Windows (Python 3.10).
+- `cli sim --raw <dir>` writes each cell's run as `<dir>/<cell>.raw` (`writeRaw` in
+  `core/rawfile.ts`: ngspice's binary format, several plots).
+
 ## Updates (signed, with a prompt)
 
 The desktop app updates itself through Tauri's updater plugin (`app/src-tauri/src/updater.rs`:
@@ -2173,7 +2282,7 @@ config's key is the placeholder or a minisign public key).
 
 ## MCP server
 
-`tools/mcp-server.ts` (stdio) exposes 41 tools to MCP clients, with strict single-type JSON
+`tools/mcp-server.ts` (stdio) exposes 42 tools to MCP clients, with strict single-type JSON
 Schemas and metadata defined in `tools/mcp-schemas.ts` (and `outDir` path containment
 enforced by `resolveOutDir` in `tools/mcp-core.ts` / `safeExportPath`; a relative `outDir` starts at the
 output folder, `--out` else `<project>/tapeout`, as each tool's description says); one item given where the

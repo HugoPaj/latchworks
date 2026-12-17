@@ -1,0 +1,19 @@
+{
+  "format": "latchworks.plugin/0",
+  "id": "sky130",
+  "name": "SkyWater SKY130",
+  "version": "2026.11.20-4",
+  "publisher": "Latchworks",
+  "license": "Apache-2.0",
+  "description": "SkyWater's open 130 nm process: models, devices, layout rules and the sign-off decks of open_pdks.",
+  "homepage": "https://github.com/google/skywater-pdk",
+  "requires": {
+    "latchworks": ">=0.3.24",
+    "api": 1
+  },
+  "provides": {
+    "pdks": [
+      "pdk.json"
+    ]
+  }
+}

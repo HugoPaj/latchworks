@@ -32,8 +32,10 @@ export function pdkJsonOf(target: string): string | null {
   return null;
 }
 
-/** Where a package's data is installed: as `loadPdk` finds it for an installed package, else the setup cache's place for it. */
+/** Where a package's data is installed: its own data/ folder, as `loadPdk` finds it for an installed package, else the setup cache's place for it. */
 function dataDirOf(pdk: Pdk, file: string): string {
+  // A plug-in's package that ships its models and decks keeps them in data/ beside its pdk.json.
+  if (existsSync(join(dirname(file), "data"))) return join(dirname(file), "data");
   if (listPdkIds().includes(pdk.id)) {
     const loaded = loadPdk(pdk.id);
     if (resolve(loaded.packageDir, "pdk.json") === resolve(file)) return loaded.dataDir;

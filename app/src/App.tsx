@@ -18,6 +18,8 @@ export function App() {
   const backstage = useApp((s) => s.backstage);
   // After the PDKs are listed, a project folder given on the command line opens.
   useEffect(() => void actions.boot().then(openLaunchProject), []);
+  // Plug-ins an app update left behind are off: said once (ui/Plugins.tsx).
+  useEffect(() => void import("./ui/Plugins.tsx").then((m) => m.startPluginsCheck()).catch(() => {}), []);
   // The close guard (save, then ask about running jobs or a live session), the browser's leave
   // warning, and dropped project folders, GDS/OASIS and xschem files.
   useEffect(() => installDesktopLifecycle(), []);

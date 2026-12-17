@@ -32,7 +32,7 @@ const VerificationToolsBody = lazyNamed(() => import("./VerificationToolsModal.t
 const AgentConnectBody = lazyNamed(() => import("./AgentConnectModal.tsx"), "AgentConnectBody");
 const RunHistoryBody = lazyNamed(() => import("./RunHistoryDialog.tsx"), "RunHistoryBody");
 const GdsImportBody = lazyNamed(() => import("./GdsImport.tsx"), "GdsImportBody");
-const AddonsBody = lazyNamed(() => import("./Addons.tsx"), "AddonsBody");
+const PluginsBody = lazyNamed(() => import("./Plugins.tsx"), "PluginsBody");
 const UpdatesBody = lazyNamed(() => import("./UpdatePrompt.tsx"), "UpdatesBody");
 
 function Shell(props: { title: string; children: React.ReactNode; wide?: boolean; className?: string; floating?: boolean; windowName?: string }) {
@@ -444,7 +444,8 @@ export function Modals() {
   if (modal === "agent") return <Shell title="Connect an AI agent" wide><Lazy><AgentConnectBody /></Lazy></Shell>;
   if (modal === "runs") return <Shell title="Run history" wide floating windowName="lw-runs"><Lazy><RunHistoryBody /></Lazy></Shell>;
   if (modal === "gds-import") return <Shell title="Import GDS or OASIS" wide><Lazy><GdsImportBody /></Lazy></Shell>;
-  if (modal === "addons") return <Shell title="Add-ons" wide><Lazy><AddonsBody /></Lazy></Shell>;
+  // Add-ons are a tab of Plug-ins: the inline offers (an analysis, the EM section) open it there.
+  if (modal === "plugins" || modal === "addons") return <Shell title="Plug-ins" wide><Lazy><PluginsBody initialTab={modal === "addons" ? "addons" : "installed"} /></Lazy></Shell>;
   if (modal === "updates") return <Shell title="Updates"><Lazy><UpdatesBody /></Lazy></Shell>;
   return null;
 }

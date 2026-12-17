@@ -413,6 +413,29 @@ jobs:
           # The way agent configs start it: through the app's own program.
           node tools/mcp-smoke.ts "$app/Contents/MacOS/latchworks" mcp
 
+      # The Python package (python/, docs/ecosystem-plan.md E2) against the app just installed:
+      # its tests and the three examples, on the oldest Python it supports. The build cache is
+      # moved aside, so the CLI runs on what the app ships (PDK data, ngspice, the decks).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Python package and its examples against the installed app
+        shell: bash
+        env:
+          LATCHWORKS_NO_UPDATE: "1"
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) export LATCHWORKS_CLI=/usr/bin/latchworks ;;
+            macOS) export LATCHWORKS_CLI="$PWD/app/src-tauri/target/release/bundle/macos/Latchworks.app/Contents/MacOS/latchworks" ;;
+            Windows) export LATCHWORKS_CLI="$LOCALAPPDATA/Latch works/latchworks.exe" ;;
+          esac
+          export LATCHWORKS_CACHE="$RUNNER_TEMP/python-no-cache"
+          python -m pip install --quiet "./python[test]"
+          python -m pytest python/tests -q -rs
+          python python/examples/corner_sweep.py
+          python python/examples/optimise_compensation.py
+          python python/examples/batch_signoff.py
       - name: Drive the UI with a headless browser on every PDK (Linux)
         if: runner.os == 'Linux'
         working-directory: app

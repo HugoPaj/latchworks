@@ -495,6 +495,7 @@ export function Welcome() {
           <hr />
           <button className={`bs-item${page.kind === "prefs" ? " on" : ""}`} onClick={() => setPage({ kind: "prefs" })}>Preferences</button>
           <button className={`bs-item${isTour ? " on" : ""}`} onClick={() => setPage({ kind: "new", template: null, tutorial: true })}>Guided tour</button>
+          <button className="bs-item" data-bs-plugins onClick={() => useApp.setState({ modal: "plugins" })}>Plug-ins</button>
           <button className="bs-item" onClick={() => useApp.setState({ modal: "about" })}>About and licences</button>
           <span className="spacer" />
           <div className="bs-version">Latchworks v{__APP_VERSION__}</div>

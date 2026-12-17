@@ -9,6 +9,7 @@ import { tclConsole, type ConsoleLine, type ConsoleSession } from "../desktop-li
 import { applyEdit, currentLayout, layoutActions } from "../model/layout-store.ts";
 import { cancelTclRun, folderSnapshot, isCancelled, mergeTclFolder, runTclJob } from "../model/tcl-worker.ts";
 import { derived } from "../store.ts";
+import { backend, type PluginScript } from "../bridge.ts";
 
 const MAX_LINES = 2000;
 /** How many Tcl commands a console run may execute before it stops (a runaway loop). */
@@ -122,6 +123,43 @@ export async function addToFolder(files: File[]) {
     s.inputs.add(f.name);
   }));
   tclConsole.emit();
+}
+
+/** The enabled plug-ins' scripts (read once; a plug-in installed since shows after a reload of the list). */
+let pluginScriptList: PluginScript[] | null = null;
+export async function listPluginScripts(again = false): Promise<PluginScript[]> {
+  if (pluginScriptList && !again) return pluginScriptList;
+  try {
+    pluginScriptList = await (await backend()).pluginScripts();
+  } catch {
+    pluginScriptList = [];
+  }
+  return pluginScriptList;
+}
+
+/** Runs a plug-in's script: its text joins the console's folder under its file name and is sourced. */
+export async function runPluginScript(s: Pick<PluginScript, "plugin" | "rel" | "name">): Promise<void> {
+  layoutActions.setConsoleOpen(true);
+  if (running) {
+    pushConsole({ text: "A script is still running. Wait for it, or cancel it first.", kind: "err" });
+    return;
+  }
+  let text: string;
+  try {
+    text = await (await backend()).readPluginScript(s.plugin, s.rel);
+  } catch (e) {
+    pushConsole({ text: `The plug-in's script ${s.name} could not be read: ${(e as Error).message}. Reinstall the plug-in in Help → Plug-ins.`, kind: "err" });
+    return;
+  }
+  const file = s.rel.replace(/^.*\//, "");
+  const con = session();
+  con.fs.files.set(file, text);
+  con.inputs.add(file);
+  tclConsole.emit();
+  const cmd = `source ${/\s/.test(file) ? `{${file}}` : file}`;
+  tclConsole.remember(cmd);
+  await runConsoleScript(cmd);
+  focusInput?.();
 }
 
 /** Picks a .tcl script with its input files (a DEF, ...), puts them in the folder and sources the script. */

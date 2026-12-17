@@ -12,6 +12,7 @@ import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, 
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { pluginTool } from "./plugins-installed.ts";
 import { addonArchiveFor, addonById, addonKind, addonPlatform, addonSource, addonToolSpecProblem, ADDONS, wasmContentDigestText, checkAddonArchive, safeEntryPath, safeLinkTarget, type Addon, type AddonCatalog, type AddonPlatform, type AddonResult, type AddonsReport, type AddonStatus, type AddonToolSpec, ADDON_CATALOG } from "./addons.ts";
 
 /** Where add-ons live: LATCHWORKS_ADDONS, else `<cache>/addons` (LATCHWORKS_CACHE, else ~/.cache/latchworks). */
@@ -26,7 +27,8 @@ export const thisPlatform = (): AddonPlatform | null => addonPlatform(process.pl
 export interface AddonLaunch {
   program: string;
   version: string | null;
-  source: "addon";
+  /** The installed add-on, else an enabled plug-in that provides the tool (core/plugins-installed.ts). */
+  source: "addon" | "plugin";
   prefixArgs: string[];
   env: Record<string, string>;
   paths: "native";
@@ -153,17 +155,28 @@ export function addonAssetPath(id: string, rel: string, root = addonsDir()): str
   return isFile(f) ? f : null;
 }
 
-/** How to start an installed add-on's program; null when it is not installed (or broken, or WebAssembly). */
-export function addonLaunch(id: string, root = addonsDir()): AddonLaunch | null {
+/**
+ * How to start an installed add-on's program, else that of an enabled plug-in providing the tool
+ * (`tools` in its manifest, the same tool.json form); null when neither is installed (or broken,
+ * or WebAssembly).
+ */
+export function addonLaunch(id: string, root = addonsDir(), plugins?: string): AddonLaunch | null {
   const addon = addonById(id);
-  if (!addon || addonKind(addon) !== "executable") return null;
+  if (addon && addonKind(addon) !== "executable") return null;
   const dir = join(root, id);
-  const spec = readSpec(dir);
-  if (!spec || addonToolSpecProblem(addon, spec)) return null;
-  const program = resolve(dir, spec.program!);
-  if (!existsSync(program)) return null;
+  const spec = addon ? readSpec(dir) : null;
+  if (addon && spec && !addonToolSpecProblem(addon, spec)) {
+    const program = resolve(dir, spec.program!);
+    if (existsSync(program)) return launchOf(dir, program, spec, "addon");
+  }
+  const tool = pluginTool(id, plugins);
+  if (!tool?.spec.program) return null;
+  return launchOf(tool.dir, resolve(tool.dir, tool.spec.program), tool.spec, "plugin");
+}
+
+function launchOf(dir: string, program: string, spec: { version?: string; args?: string[]; env?: Record<string, string> }, source: AddonLaunch["source"]): AddonLaunch {
   const fill = (s: string) => s.replaceAll("{dir}", dir.replace(/\\/g, "/"));
-  return { program, version: spec.version ?? null, source: "addon", prefixArgs: (spec.args ?? []).map(fill), env: Object.fromEntries(Object.entries(spec.env ?? {}).map(([k, v]) => [k, fill(v)])), paths: "native" };
+  return { program, version: spec.version ?? null, source, prefixArgs: (spec.args ?? []).map(fill), env: Object.fromEntries(Object.entries(spec.env ?? {}).map(([k, v]) => [k, fill(v)])), paths: "native" };
 }
 
 /** The program of an add-on found outside Latchworks: its variable when it names a file, else PATH. */
@@ -198,12 +211,13 @@ export function listAddons(opts: { root?: string; platform?: AddonPlatform | nul
     const spec = readSpec(dir);
     const kind = addonKind(addon);
     const launch = kind === "wasm" ? null : addonLaunch(addon.id, root);
+    const fromPlugin = launch?.source === "plugin";
     const wasm = kind === "wasm" ? wasmAddonInfo(addon.id, root, catalog) : null;
     const bundled = kind === "wasm" && !wasm ? bundledWasmAddon(addon.id, { ...(opts.resources !== undefined ? { resources: opts.resources } : {}), ...(opts.cache ? { cache: opts.cache } : {}), catalog }) : null;
-    const installed = launch?.program ?? wasm?.wasm ?? null;
+    const installed = fromPlugin ? null : (launch?.program ?? wasm?.wasm ?? null);
     const env = process.env[addon.env];
     const own = ownProgram(addon);
-    const using = own?.source === "env" ? own : installed ? { program: installed, source: "addon" as const } : bundled ? { program: bundled.wasm, source: "bundled" as const } : own;
+    const using = own?.source === "env" ? own : installed ? { program: installed, source: "addon" as const } : fromPlugin ? { program: launch!.program, source: "plugin" as const } : bundled ? { program: bundled.wasm, source: "bundled" as const } : own;
     const inUse = using?.source === "addon" ? wasm : using?.source === "bundled" ? bundled : null;
     return {
       id: addon.id, name: addon.name, description: addon.description, version: addon.version, license: addon.license, homepage: addon.homepage, capabilities: addon.capabilities, kind,
@@ -319,7 +333,7 @@ export function removeAddon(id: string, root = addonsDir()): InstallResult {
   return { ok: true, message: `${addon.name} is removed.` };
 }
 
-async function hashCopy(from: AsyncIterable<Uint8Array>, to: string, progress?: (n: number) => void): Promise<{ sha256: string; size: number }> {
+export async function hashCopy(from: AsyncIterable<Uint8Array>, to: string, progress?: (n: number) => void): Promise<{ sha256: string; size: number }> {
   const h = createHash("sha256");
   const out = createWriteStream(to);
   let size = 0;

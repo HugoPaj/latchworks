@@ -167,6 +167,97 @@ Done when: the three PDKs and Xyce install from the official marketplace, the ap
 installed still opens a project and says which plug-in it needs, and a third party's test PDK
 plug-in installs from a marketplace of its own.
 
+Done 2026-12-17 (phase 3, declarative plug-ins). docs/plugins.md is the format and how to use
+it; AGENTS.md, "Plug-ins and marketplaces", is the code.
+
+What was built:
+
+- B1:
+  - `latchworks-plugin.json` (`latchworks.plugin/0`) with pdks, symbols, tools in the add-ons'
+    `tool.json` form, skills, scripts, and `archives` pinned as add-ons are.
+  - `pcells` and `simulators` are refused, with why.
+- B2:
+  - Marketplaces are a git repository (GitHub without git through its tarball) or a folder.
+  - The official one is listed by default. Any other is said to be unreviewed, in the CLI, the
+    MCP tool and the dialog.
+  - CLI `plugins list|add-marketplace|remove-marketplace|install|update|remove`. The MCP tool
+    `plugins` is decided in the parity table (42 tools).
+  - Help → Add-ons became Plug-ins: Installed, Marketplaces and Add-ons.
+  - The desktop app runs the bundled CLI for the commands that change things
+    (`app/src-tauri/src/plugins.rs`). It reads what is installed natively: PDKs, symbols, tools,
+    scripts.
+- B3:
+  - The add-on installer, generalised: staging, the pin (the files' hash for git and folder
+    sources, the archive's for archives), id and version against the manifest, `requires`, the
+    platform archive by SHA-256 and size with no file replaced, safe unpacking, the plug-in
+    check, a rename, and the old copy put back on failure.
+  - `requires` is read again on every start. A plug-in an app update leaves behind is off, says
+    what to do, and is named once in a toast.
+- B4:
+  - `pdks/*/latchworks-plugin.json` makes the three bundled PDKs plug-ins; their versions are
+    held equal to pdk.json's by `test/plugins.test.ts`. The sign-off tools are the bundled
+    plug-in `signoff-tools`.
+  - A plug-in of a bundled id replaces the bundled package.
+  - A project whose PDK is missing names the plug-in, offline from the marketplaces' last copies:
+    in the CLI's error, and in the app's error with Plug-ins opened.
+  - A third-party test PDK, from a marketplace of its own (a local git repository), installs,
+    loads, updates, turns off on `requires` and is removed, in `test/plugins.test.ts`.
+- B6:
+  - `cli plugin check <dir>` extends `pdk check`, with findings carrying severity, path,
+    message and fix, and exit 1 on an error.
+  - `cli plugin test <dir>` runs the composition matrix's device circuits (now in
+    `tools/device-matrix.ts`): built-in DRC and LVS clean, and the schematic and lumped
+    extraction simulated when ngspice and the models are here. It skips and says otherwise.
+  - Results: SKY130 lays out all 28 devices clean, and `nfet_01v8`, `res_high_po` and
+    `cap_mim_m3_1` simulate.
+
+The official index is prepared, not published (no repository was created). It holds
+`marketplace.json`, `sources.json`, `scripts/pin.mjs` (which writes the index and computes the
+hashes Latchworks checks), `plugins/xyce/`, a README, `.github/CODEOWNERS` (HugoPaj), and
+`.github/workflows/check.yml` (`pin.mjs --check`, `plugin check` and `plugin test` on every entry,
+and an install of each from the marketplace).
+
+It was tested against local git repositories made from it and from this tree. All four plug-ins
+installed:
+
+- the three PDKs from a git source at a commit, with the hashes equal to `plugin check`'s;
+- Xyce through its pinned `addons-v1` archive.
+
+A SKY130 project then simulated on the plug-in's Xyce with the plug-in's PDK.
+
+Met:
+
+- the three PDKs and Xyce install from a marketplace laid out as the official one;
+- a third party's test PDK installs from its own.
+
+Partly met: a project with no installed PDK does not open read-only. Opening it is refused with
+the plug-in to install named, and Plug-ins opened on it.
+
+Not met in the published sense: the PDK entries are left out of `marketplace.json` until
+`pdks/*/latchworks-plugin.json` is committed and `pin.mjs --commit <sha>` pins that commit.
+
+Left out, with why:
+
+- Verified badges: they need the official CI to have run.
+- VACASK, openEMS, FastHenry and Yosys as plug-ins of the official marketplace.
+  - openEMS would be written as Xyce is.
+  - FastHenry and Yosys ship in the app.
+  - VACASK is the user's own build.
+  - The phase asked for the PDKs and Xyce.
+- A project opening read-only without its PDK: the editor needs the package for every view.
+
+API gaps found:
+
+- **PDK data.** A plug-in's PDK finds its models and decks in three places:
+  - its own `data/` folder;
+  - the bundled data at the same version;
+  - the setup cache.
+  A marketplace PDK of a new version therefore needs `npm run setup`, or its data in an `any`
+  archive. Fetching upstream sources (`sources.lock.json`) is setup's, and is not a plug-in step.
+- **PCells and simulator descriptions** wait for code plug-ins (B5) and D1.
+- **The desktop app installs through its bundled CLI.** It cannot install while that executable
+  is missing: a development build without LATCHWORKS_MCP_EXE.
+
 ## C. Foundry content (phases 2 and 4)
 
 ### C1. Symbols in the package
@@ -339,6 +430,32 @@ folder, and a folder with no project exiting 2.
   cell from a cocotb or CACE flow.
 - Example notebooks: a corner sweep, an optimisation loop, a batch sign-off.
 Done when: the examples run in CI against the installed app on Linux, macOS and Windows.
+
+Done 2026-12-17: `python/`, the `latchworks` package, for Python 3.10 or later with NumPy.
+
+- It finds the CLI in this order:
+  1. LATCHWORKS_CLI;
+  2. the installed app (`/usr/bin/latchworks` or an AppImage on Linux,
+     `/Applications/Latchworks.app` on macOS, `%LOCALAPPDATA%\Latchworks` on Windows);
+  3. `node tools/cli.ts` of a checkout.
+- Wrappers: `check`, `sim`, `verify`, `signoff`, `export`, `new` and `pdk` are typed; `run`
+  takes any other command. Exit 2 raises with the CLI's message.
+- `read_raw` reads ngspice's and Xyce's binary and ASCII raw files, real and complex, into NumPy.
+  `cli sim --raw <dir>` writes each run's file, using `writeRaw` in `core/rawfile.ts`.
+- Examples: a corner sweep, a compensation optimisation loop and a batch sign-off, on copies of
+  `python/examples/projects/`.
+- Tests: pytest, 17 tests here (the raw reader on files ngspice wrote, a stand-in CLI, and the
+  real CLI). `build.yml` runs the tests and the three examples against the installed app on
+  Linux, macOS and Windows.
+
+Partly met: the CI job is written but has not run, since nothing was pushed.
+
+Left out:
+
+- Notebooks: the examples are scripts, which CI runs as they are.
+- Checks against klayout.db, gdsfactory, cocotb and CACE.
+- Publishing to PyPI. The name `latchworks` was free on PyPI on 2026-12-17: `pypi.org/pypi/latchworks/json`
+  returned 404.
 
 ## F. Interoperability (phases 1 and 2)
 

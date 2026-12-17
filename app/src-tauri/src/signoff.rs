@@ -416,6 +416,11 @@ impl Launch {
     pub(crate) fn addon(program: PathBuf, version: Option<String>, prefix: Vec<String>, env: BTreeMap<String, String>) -> Self {
         Launch { program, version, source: "addon", prefix, env, strmrun: false, cygwin: false }
     }
+
+    /// An enabled plug-in's program (app/src-tauri/src/plugins.rs).
+    pub(crate) fn plugin(program: PathBuf, version: Option<String>, prefix: Vec<String>, env: BTreeMap<String, String>) -> Self {
+        Launch { program, version, source: "plugin", prefix, env, strmrun: false, cygwin: false }
+    }
 }
 
 /// The folder of the bundled tools: LATCHWORKS_SIGNOFF_TOOLS when set (empty: none), else
@@ -455,12 +460,16 @@ pub(crate) fn bundled_tool(root: Option<&Path>, name: &str) -> Option<Launch> {
     })
 }
 
-/// LATCHWORKS_<TOOL> when it names a file, else the bundled copy, else the first match on PATH.
+/// LATCHWORKS_<TOOL> when it names a file, else an enabled plug-in's (src/plugins.rs), else the
+/// bundled copy, else the first match on PATH.
 pub(crate) fn tool_launch(root: Option<&Path>, name: &str) -> Option<Launch> {
     if let Some(p) = std::env::var_os(format!("LATCHWORKS_{}", name.to_uppercase())).map(PathBuf::from) {
         if p.is_file() {
             return Some(Launch::plain(p, "env"));
         }
+    }
+    if let Some(p) = crate::plugins::plugin_tool_launch(name) {
+        return Some(p);
     }
     if let Some(b) = bundled_tool(root, name) {
         return Some(b);

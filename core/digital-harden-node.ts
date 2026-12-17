@@ -85,22 +85,9 @@ export function loadStdCellAssets(pdk: LoadedPdk): StdCellAssets {
   return { cfg, lib, context: { lib, pdk, pinAccess }, cellLef, cdl: read(cfg.cdl), liberty, corners };
 }
 
-let appVersionCache: string | null = null;
-/**
- * This checkout's or app's version, for the manifest's toolchain: LATCHWORKS_APP_VERSION (the MCP
- * server's single executable sets it to the version it was built from, tools/build-mcp.ts), else
- * app/package.json's.
- */
-export function appVersion(): string {
-  if (process.env.LATCHWORKS_APP_VERSION) return process.env.LATCHWORKS_APP_VERSION;
-  if (appVersionCache) return appVersionCache;
-  try {
-    appVersionCache = String(JSON.parse(readFileSync(new URL("../app/package.json", import.meta.url), "utf8")).version ?? "dev");
-  } catch {
-    appVersionCache = "dev";
-  }
-  return appVersionCache;
-}
+/** This checkout's or app's version (core/app-version-node.ts), for the manifest's toolchain. */
+import { appVersion } from "./app-version-node.ts";
+export { appVersion };
 
 export interface HardenRtlOptions {
   pdk: LoadedPdk;

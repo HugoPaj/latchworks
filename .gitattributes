@@ -6,3 +6,6 @@ examples/scripts/*.tcl text eol=lf
 # Fixtures compared byte for byte: checked out exactly as stored on every OS.
 test/fixtures/projects/** -text
 test/fixtures/librelane/** -text
+
+# The Python package's raw files, read byte for byte.
+python/tests/fixtures/** -text

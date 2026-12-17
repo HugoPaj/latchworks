@@ -160,6 +160,8 @@ if (!yosysSrc) {
 // ---------- PDK packages ----------
 
 const nand2 = JSON.parse(readFileSync(join(root, "examples", "nand2.circuit.json"), "utf8")) as Circuit;
+// The packages of this checkout only: plug-ins installed on this computer are not bundled.
+process.env.LATCHWORKS_PLUGINS = join(out, ".no-plugins");
 const ids = listPdkIds();
 mkdirSync(join(out, "selftest"), { recursive: true });
 for (const id of ids) {
@@ -167,6 +169,8 @@ for (const id of ids) {
   checkInstalled(pdk);
   mkdirSync(join(out, "pdks", id), { recursive: true });
   cpSync(join(pdk.packageDir, "pdk.json"), join(out, "pdks", id, "pdk.json"));
+  // Its plug-in manifest: the bundled packages are pre-installed plug-ins (core/plugins-node.ts `bundledPlugins`).
+  if (existsSync(join(pdk.packageDir, "latchworks-plugin.json"))) cpSync(join(pdk.packageDir, "latchworks-plugin.json"), join(out, "pdks", id, "latchworks-plugin.json"));
   // The package's device symbols (core/model/pdk-symbol.ts), read in by the app's list_pdks.
   if (existsSync(join(pdk.packageDir, "symbols"))) cpSync(join(pdk.packageDir, "symbols"), join(out, "pdks", id, "symbols"), { recursive: true });
   cpSync(join(pdk.dataDir, "models"), join(out, "pdk-data", id, "models"), {

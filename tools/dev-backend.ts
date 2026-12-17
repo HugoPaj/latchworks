@@ -9,6 +9,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { addonsReport, installAddon, removeAddon } from "../core/addons-node.ts";
+import { addMarketplace, installPlugin, pluginsReport, removeMarketplace, removePlugin, updatePlugins } from "../core/plugins-node.ts";
+import { pluginScripts, readPluginScript } from "../core/plugins-installed.ts";
 import { foundryGdsBytes } from "../core/foundry-cells.ts";
 import { characterizeGmidNgspice, sizeFromGmidNgspice, type GmidOptions } from "../core/gmid.ts";
 import { checkInstalled, startRun, type Run } from "../core/ngspice.ts";
@@ -753,6 +755,24 @@ export const handlers: Record<string, Handler> = {
   addonsStatus: () => addonsReport(),
   installAddon: ({ id, archive }) => installAddon(String(id ?? ""), typeof archive === "string" && archive ? { archive } : {}),
   removeAddon: ({ id }) => removeAddon(String(id ?? "")),
+  // Plug-ins and marketplaces (core/plugins-node.ts), as the desktop app runs them through its bundled CLI.
+  pluginsStatus: ({ refresh }) => pluginsReport({ refresh: refresh !== false }),
+  pluginAction: async ({ action, arg, marketplace }) => {
+    const name = String(arg ?? "");
+    const market = typeof marketplace === "string" && marketplace ? { marketplace } : {};
+    if (action === "install") return [await installPlugin(name, market)];
+    if (action === "update") return updatePlugins(name || undefined, market);
+    if (action === "remove") return [removePlugin(name)];
+    if (action === "add-marketplace") return [await addMarketplace(name)];
+    if (action === "remove-marketplace") return [removeMarketplace(name)];
+    return [{ ok: false, message: `Unknown plug-in action "${String(action)}".`, fix: "Use install, update, remove, add-marketplace or remove-marketplace." }];
+  },
+  pluginScripts: () => pluginScripts(),
+  readPluginScript: ({ plugin, rel }) => {
+    const text = readPluginScript(String(plugin ?? ""), String(rel ?? ""));
+    if (text === null) throw new Error("That plug-in script is not installed. Reinstall the plug-in.");
+    return text;
+  },
   // EM solvers (FastHenry bundled, openEMS as an add-on) and one EM job, built by core/em-extract.ts.
   detectEmTools: () => detectEmTools(),
   runEmJob: async ({ job }) => {

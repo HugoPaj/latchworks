@@ -17,6 +17,7 @@ import { pinProblems, type RunningVersions } from "../../../core/version-pins.ts
 import { actions } from "../store.ts";
 import { consoleProjectKey, tclConsole } from "../desktop-lifecycle.ts";
 import { flushSession, startSession } from "./project-session.ts";
+import { missingPdkMessage } from "../../../core/plugins.ts";
 import { projectTabs } from "./project-tabs-window.ts";
 
 export const projectActions = {
@@ -91,7 +92,7 @@ export const projectActions = {
     // An older format is migrated in memory; its first save keeps the old files (core/model/project-format.ts).
     const read = readProjectFiles(files);
     const project = read.project;
-    if (!pdkOf(project)) throw new Error(`This project uses the PDK "${project.pdk.id}", which is not installed.`);
+    if (!pdkOf(project)) throw new Error(await missingPdkText(project.pdk.id));
     // Another call may have opened this folder while we were reading it from disk.
     if (await projectTabs.showIfOpen(dir)) return;
     const now = get();
@@ -107,7 +108,7 @@ export const projectActions = {
 
   /** Show a project received from a live session. It has no folder until a copy is saved. */
   async openShared(project: Project) {
-    if (!pdkOf(project)) throw new Error(`This session uses the PDK "${project.pdk.id}", which is not installed here.`);
+    if (!pdkOf(project)) throw new Error(await missingPdkText(project.pdk.id));
     if (!(await projectTabs.stashForNew())) return;
     startSession(project, null);
   },
@@ -207,4 +208,19 @@ function pinsWarning(project: Project) {
     if (!problems.length || runtime.projectEpoch !== epoch) return;
     actions.toast(`${problems[0].title}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""} ${problems[0].fix}`);
   })().catch(() => {});
+}
+
+/**
+ * Why a project's PDK is missing and what to do (`missingPdkMessage` over the backends' plug-in
+ * report: the plug-in that provides it, or one that is off), with Plug-ins opened to do it.
+ */
+async function missingPdkText(pdkId: string): Promise<string> {
+  try {
+    const r = await (await backend()).pluginsStatus(false);
+    const m = missingPdkMessage(pdkId, r.marketplaces, r.installed);
+    set({ modal: "plugins" });
+    return `${m.message} ${m.fix}`;
+  } catch {
+    return `This project uses the PDK "${pdkId}", which is not installed. Install its plug-in in Help → Plug-ins.`;
+  }
 }

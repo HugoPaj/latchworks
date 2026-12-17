@@ -592,7 +592,7 @@ export const commands: Command[] = [
 
   { id: "tutorial", group: "Help", label: "Guided tour: build and simulate an inverter", short: "Guided tour", icon: "tutorial", hint: "A five-minute walk through the editor", run: () => useApp.setState((s) => ({ tutorial: !s.tutorial })) },
   { id: "shortcuts", group: "Help", label: "Keyboard shortcuts", short: "Shortcuts", icon: "keyboard", hint: "View every keyboard shortcut in Schematic and Layout", keys: "?", match: (e) => e.key === "?", run: () => useApp.setState({ modal: "shortcuts" }) },
-  { id: "addons", group: "Help", label: "Add-ons: openEMS, Xyce, Yosys", short: "Add-ons", icon: "down", hint: "Install the openEMS full-wave EM solver, the Xyce simulator (harmonic balance) or Yosys synthesis (WebAssembly) on demand", run: () => useApp.setState({ modal: "addons" }) },
+  { id: "plugins", group: "Help", label: "Plug-ins: PDKs, tools and add-ons", short: "Plug-ins", icon: "down", hint: "Install, update or remove plug-ins (PDKs, symbols, tools, agent skills, scripts) from marketplaces, and the openEMS, Xyce and Yosys add-ons", run: () => useApp.setState({ modal: "plugins" }) },
   { id: "updates", group: "Help", label: "Updates: channel and checks", short: "Updates", icon: "down", hint: "Check for a new version of Latchworks now, choose the stable or latest channel, or turn the daily check off", run: () => useApp.setState({ modal: "updates" }) },
   { id: "about", group: "Help", label: "About Latchworks and licences", short: "About", icon: "about", hint: "Version, bundled PDKs, and open-source licences", run: () => useApp.setState({ modal: "about" }) },
 ];

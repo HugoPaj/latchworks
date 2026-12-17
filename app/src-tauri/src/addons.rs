@@ -309,8 +309,9 @@ pub(crate) fn addon_launch_in(root: &Path, id: &str) -> Option<Launch> {
     Some(Launch::addon(program, spec["version"].as_str().map(String::from), prefix, env))
 }
 
+/// An installed add-on's program, else the same tool from an enabled plug-in (src/plugins.rs).
 pub(crate) fn addon_launch(id: &str) -> Option<Launch> {
-    addon_launch_in(&addons_dir()?, id)
+    addons_dir().and_then(|d| addon_launch_in(&d, id)).or_else(|| crate::plugins::plugin_tool_launch(id))
 }
 
 /// Every add-on's state here, as core/addons.ts `AddonStatus`: the program in use is the add-on's

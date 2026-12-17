@@ -7,6 +7,7 @@ import type { Pdk } from "../../core/pdk.ts";
 import type { SignoffJob, SignoffRun } from "../../core/signoff.ts";
 import type { EmJob, EmRun, EmTool, EmToolInfo } from "../../core/em-job.ts";
 import type { AddonResult, AddonsReport } from "../../core/addons.ts";
+import type { PluginResult, PluginsReport } from "../../core/plugins.ts";
 import { normalizeVacaskPlots, vacaskAnalyses } from "../../core/simulator-vacask.ts";
 import { normalizeXycePlots, xyceAnalysisNetlists, xyceAnalysisOf } from "../../core/simulator-xyce.ts";
 import { adaptForVacask, adaptForXyce, ENGINE_CAPABILITIES, SIMULATOR_META, xyceIgnoredParameters, xyceTextPlots, type SimulatorEngine, type SimulatorInfo } from "../../core/simulators.ts";
@@ -141,6 +142,16 @@ export type SimOutput =
   | { ok: true; plots: PlotData[]; log: string; seconds: number; /** Stopped part-way: the plots hold what had been calculated. */ partial?: boolean }
   | { ok: false; message: string; log: string; cancelled?: boolean };
 
+/** What the Plug-ins dialog asks a backend to do (core/plugins-node.ts; the desktop app's bundled CLI). */
+export type PluginAction = "install" | "update" | "remove" | "add-marketplace" | "remove-marketplace";
+/** A Tcl script an enabled plug-in provides, listed under Layout → Run script. */
+export interface PluginScript {
+  plugin: string;
+  pluginName: string;
+  name: string;
+  rel: string;
+}
+
 /** How far a running job has got. `value` is the latest sweep value written (time, for a transient run). */
 export interface JobProgress {
   seconds: number;
@@ -244,6 +255,13 @@ export interface Backend {
    */
   installAddon(id: string, archive?: string): Promise<AddonResult>;
   removeAddon(id: string): Promise<AddonResult>;
+  /** Plug-ins on this computer and the marketplaces' (core/plugins.ts); `refresh` fetches the marketplaces first. */
+  pluginsStatus(refresh: boolean): Promise<PluginsReport>;
+  /** Installs, updates or removes a plug-in, or adds or removes a marketplace. Never rejects. */
+  pluginAction(action: PluginAction, arg: string, marketplace?: string): Promise<PluginResult[]>;
+  /** The Tcl scripts enabled plug-ins provide (Layout → Run script). */
+  pluginScripts(): Promise<PluginScript[]>;
+  readPluginScript(plugin: string, rel: string): Promise<string>;
   /** A foundry cell's GDS file (under `cells/` in the PDK's installed tech folder), for export. */
   readPdkCellFile(pdkId: string, file: string): Promise<Uint8Array>;
   /** Fetches columns of a large result that were not sent with it; resolves to the plot with them filled in. */
@@ -510,6 +528,16 @@ async function tauriBackend(): Promise<Backend> {
         return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
       }
     },
+    pluginsStatus: (refresh) => invoke<PluginsReport>("plugins_status", { refresh }),
+    pluginAction: async (action, arg, marketplace) => {
+      try {
+        return await invoke<PluginResult[]>("plugins_action", { action, arg, marketplace: marketplace ?? null });
+      } catch (e) {
+        return [{ ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." }];
+      }
+    },
+    pluginScripts: () => invoke<PluginScript[]>("plugin_scripts"),
+    readPluginScript: (plugin, rel) => invoke<string>("read_plugin_script", { plugin, rel }),
     runEmJob: async (job) => {
       try {
         return await invoke<EmRun>("run_em_job", { job });
@@ -644,6 +672,16 @@ function httpBackend(): Backend {
         return { ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." };
       }
     },
+    pluginsStatus: (refresh) => call("pluginsStatus", { refresh }) as Promise<PluginsReport>,
+    pluginAction: async (action, arg, marketplace) => {
+      try {
+        return (await call("pluginAction", { action, arg, marketplace })) as PluginResult[];
+      } catch (e) {
+        return [{ ok: false, message: String((e as Error)?.message ?? e), fix: "Try again." }];
+      }
+    },
+    pluginScripts: () => call("pluginScripts", {}) as Promise<PluginScript[]>,
+    readPluginScript: (plugin, rel) => call("readPluginScript", { plugin, rel }) as Promise<string>,
     runEmJob: async (job) => {
       try {
         return (await call("runEmJob", { job })) as EmRun;

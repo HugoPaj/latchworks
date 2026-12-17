@@ -226,7 +226,7 @@ export interface AddonStatus {
   path: string;
   /** The program Latchworks would run for it (a WebAssembly add-on's module), and where that came from. */
   program: string | null;
-  source: "env" | "addon" | "bundled" | "path" | null;
+  source: "env" | "addon" | "plugin" | "bundled" | "path" | null;
   /** A WebAssembly add-on in use (installed or bundled): its content hash (`AddonToolSpec.contentSha256`). */
   contentSha256?: string | null;
   /** Why it cannot be installed, and what to do. */
@@ -258,6 +258,6 @@ export function formatBytes(n: number | null): string {
 /** One line per add-on for the CLI. */
 export function formatAddonStatus(s: AddonStatus): string {
   const state = s.installed ? `installed ${s.installedVersion ?? s.version}` : s.available ? `not installed (${formatBytes(s.size)})` : "not available";
-  const using = s.program ? `; uses ${s.program} (${s.source === "env" ? s.name + " variable" : s.source === "addon" ? "the add-on" : s.source === "bundled" ? "bundled" : "PATH"})` : "";
+  const using = s.program ? `; uses ${s.program} (${s.source === "env" ? s.name + " variable" : s.source === "addon" ? "the add-on" : s.source === "plugin" ? "a plug-in" : s.source === "bundled" ? "bundled" : "PATH"})` : "";
   return `${s.id.padEnd(8)} ${s.name} ${s.version}: ${state}${using}${s.problem && !s.installed ? `\n         ${s.problem} ${s.fix ?? ""}` : ""}`;
 }

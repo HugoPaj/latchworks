@@ -9,6 +9,7 @@ mod agent_link;
 mod datapath_bench;
 mod em;
 mod macros;
+mod plugins;
 mod raw;
 mod recovery;
 mod runs;
@@ -1294,6 +1295,10 @@ fn main() {
             addons_status,
             addons_install,
             addons_remove,
+            plugins::plugins_status,
+            plugins::plugins_action,
+            plugins::plugin_scripts,
+            plugins::read_plugin_script,
             read_pdk_cell_file,
             default_projects_dir,
             mcp_launcher,

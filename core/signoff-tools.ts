@@ -41,8 +41,8 @@ export interface ToolSpec {
 export interface ToolLaunch {
   program: string;
   version: string | null;
-  /** Where it came from: the bundled folder, LATCHWORKS_<TOOL>, an add-on (core/addons.ts), or PATH. */
-  source: "bundled" | "env" | "path" | "addon";
+  /** Where it came from: the bundled folder, LATCHWORKS_<TOOL>, an add-on (core/addons.ts), a plug-in (core/plugins.ts), or PATH. */
+  source: "bundled" | "env" | "path" | "addon" | "plugin";
   prefixArgs: string[];
   env: Record<string, string>;
   argStyle?: "strmrun";

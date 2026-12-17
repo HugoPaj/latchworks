@@ -2,7 +2,7 @@
 //
 //   node tools/cli.ts new     <projectDir> --pdk <pdkId> [--name n]
 //   node tools/cli.ts check   <projectDir> [--cell name] [--json]
-//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--json]
+//   node tools/cli.ts sim     <projectDir> [--cell name] [--corner id] [--engine ngspice|xyce|vacask] [--post-layout [--pex distributed|lumped|magic]] [--raw dir] [--json]
 //   node tools/cli.ts verify  <projectDir> [--cell name] [--testbench name] [--engine ngspice|xyce|vacask] [--json]
 //   node tools/cli.ts signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
 //   node tools/cli.ts signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -25,6 +25,9 @@
 //   node tools/cli.ts view    <projectDir> --cell name [--add spice|extracted|behavioral [--from file] [--id id] [--name n] [--subckt s] | --macro name | --delete id] [--json]
 //   node tools/cli.ts pins    <projectDir> [--freeze | --clear] [--json]
 //   node tools/cli.ts pdk check <pdkId | packageDir> [--json]
+//   node tools/cli.ts plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
+//   node tools/cli.ts plugin check <pluginDir> [--json]
+//   node tools/cli.ts plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
 //
 // Exit codes: 0 success, 1 a check, spec or simulation failed, 2 bad usage or setup.
 
@@ -34,6 +37,9 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
 import { pathToFileURL } from "node:url";
 import { ADDONS, ADDONS_RELEASE, formatAddonStatus, formatBytes } from "../core/addons.ts";
 import { addonsDir, installAddon, listAddons, removeAddon } from "../core/addons-node.ts";
+import { addMarketplace, installPlugin, isFolder, missingPdk, pluginsReport, removeMarketplace, removePlugin, updatePlugins } from "../core/plugins-node.ts";
+import { checkPlugin } from "../core/plugin-check-node.ts";
+import { formatInstalledPlugin, type PluginResult } from "../core/plugins.ts";
 import { defaultShuttle } from "../core/digital-flow.ts";
 import { hbAmplitude, hbThd } from "../core/harmonic-balance.ts";
 import { arrayRef, defaultRefPitch, placeMacro, placementBeside, placeSubcell, removeRef } from "../core/layout-hierarchy.ts";
@@ -56,7 +62,7 @@ import { parseQuantity, patchProject, type PatchOp } from "../core/agent-ops.ts"
 import { generateRfProbeFrame } from "../core/pad-ring-rf.ts";
 import { readPoleZero } from "../core/pole-zero.ts";
 import { buildMagicPexJob, buildSignoffJob, buildSignoffJobs, magicPexUnavailableReason, readMagicPexRun, readSignoffRun, signoffCellName, signoffChecks, signoffCoverageNote, signoffFindingLine, type SignoffJob, type SignoffReport } from "../core/signoff.ts";
-import type { Plot } from "../core/rawfile.ts";
+import { writeRaw, type Plot } from "../core/rawfile.ts";
 import { runOnEngine, SIMULATOR_ENGINES, type SimulatorEngine } from "../core/simulators.ts";
 import type { Circuit, StabilityNetlists } from "../core/netlist.ts";
 import { tianLoopGain } from "../core/stability.ts";
@@ -331,8 +337,8 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["lib", "into", "project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name"]);
-const BOOL_FLAGS = new Set(["no-cache", "include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend"]);
+const VALUE_FLAGS = new Set(["lib", "into", "project", "archive", "svg", "cell", "corner", "engine", "format", "out", "to", "testbench", "check", "shuttle", "pdk", "map", "die", "pads", "supply", "ground", "child", "at", "id", "rot", "nets", "array", "pitch", "delete", "names", "dir", "verilog", "top", "sdc", "clock", "util", "max-layer", "dnwell-tie", "kind", "turns", "inner", "width", "spacing", "topology", "length", "gap", "fingers", "line", "signals-w", "signals-e", "insert", "model", "connect", "freq", "add", "from", "macro", "subckt", "name", "marketplace", "devices", "raw"]);
+const BOOL_FLAGS = new Set(["no-cache", "include-fill", "json", "no-scale-voltages", "keep-widths", "help", "post-layout", "fill", "no-seal", "save", "remove", "export-only", "no-substrate-c", "mirror", "unpack", "signoff", "no-eco", "isolate-ground", "xspice", "sdf", "pgs", "guard-ring", "probe-frame", "via-fence", "bend", "offline", "no-sim"]);
 
 function parseArgs(argv: string[]): Args {
   const pos: string[] = [];
@@ -366,7 +372,7 @@ const USAGE = `Latchworks CLI
   new     <projectDir> --pdk <pdkId> [--name n]
           starts an empty project (one empty cell, top) in the folder, for harden, the MCP server or the app
   check   <projectDir> [--cell name] [--json]
-  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex distributed|lumped|magic]] [--json]
+  sim     <projectDir> [--cell name] [--corner id] [--engine ${SIMULATOR_ENGINES.join("|")}] [--post-layout [--pex distributed|lumped|magic]] [--raw dir] [--json]
   verify  <projectDir> [--cell name] [--testbench name] [--engine ${SIMULATOR_ENGINES.join("|")}] [--json]
   signoff <projectDir> [--cell name] [--check drc-magic|drc-klayout|lvs-netgen|lvs-klayout|antenna-magic|antenna-klayout|density-klayout,...] [--fill] [--die µm] [--timeout minutes] [--no-cache] [--json]
   signoff <projectDir> --macro name [--check id,...] [--timeout minutes] [--no-cache] [--json]
@@ -428,6 +434,16 @@ const USAGE = `Latchworks CLI
   pdk check <pdkId | packageDir> [--json]
           checks a PDK package (pdk.json): its fields, the references between devices, layers, rules, cells and decks,
           and, when installed, the files it names; exit 1 on any error
+  plugins [list|add-marketplace <url|dir>|remove-marketplace <name>|install <id>|update [id]|remove <id>] [--marketplace name] [--offline] [--json]
+          plug-ins (PDKs, symbols, tools, skills, scripts) from marketplaces: list shows what is installed and what each
+          marketplace offers (--offline: as last read); install and update check the pinned SHA-256 and the plug-in's
+          requires before anything is moved into place; a marketplace other than the official one is not reviewed by us
+  plugin check <pluginDir> [--json]
+          checks a plug-in folder: its manifest, every file it names, each kind as Latchworks reads it (a PDK as pdk check
+          does), and prints the SHA-256 a marketplace pins for it; exit 1 on any error
+  plugin test <pluginDir> [--devices a,b] [--no-sim] [--json]
+          plugin check, then each device of its PDKs laid out (built-in DRC and LVS clean) and simulated before and after
+          layout when ngspice and the models are here (what cannot run is skipped and said); exit 1 on a failure
 `;
 
 /** Each command's flags, as its lines in USAGE give them (the one list: a flag a command reads is written there). */
@@ -435,7 +451,7 @@ export const COMMAND_FLAGS: Map<string, Set<string>> = (() => {
   const out = new Map<string, Set<string>>();
   let cmd = "";
   for (const line of USAGE.split("\n")) {
-    const head = /^  ([a-z][a-z-]*)(?: check)?\s+[<[]/.exec(line);
+    const head = /^  ([a-z][a-z-]*)(?: check| test)?\s+[<[]/.exec(line);
     if (head) cmd = head[1];
     else if (!/^\s{3,}/.test(line)) cmd = "";
     if (!cmd) continue;
@@ -487,7 +503,10 @@ function cmdNew(a: Args, io: Io): number {
 
 function load(dir: string) {
   const project = readProjectDir(resolve(dir));
-  if (!listPdkIds().includes(project.pdk.id)) throw new UsageError(`This project uses the PDK "${project.pdk.id}", which is not installed. Installed: ${listPdkIds().join(", ")}.`);
+  if (!listPdkIds().includes(project.pdk.id)) {
+    const need = missingPdk(project.pdk.id, { refresh: false });
+    throw new UsageError(`${need.message} ${need.plugin ? `Install it: plugins install ${need.plugin}.` : "Add the marketplace that has it (plugins add-marketplace <url>), then install it."}`);
+  }
   const pdk = loadPdk(project.pdk.id);
   return { project, pdk, env: { pdk, project } as Env };
 }
@@ -699,7 +718,10 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
   }
   if (!pdk.simulator.ngspice.corners[corner]) throw new UsageError(`${pdk.manifest.name} has no corner "${corner}". Corners: ${Object.keys(pdk.simulator.ngspice.corners).join(", ")}.`);
   const cells = typeof a.flags.cell === "string" ? pickCells(project, a.flags.cell) : [project.cells[0]];
-  const report: { cell: string; ok: boolean; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured & { name: string; unit: string; limits?: { min?: number; max?: number }; pass?: boolean }>; message?: string; reason?: string; fix?: string; log?: string[]; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
+  // --raw: every plot of each cell's runs as a SPICE raw file, <dir>/<cell>.raw (the Python package reads them).
+  const rawDir = typeof a.flags.raw === "string" ? resolve(a.flags.raw) : null;
+  if (rawDir) mkdirSync(rawDir, { recursive: true });
+  const report: { cell: string; ok: boolean; raw?: string; postLayout?: PostLayout["summary"]; engine?: SimulatorEngine; seconds?: number; runs?: number; figures?: Record<string, number>; measurements?: Record<string, Measured & { name: string; unit: string; limits?: { min?: number; max?: number }; pass?: boolean }>; message?: string; reason?: string; fix?: string; log?: string[]; warnings?: string[]; phaseNoise?: ReturnType<typeof phaseNoiseSummary>; loadPull?: ReturnType<typeof loadPullSummary> }[] = [];
   let failed = false;
   let missingEngine = false;
   for (const cell of cells) {
@@ -727,7 +749,12 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       const measurements = measured && Object.fromEntries(ms.map((m) => [m.id, { name: m.name, unit: unitOf(m), ...measured[m.id], ...(m.min !== undefined || m.max !== undefined ? { limits: { min: m.min, max: m.max }, pass: passes(m, measured[m.id]?.value ?? null) } : {}) }]));
       const pn = runs[0].phaseNoise;
       const lp = cell.sim.loadPull?.on ? loadPullSummary(await loadPullOfPlots(plots, cell, env)) : undefined;
-      report.push({ cell: cell.name, ok: true, ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set([...views, ...runs.flatMap((r) => r.warnings)])] });
+      let raw: string | undefined;
+      if (rawDir) {
+        raw = join(rawDir, `${cell.name.replace(/[^A-Za-z0-9_.-]/g, "_")}.raw`);
+        writeFileSync(raw, writeRaw(plots.map((p) => ({ title: p.run ? `${cell.name} ${p.run.label}` : cell.name, name: p.name, variables: p.vars, points: p.points, data: p.data, ...(p.imag ? { imag: p.imag } : {}) }))));
+      }
+      report.push({ cell: cell.name, ok: true, ...(raw ? { raw } : {}), ...(post ? { postLayout: post.summary } : {}), ...(cellEngine !== engine ? { engine: cellEngine } : {}), seconds: runs.reduce((s, r) => s + r.seconds, 0), runs: runs.length, figures: quickFigures(runs[0].plots), ...(measurements ? { measurements } : {}), ...(pn ? { phaseNoise: phaseNoiseSummary(pn) } : {}), ...(lp ? { loadPull: lp } : {}), warnings: [...new Set([...views, ...runs.flatMap((r) => r.warnings)])] });
     } catch (e) {
       failed = true;
       if ((e as { install?: boolean }).install) missingEngine = true;
@@ -750,6 +777,7 @@ async function cmdSim(a: Args, io: Io): Promise<number> {
       }
       io.out.push(`${r.cell}: ${r.runs} ${r.runs === 1 ? "run" : "runs"} on ${r.engine ?? engine} (${pdk.manifest.name}, corner ${corner}) in ${r.seconds!.toFixed(2)} s`);
       if (r.postLayout) io.out.push(`  after layout: ${r.postLayout.text}`);
+      if (r.raw) io.out.push(`  raw file: ${r.raw}`);
       for (const w of r.warnings ?? []) io.out.push(`  note: ${w}`);
       for (const [k, v] of Object.entries(r.figures ?? {})) io.out.push(`  ${k.padEnd(28)} ${Number(v.toPrecision(5))}`);
       if (r.phaseNoise) {
@@ -2047,6 +2075,99 @@ async function cmdAddons(a: Args, io: Io): Promise<number> {
   throw new UsageError(`addons takes list, status, install <id> or remove <id>, not "${sub}".`);
 }
 
+/** `plugins …`: what is installed, what the marketplaces offer, and installing, updating and removing (core/plugins-node.ts). */
+async function cmdPlugins(a: Args, io: Io): Promise<number> {
+  const sub = a.dir || "list";
+  const arg = a.rest[0];
+  const market = typeof a.flags.marketplace === "string" ? a.flags.marketplace : undefined;
+  const say = (rs: PluginResult[]) => {
+    if (a.flags.json) io.out.push(JSON.stringify(rs.length === 1 ? rs[0] : { ok: rs.every((r) => r.ok), results: rs }, null, 2));
+    else
+      for (const r of rs) {
+        (r.ok ? io.out : io.err).push(r.message);
+        if (r.fix) (r.ok ? io.out : io.err).push(`  ${r.fix}`);
+      }
+    return rs.every((r) => r.ok) ? 0 : 1;
+  };
+  if (a.rest.length > 1) throw new UsageError(`plugins ${sub} takes one name, not ${a.rest.join(" ")}.`);
+  if (sub === "list") {
+    if (arg) throw new UsageError(`plugins list takes no name; it lists everything.`);
+    const r = await pluginsReport({ refresh: !a.flags.offline });
+    if (a.flags.json) io.out.push(JSON.stringify(r, null, 2));
+    else {
+      io.out.push(`Plug-ins (API ${r.api}, Latchworks ${r.app}, in ${r.dir}):`);
+      for (const p of r.installed) io.out.push(`  ${formatInstalledPlugin(p).replace(/\n/g, "\n  ")}`);
+      for (const m of r.marketplaces.filter((x) => !market || x.name === market)) {
+        io.out.push(`Marketplace ${m.name}${m.official ? "" : " (not reviewed by the Latchworks maintainers)"}: ${m.url}`);
+        if (m.problem) io.out.push(`  ${m.problem} ${m.fix ?? ""}`.trimEnd());
+        for (const e of m.plugins) io.out.push(`  ${e.id.padEnd(14)} ${e.version.padEnd(14)} ${e.update ? `update from ${e.installedVersion}` : e.installedVersion ? "installed" : ""}${e.description ? `  ${e.description}` : ""}`.trimEnd());
+      }
+    }
+    return 0;
+  }
+  if (sub === "add-marketplace") {
+    if (!arg) throw new UsageError("plugins add-marketplace needs a git address or a folder holding marketplace.json.");
+    return say([await addMarketplace(arg)]);
+  }
+  if (sub === "remove-marketplace") {
+    if (!arg) throw new UsageError("plugins remove-marketplace needs the marketplace's name (plugins list shows them).");
+    return say([removeMarketplace(arg)]);
+  }
+  if (sub === "install") {
+    if (!arg) throw new UsageError("plugins install needs a plug-in id (plugins list shows what each marketplace offers).");
+    return say([await installPlugin(arg, { ...(market ? { marketplace: market } : {}) })]);
+  }
+  if (sub === "update") return say(await updatePlugins(arg, { ...(market ? { marketplace: market } : {}) }));
+  if (sub === "remove") {
+    if (!arg) throw new UsageError("plugins remove needs a plug-in id (plugins list shows what is installed).");
+    return say([removePlugin(arg)]);
+  }
+  throw new UsageError(`plugins takes list, add-marketplace, remove-marketplace, install, update or remove, not "${sub}".`);
+}
+
+/** `plugin check|test <dir>`: a plug-in folder checked, or tried as Latchworks would use it. */
+async function cmdPlugin(a: Args, io: Io): Promise<number> {
+  const sub = a.dir;
+  if (sub !== "check" && sub !== "test") throw new UsageError(`Use "plugin check <pluginDir>" or "plugin test <pluginDir>".`);
+  const target = a.rest[0];
+  if (!target) throw new UsageError(`plugin ${sub} needs the plug-in's folder (the one holding latchworks-plugin.json).`);
+  if (a.rest.length > 1) throw new UsageError(`plugin ${sub} takes one folder, not ${a.rest.join(" ")}.`);
+  if (!isFolder(target)) throw new UsageError(`There is no folder ${resolve(target)}. Give the plug-in's folder.`);
+  if (sub === "check" && (a.flags.devices !== undefined || a.flags["no-sim"] !== undefined)) throw new UsageError("--devices and --no-sim are for plugin test.");
+  const dir = resolve(target);
+  const show = (findings: { severity: string; path: string; message: string; fix: string }[]) => {
+    for (const x of findings) io.out.push(`${x.severity === "error" ? "error  " : "warning"} ${x.path || "(folder)"}: ${x.message}\n        ${x.fix}`);
+  };
+  if (sub === "check") {
+    const r = checkPlugin(dir);
+    if (a.flags.json) io.out.push(JSON.stringify(r, null, 2));
+    else {
+      show(r.findings);
+      io.out.push(`${r.id ?? dir}${r.version ? ` ${r.version}` : ""}: ${r.errors} error${r.errors === 1 ? "" : "s"}, ${r.warnings} warning${r.warnings === 1 ? "" : "s"}`);
+      io.out.push(`sha256 ${r.sha256} (a marketplace pins this for a git or folder source)`);
+    }
+    return r.ok ? 0 : 1;
+  }
+  const devices = typeof a.flags.devices === "string" ? a.flags.devices.split(",").map((d) => d.trim()).filter(Boolean) : undefined;
+  const { pluginTest } = await import("./plugin-test.ts");
+  const r = await pluginTest(dir, { ...(devices ? { devices } : {}), simulate: !a.flags["no-sim"], runners: { postLayout, runPlannedHeadless } });
+  if (a.flags.json) io.out.push(JSON.stringify(r, null, 2));
+  else {
+    show(r.check.findings);
+    for (const p of r.pdks) {
+      io.out.push(`${p.id}:`);
+      for (const s of p.skipped) io.out.push(`  skipped: ${s}`);
+      for (const d of p.devices) {
+        io.out.push(`  ${d.id.padEnd(28)} layout ${d.layout.padEnd(7)} simulation ${d.simulation}${d.skipped && d.layout === "skipped" ? `  (${d.skipped})` : ""}`);
+        for (const x of d.problems) io.out.push(`    ${x}`);
+      }
+    }
+    for (const s of r.skipped) io.out.push(`skipped: ${s}`);
+    io.out.push(r.summary);
+  }
+  return r.ok ? 0 : 1;
+}
+
 /** The script's files, from `cwd` (Magic's rule: relative paths start from the folder it runs in). */
 export function nodeTclFs(cwd: string): TclFs {
   const at = (p: string) => resolve(cwd, p);
@@ -2343,6 +2464,8 @@ export async function runCli(argv: string[]): Promise<{ code: number; stdout: st
       checkFlags(a);
       if (a.cmd === "addons") code = await cmdAddons(a, io);
       else if (a.cmd === "pdk") code = cmdPdk(a, io);
+      else if (a.cmd === "plugins") code = await cmdPlugins(a, io);
+      else if (a.cmd === "plugin") code = await cmdPlugin(a, io);
       else if (!a.dir) throw new UsageError(`"${a.cmd}" needs ${a.cmd === "import-gds" ? "a .gds or .oas file" : a.cmd === "script" ? "a .tcl file" : "a project folder"}.\n\n${USAGE}`);
       else if (a.cmd === "new") code = cmdNew(a, io);
       else if (a.cmd === "check") code = await cmdCheck(a, io);

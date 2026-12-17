@@ -244,15 +244,17 @@ const memo = new WeakMap<object, Map<string, DeviceSymbol | null>>();
 /**
  * The package's symbol of a device, its pins under the device's pin names; null when the device
  * names none, or names one the package lacks or cannot read, or one that leaves a device pin off
- * (it is then drawn from its kind, and `pdk check` says why).
+ * (it is then drawn from its kind, and `pdk check` says why). A device that names none takes the
+ * symbol named after its id, when there is one (a symbols plug-in for a package: core/plugins.ts).
  */
 export function deviceSymbol(pdk: Pick<Pdk, "symbols">, dev: Pick<PdkDevice, "id" | "symbol" | "pins"> | undefined): DeviceSymbol | null {
-  if (!dev?.symbol) return null;
+  const name = symbolNameOf(pdk, dev);
+  if (!dev || !name) return null;
   let byDev = memo.get(pdk);
   if (!byDev) memo.set(pdk, (byDev = new Map()));
-  const key = `${dev.id}\u0000${dev.symbol}`;
+  const key = `${dev.id}\u0000${name}`;
   if (byDev.has(key)) return byDev.get(key)!;
-  const src = pdk.symbols?.[dev.symbol];
+  const src = pdk.symbols?.[name];
   const def = symbolDef(src);
   let out: DeviceSymbol | null = null;
   if (def) {
@@ -262,17 +264,24 @@ export function deviceSymbol(pdk: Pick<Pdk, "symbols">, dev: Pick<PdkDevice, "id
     });
     if (pins.every((p) => p)) {
       out = {
-        name: dev.symbol,
+        name,
         shapes: def.shapes,
         pins: pins as DeviceSymbol["pins"],
         box: extent(def),
         text: def.text ?? {},
-        ...(src && "xschem" in src ? { xschem: src.file ?? `${dev.symbol}.sym` } : {}),
+        ...(src && "xschem" in src ? { xschem: src.file ?? `${name}.sym` } : {}),
       };
     }
   }
   byDev.set(key, out);
   return out;
+}
+
+/** The symbol a device is drawn with: the one it names, else the one named after its id; undefined when neither. */
+export function symbolNameOf(pdk: Pick<Pdk, "symbols">, dev: Pick<PdkDevice, "id" | "symbol"> | undefined): string | undefined {
+  if (!dev) return undefined;
+  if (dev.symbol) return dev.symbol;
+  return pdk.symbols && Object.hasOwn(pdk.symbols, dev.id) ? dev.id : undefined;
 }
 
 /** A finding of `symbolProblems`, in `pdk check`'s terms. */
@@ -291,21 +300,22 @@ export function symbolProblems(pdk: Pick<Pdk, "symbols" | "devices">): SymbolPro
       out.push({ severity: "error", path: `symbols.${name}`, message: `Symbol ${name}${src && typeof src === "object" && "file" in src && src.file ? ` (${src.file})` : ""}: ${m}.`, fix: "Correct the symbol (docs/pdk-package-format.md, Symbols); devices that use it are drawn from their kind until then." });
   }
   pdk.devices.forEach((dev, i) => {
-    if (dev.symbol === undefined) return;
-    const path = `devices[${i}].symbol`;
-    const src = pdk.symbols?.[dev.symbol];
+    const name = symbolNameOf(pdk, dev);
+    if (name === undefined) return;
+    const path = dev.symbol === undefined ? `symbols.${name}` : `devices[${i}].symbol`;
+    const src = pdk.symbols?.[name];
     if (!src) {
-      out.push({ severity: "error", path, message: `${dev.id} names symbol ${dev.symbol}, which the package does not have.`, fix: `Add symbols/${dev.symbol}.json (or .sym) beside pdk.json, or an entry in "symbols".` });
+      out.push({ severity: "error", path, message: `${dev.id} names symbol ${name}, which the package does not have.`, fix: `Add symbols/${name}.json (or .sym) beside pdk.json, or an entry in "symbols".` });
       return;
     }
     const def = symbolDef(src);
     if (!def) return;
     const missing = dev.pins.filter((p) => !pinFor(def, p));
     if (missing.length)
-      out.push({ severity: "error", path, message: `Symbol ${dev.symbol} has no pin for ${dev.id}'s ${missing.map((p) => `${p.name} (${p.role})`).join(", ")}.`, fix: "Name each symbol pin after a device pin or its role; the device is drawn from its kind until then." });
+      out.push({ severity: "error", path, message: `Symbol ${name} has no pin for ${dev.id}'s ${missing.map((p) => `${p.name} (${p.role})`).join(", ")}.`, fix: "Name each symbol pin after a device pin or its role; the device is drawn from its kind until then." });
     const extra = def.pins.filter((sp) => !dev.pins.some((p) => p.name.toLowerCase() === sp.name.toLowerCase() || p.role.toLowerCase() === sp.name.toLowerCase()));
     if (extra.length)
-      out.push({ severity: "warning", path, message: `Symbol ${dev.symbol} has pins ${dev.id} does not: ${extra.map((p) => p.name).join(", ")}. They are drawn but connect to nothing.`, fix: "Remove them from the symbol, or use a symbol made for this device." });
+      out.push({ severity: "warning", path, message: `Symbol ${name} has pins ${dev.id} does not: ${extra.map((p) => p.name).join(", ")}. They are drawn but connect to nothing.`, fix: "Remove them from the symbol, or use a symbol made for this device." });
   });
   return out;
 }

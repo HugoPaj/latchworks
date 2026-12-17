@@ -13,7 +13,7 @@ pub(super) fn slashes(p: &Path) -> String {
     plain_path(p).to_string_lossy().replace('\\', "/")
 }
 
-pub(super) fn user_home() -> Option<PathBuf> {
+pub fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|v| !v.is_empty())
@@ -55,7 +55,27 @@ pub(super) fn is_bundled_pdk(root: &Path, id: &str) -> bool {
     root.join("pdks").join(id).join("pdk.json").is_file()
 }
 
+/// A plug-in package's data (core/pdk-node.ts `pluginPdkDataDir`): its own `data/` folder, else
+/// the bundled package's at the same version, else the setup cache's.
+fn plugin_data_dir(root: &Path, pkg: &crate::plugins::PluginPdk) -> PathBuf {
+    let own = pkg.dir.join("data");
+    if own.exists() {
+        return own;
+    }
+    let bundled = root.join("pdks").join(&pkg.id).join("pdk.json");
+    let same = fs::read_to_string(&bundled).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["version"].as_str() == Some(pkg.version.as_str()));
+    if same {
+        return root.join("pdk-data").join(&pkg.id);
+    }
+    cache_root().map(|c| c.join("pdks").join(&pkg.id).join(&pkg.version)).unwrap_or_else(|| root.join("pdk-data").join(&pkg.id))
+}
+
 pub(super) fn pdk_data_dir(root: &Path, id: &str, version: &str) -> PathBuf {
+    if plain_name(id) {
+        if let Some(pkg) = crate::plugins::plugin_pdk(id) {
+            return plugin_data_dir(root, &pkg);
+        }
+    }
     if is_bundled_pdk(root, id) {
         return root.join("pdk-data").join(id);
     }
@@ -71,6 +91,10 @@ pub(super) fn pdk_data_dir(root: &Path, id: &str, version: &str) -> PathBuf {
 pub fn pdk_tech_dir(root: &Path, id: &str) -> Option<PathBuf> {
     if !plain_name(id) {
         return None;
+    }
+    if let Some(pkg) = crate::plugins::plugin_pdk(id) {
+        let tech = plugin_data_dir(root, &pkg).join("tech");
+        return tech.is_dir().then_some(tech);
     }
     let bundled = root.join("pdk-data").join(id).join("tech");
     if bundled.is_dir() {
@@ -100,6 +124,14 @@ pub(super) fn read_pdk(root: &Path, id: &str) -> Result<Value, String> {
     if !plain_name(id) {
         return Err(format!("Invalid PDK id \"{id}\"."));
     }
+    // An enabled plug-in's package first: installing one of a bundled id is how it is updated.
+    if let Some(pkg) = crate::plugins::plugin_pdk(id) {
+        let text = fs::read_to_string(&pkg.file).map_err(|e| format!("Could not read {}: {e}", pkg.file.display()))?;
+        let mut val: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid: {e}", pkg.file.display()))?;
+        validate_custom_pdk_value(&val)?;
+        fill_custom_pdk_defaults(&mut val);
+        return Ok(val);
+    }
     let bundled_file = root.join("pdks").join(id).join("pdk.json");
     if bundled_file.is_file() {
         let text = fs::read_to_string(&bundled_file).map_err(|e| format!("Could not read {}: {e}", bundled_file.display()))?;
@@ -122,8 +154,23 @@ pub(super) fn read_pdk(root: &Path, id: &str) -> Result<Value, String> {
 /// core/pdk-node.ts does: a `.json` parsed, a `.sym` as `{ "xschem": text, "file": ... }`, which
 /// the window reads (core/model/pdk-symbol.ts); a `.json` that does not parse as `{ "error", "file" }`.
 pub(super) fn with_symbol_files(pdk: &mut Value, package_dir: &Path) {
-    let dir = package_dir.join("symbols");
-    let Ok(entries) = fs::read_dir(&dir) else { return };
+    with_symbol_dir(pdk, &package_dir.join("symbols"), "symbols/");
+}
+
+/// A package's symbols with every enabled plug-in's symbols folder for it read in after its own
+/// (core/pdk-node.ts `withPluginSymbols`).
+pub(super) fn with_all_symbols(pdk: &mut Value, package_dir: &Path) {
+    with_symbol_files(pdk, package_dir);
+    let id = pdk["id"].as_str().unwrap_or("").to_string();
+    for dir in crate::plugins::plugin_symbol_dirs(&id) {
+        if dir != package_dir.join("symbols") {
+            with_symbol_dir(pdk, &dir, "");
+        }
+    }
+}
+
+fn with_symbol_dir(pdk: &mut Value, dir: &Path, shown: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -147,9 +194,9 @@ pub(super) fn with_symbol_files(pdk: &mut Value, package_dir: &Path) {
         }
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let entry = if ext == "sym" {
-            json!({ "xschem": text, "file": format!("symbols/{name}") })
+            json!({ "xschem": text, "file": format!("{shown}{name}") })
         } else {
-            serde_json::from_str::<Value>(&text).unwrap_or_else(|e| json!({ "error": format!("it is not valid JSON ({e})"), "file": format!("symbols/{name}") }))
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|e| json!({ "error": format!("it is not valid JSON ({e})"), "file": format!("{shown}{name}") }))
         };
         pdk["symbols"][stem] = entry;
     }
@@ -181,11 +228,29 @@ pub fn list_pdks(root: &Path) -> Result<Vec<Value>, String> {
     let text = fs::read_to_string(&index).map_err(|e| format!("Could not read {}: {e}", index.display()))?;
     let ids: Vec<String> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for id in ids {
-        let mut pdk = read_pdk(root, &id)?;
-        with_symbol_files(&mut pdk, &root.join("pdks").join(&id));
+    let from_plugins = crate::plugins::plugin_pdks();
+    // A plug-in's package of a bundled id takes the bundled one's place; the others follow them.
+    let mut listed: Vec<String> = Vec::new();
+    for id in ids.iter().cloned().chain(from_plugins.iter().map(|p| p.id.clone()).filter(|p| !ids.contains(p))) {
+        if listed.contains(&id) || !plain_name(&id) {
+            continue;
+        }
+        listed.push(id.clone());
+        let plugin = from_plugins.iter().find(|p| p.id == id);
+        let mut pdk = match read_pdk(root, &id) {
+            Ok(p) => p,
+            // A plug-in's broken package is left out (Plug-ins says why); a bundled one is an error.
+            Err(_) if plugin.is_some() => continue,
+            Err(e) => return Err(e),
+        };
+        let dir = plugin.map(|p| p.dir.clone()).unwrap_or_else(|| root.join("pdks").join(&id));
+        with_all_symbols(&mut pdk, &dir);
         let installed = pdk_installed(root, &pdk, &id);
-        out.push(json!({ "pdk": pdk, "installed": installed, "custom": false }));
+        let mut entry = json!({ "pdk": pdk, "installed": installed, "custom": false });
+        if let Some(p) = plugin {
+            entry["plugin"] = json!(crate::plugins::enabled().into_iter().find(|x| x.pdks.iter().any(|k| k.file == p.file)).map(|x| x.id).unwrap_or_default());
+        }
+        out.push(entry);
     }
     if let Some(custom_dir) = custom_pdks_dir() {
         if let Ok(entries) = fs::read_dir(&custom_dir) {
@@ -193,7 +258,7 @@ pub fn list_pdks(root: &Path) -> Result<Vec<Value>, String> {
                 .flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
                 .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|id| safe_custom_pdk_id(id) && !is_bundled_pdk(root, id))
+                .filter(|id| safe_custom_pdk_id(id) && !is_bundled_pdk(root, id) && !listed.contains(id))
                 .collect();
             custom_ids.sort();
             for id in custom_ids {
@@ -207,7 +272,7 @@ pub fn list_pdks(root: &Path) -> Result<Vec<Value>, String> {
                     continue;
                 }
                 fill_custom_pdk_defaults(&mut pdk);
-                with_symbol_files(&mut pdk, &custom_dir.join(&id));
+                with_all_symbols(&mut pdk, &custom_dir.join(&id));
                 let installed = pdk_installed(root, &pdk, &id);
                 out.push(json!({ "pdk": pdk, "installed": installed, "custom": true }));
             }
@@ -231,7 +296,7 @@ pub(super) fn is_unsafe_spice_line(line: &str) -> bool {
 /// The PDK package format this build reads up to; core/model/project-format.ts PDK_FORMAT_VERSION.
 const PDK_FORMAT_VERSION: u32 = 0;
 
-pub(super) fn validate_custom_pdk_value(d: &Value) -> Result<(), String> {
+pub fn validate_custom_pdk_value(d: &Value) -> Result<(), String> {
     let obj = d.as_object().ok_or("A PDK package must be a JSON object.")?;
     let mut errors = Vec::new();
     let format = obj.get("format").and_then(|v| v.as_str()).unwrap_or("");

@@ -31,6 +31,8 @@ are read. The project format's code is `core/model/project-format.ts`; its tests
 | App link | `~/.latchworks/live/<pid>.json`, `"latchworks.live/<n>"` | 0 | between the app and the MCP server of one release | ignored | ignored |
 | Live session | the relay's room header (`latchworks.room/0`, `/1` for end-to-end encrypted rooms), the client's `hello` `v: 1` | 1 | between peers | refused by the relay | refused by the relay |
 | Add-on catalog and bundled tools | `core/addons.json`, `tool.json` | per release (`addons-v1`, `signoff-tools-v1`) | pinned by hash | — | — |
+| Plug-in manifest | `latchworks-plugin.json` `"latchworks.plugin/<n>"`, `requires.api` | 0, API 1 (`PLUGIN_FORMAT`, `PLUGIN_API_VERSION` in `core/plugins.ts`; also `app/src-tauri/src/plugins.rs`) | yes | an older API is off, with "Update the plug-in" | refused on install; an installed one is off, with "Update Latchworks" |
+| Marketplace index | `marketplace.json` `"latchworks.marketplace/<n>"` | 0 (`MARKETPLACE_FORMAT`) | yes | — | refused, the cached copy kept |
 
 `latchworks.circuit/0` (`core/netlist.ts`) is an in-memory form between the document model and
 the netlister. It is never saved, so it is not on this list.
@@ -49,7 +51,8 @@ typecheck and `test/project-field-matrix.test.ts` until it is decided there.
 | CLI (`node tools/cli.ts`, `latchworks cli`) | command names, flags, exit codes (0 success, 1 a check failed, 2 usage or setup), `--json` fields | `COMMAND_FLAGS` from the usage text; `test/cli-mcp-parity.test.ts`; `test/mcp-contract-fuzz.test.ts` |
 | MCP server (`latchworks mcp`) | tool names, argument names and shapes, reply fields | `tools/mcp-schemas.ts`; the same two tests |
 | PDK package | the fields in `docs/pdk-package-format.md` | `pdk check`, `test/pdk-check.test.ts` |
-| Plug-in API | not yet: it starts at `latchworks.plugin/0` with the plug-in library (docs/ecosystem-plan.md B) | — |
+| Plug-in API 1 | the manifest (`latchworks.plugin/0`), the PDK package format, the symbol format (`symbols/<name>.json`, xschem `.sym`), the tool description (the add-ons' `tool.json`), skills (`SKILL.md`) and Tcl scripts; docs/plugins.md | `plugin check`, `plugin test`; `test/plugins.test.ts`, `test/pdk-symbols.test.ts`; changed only as "What a breaking change needs" says |
+| Python package `latchworks` (`python/`) | the wrappers' names and fields; it reads the CLI's `--json`, so it follows the CLI | `python/tests` |
 
 The UI, `core/` and `app/` modules, and the dev backend are not interfaces. They change freely.
 

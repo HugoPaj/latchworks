@@ -117,6 +117,9 @@ mod tests {
         fs::create_dir_all(root.join("pdks").join("sky130")).unwrap();
         fs::write(root.join("pdks").join("sky130").join("pdk.json"), "{}").unwrap();
         fs::write(root.join("pdks").join("index.json"), "[]").unwrap();
+        // No installed plug-in's package in the list (src/plugins.rs).
+        let _plugins = crate::plugins::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("LATCHWORKS_PLUGINS", root.join("no-plugins"));
         std::env::set_var("LATCHWORKS_CUSTOM_PDKS_DIR", &custom);
 
         let valid_json = json!({
@@ -188,6 +191,7 @@ mod tests {
         assert!(list_pdks(&root).unwrap().is_empty());
 
         std::env::remove_var("LATCHWORKS_CUSTOM_PDKS_DIR");
+        std::env::remove_var("LATCHWORKS_PLUGINS");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&custom);
     }

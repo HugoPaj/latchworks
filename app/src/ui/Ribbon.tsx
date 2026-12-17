@@ -64,7 +64,7 @@ const HELP_TAB: { id: RibbonTab; label: string; groups: Group[] } = {
   label: "Help",
   groups: [
     { label: "Learn", items: ["tutorial", "shortcuts"] },
-    { label: "Latchworks", items: ["addons", "updates", "about"] },
+    { label: "Latchworks", items: ["plugins", "updates", "about"] },
   ],
 };
 

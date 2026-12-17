@@ -7,9 +7,19 @@ import { diffCells } from "../core/model/diff.ts";
 import type { Env } from "../core/model/symbols.ts";
 import type { Comment, CommentAnchor, Project } from "../core/model/types.ts";
 import { type ToolDef, defTool, ToolError, pdkOf, sig, num, target, cellArg, simulateCell, measureByName, resolveInputFile } from "./mcp-core.ts";
+
+/** A plug-in action's results as a reply: refused (an error the agent reads) when any failed. */
+function pluginReply(rs: PluginResult[]) {
+  const bad = rs.find((r) => !r.ok);
+  if (bad) throw new ToolError(`${bad.message}${bad.fix ? ` ${bad.fix}` : ""}`);
+  return { json: rs.length === 1 ? rs[0] : { ok: true, results: rs } };
+}
 import { importXschemInto, readXschemFiles } from "./xschem-import.ts";
 import { frozenPins, pinProblems } from "../core/version-pins.ts";
 import { runningVersions } from "../core/versions-node.ts";
+import { addMarketplace, installPlugin, pluginsReport, removeMarketplace, removePlugin, updatePlugins } from "../core/plugins-node.ts";
+import { checkPlugin } from "../core/plugin-check-node.ts";
+import type { PluginResult } from "../core/plugins.ts";
 
 /** Spec metrics at the nominal condition (for experiment comparison). */
 async function nominalMetrics(project: Project, cellName: string | undefined): Promise<Record<string, number | null>> {
@@ -127,6 +137,43 @@ export const projectTools: ToolDef[] = [
     } else if (action !== "show") throw new ToolError("action must be show, freeze or clear.");
     const problems = action === "show" && p.pins ? pinProblems(p, await runningVersions(p, t.pdk)) : [];
     return { json: { pdk: p.pdk, pins: p.pins ?? null, problems, ...(action === "show" && !p.pins ? { note: "Nothing is pinned. Freeze (action freeze) before a tapeout so the work can be reproduced." } : {}) } };
+  }),
+  defTool("plugins", async (server, a) => {
+    // cli plugins and cli plugin check: plug-ins are this computer's, not the project's.
+    const action = a.action ?? "list";
+    const need = (k: "id" | "marketplace" | "source" | "dir") => {
+      if (typeof a[k] !== "string" || !a[k].trim()) throw new ToolError(`action ${action} needs ${k}.`);
+      return a[k].trim() as string;
+    };
+    switch (action) {
+      case "list": {
+        const r = await pluginsReport({ refresh: !a.offline });
+        const market = typeof a.marketplace === "string" ? a.marketplace : null;
+        if (market && !r.marketplaces.some((m) => m.name === market)) throw new ToolError(`There is no marketplace ${market}. Marketplaces: ${r.marketplaces.map((m) => m.name).join(", ") || "none"}.`);
+        return { json: { ...r, marketplaces: r.marketplaces.filter((m) => !market || m.name === market) } };
+      }
+      case "install":
+        return pluginReply([await installPlugin(need("id"), typeof a.marketplace === "string" ? { marketplace: a.marketplace } : {})]);
+      case "update":
+        return pluginReply(await updatePlugins(typeof a.id === "string" && a.id ? a.id : undefined, typeof a.marketplace === "string" ? { marketplace: a.marketplace } : {}));
+      case "remove":
+        return pluginReply([removePlugin(need("id"))]);
+      case "add_marketplace": {
+        const src = need("source");
+        // A git address as given; a folder only inside the project, as every file an agent names.
+        const where = /^(https:\/\/|ssh:\/\/|git@)/.test(src) ? src : resolveInputFile(server, src, "give a git address", "source");
+        return pluginReply([await addMarketplace(where)]);
+      }
+      case "remove_marketplace":
+        return pluginReply([removeMarketplace(need("marketplace"))]);
+      case "check": {
+        const dir = resolveInputFile(server, need("dir"), "copy the plug-in into the project", "dir");
+        const r = checkPlugin(dir);
+        return { json: r };
+      }
+      default:
+        throw new ToolError("action must be list, install, update, remove, add_marketplace, remove_marketplace or check.");
+    }
   }),
   defTool("review_comments", (server, a) => {
     const t = target(server, a);

@@ -10,7 +10,9 @@ import { tclConsole } from "../desktop-lifecycle.ts";
 import { backend } from "../bridge.ts";
 import { layoutActions } from "../model/layout-store.ts";
 import { actions, useApp } from "../store.ts";
-import { addToFolder, cancelConsoleRun, pickFiles, runConsoleScript, runScriptFromFile, setConsoleFocus, tclRunning } from "./tcl-console-run.ts";
+import { addToFolder, cancelConsoleRun, listPluginScripts, pickFiles, runConsoleScript, runPluginScript, runScriptFromFile, setConsoleFocus, tclRunning } from "./tcl-console-run.ts";
+import type { PluginScript } from "../bridge.ts";
+import { scriptGroups } from "../model/plugins-view.ts";
 import { Dropdown } from "./Dropdown.tsx";
 import { Icon } from "./Icon.tsx";
 import "./tcl-console.css";
@@ -75,6 +77,8 @@ export function TclConsole() {
   }, [text]);
 
   const busy = tclRunning();
+  const [scripts, setScripts] = useState<PluginScript[]>([]);
+  useEffect(() => void listPluginScripts().then(setScripts), []);
   const run = () => {
     const src = text;
     // One run at a time: the command stays in the line until the running one ends.
@@ -163,6 +167,25 @@ export function TclConsole() {
                 <hr />
                 {outputs.length > 1 && <button onClick={() => { close(); void (async () => { for (const p of outputs) await saveFile(p); })(); }}>Save all</button>}
                 <button onClick={() => { close(); pickFiles("", (f) => void addToFolder(f)); }}>Add file</button>
+              </div>
+            )}
+          </Dropdown>
+        )}
+        {scripts.length > 0 && (
+          <Dropdown className="ghost small" title="Scripts your plug-ins provide" align="right" button={<>Plug-in scripts<span className="si-n">{scripts.length}</span></>}>
+            {(close) => (
+              <div data-tcl="plugin-scripts">
+                {scriptGroups(scripts).map((g, i) => (
+                  <div key={g.plugin}>
+                    {i > 0 && <hr />}
+                    <div className="tcl-file input" title={g.label}><span className="tcl-file-name">{g.label}</span></div>
+                    {g.scripts.map((s) => (
+                      <button key={s.rel} className="tcl-file" disabled={!!busy} title={`Run ${s.rel} from ${g.label}`} data-plugin-script={`${g.plugin}/${s.rel}`} onClick={() => { close(); void runPluginScript({ plugin: g.plugin, rel: s.rel, name: s.name }); }}>
+                        <span className="tcl-file-name">{s.name}</span><span className="tcl-file-act">Run</span>
+                      </button>
+                    ))}
+                  </div>
+                ))}
               </div>
             )}
           </Dropdown>

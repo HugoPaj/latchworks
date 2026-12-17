@@ -1,0 +1,19 @@
+{
+  "format": "latchworks.plugin/0",
+  "id": "gf180mcu",
+  "name": "GlobalFoundries GF180MCU",
+  "version": "2026.11.17",
+  "publisher": "Latchworks",
+  "license": "Apache-2.0",
+  "description": "GlobalFoundries' open 180 nm MCU process: models, devices, layout rules and the sign-off decks.",
+  "homepage": "https://github.com/google/gf180mcu-pdk",
+  "requires": {
+    "latchworks": ">=0.3.24",
+    "api": 1
+  },
+  "provides": {
+    "pdks": [
+      "pdk.json"
+    ]
+  }
+}

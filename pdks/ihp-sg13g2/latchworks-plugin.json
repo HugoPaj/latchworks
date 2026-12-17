@@ -1,0 +1,19 @@
+{
+  "format": "latchworks.plugin/0",
+  "id": "ihp-sg13g2",
+  "name": "IHP SG13G2",
+  "version": "0.4.0-2",
+  "publisher": "Latchworks",
+  "license": "Apache-2.0",
+  "description": "IHP's open 130 nm SiGe BiCMOS process: models, devices, layout rules and the sign-off decks.",
+  "homepage": "https://github.com/IHP-GmbH/IHP-Open-PDK",
+  "requires": {
+    "latchworks": ">=0.3.24",
+    "api": 1
+  },
+  "provides": {
+    "pdks": [
+      "pdk.json"
+    ]
+  }
+}

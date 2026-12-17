@@ -2,13 +2,14 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Pdk, PdkPlugin } from "./pdk.ts";
 import { validateCustomPdk } from "./pdk-migrate.ts";
 import { createHash } from "node:crypto";
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from "node:zlib";
 import { symbolsFromFiles } from "./model/pdk-symbol.ts";
 import { foundryFileMismatch, PACK_OVER_BYTES, PACKED_SUFFIX, pinnedTechFileSha256, registerFoundryLoader } from "./foundry-cells.ts";
+import { pluginPdkPackages, pluginSymbolDirs } from "./plugins-installed.ts";
 
 const BUNDLED_PDK_IDS = ["sky130", "gf180mcu", "ihp-sg13g2"] as const;
 const SAFE_PDK_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -91,9 +92,33 @@ export function listCustomPdkIds(): string[] {
   return out.sort();
 }
 
+/**
+ * Every installed package's id: the bundled ones, the custom ones, then those of enabled
+ * plug-ins (core/plugins-installed.ts). A plug-in's package of a bundled id replaces the bundled
+ * one (an update installed from a marketplace); a custom one keeps its place.
+ */
 export function listPdkIds(): string[] {
   const bundled = BUNDLED_PDK_IDS.filter((d) => existsSync(join(pdksDir(), d, "pdk.json")));
-  return [...bundled, ...listCustomPdkIds()];
+  const custom = listCustomPdkIds();
+  const fromPlugins = pluginPdkPackages().map((p) => p.id).filter((id) => SAFE_PDK_ID.test(id) && !(bundled as string[]).includes(id) && !custom.includes(id));
+  return [...bundled, ...custom, ...fromPlugins];
+}
+
+/**
+ * Where a plug-in's package keeps its models and decks: its own `data/` folder when it ships one,
+ * else the bundled package's data when it is the same package at the same version (the app's
+ * resources or the setup cache), else the setup cache's place for it.
+ */
+export function pluginPdkDataDir(pkg: { id: string; dir: string; version: string }): string {
+  if (existsSync(join(pkg.dir, "data"))) return join(pkg.dir, "data");
+  const bundledFile = join(pdksDir(), pkg.id, "pdk.json");
+  const res = resourcesRoot();
+  if (res && existsSync(bundledFile)) {
+    try {
+      if ((JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk).version === pkg.version) return join(res, "pdk-data", pkg.id);
+    } catch {}
+  }
+  return join(cacheRoot(), "pdks", pkg.id, pkg.version);
 }
 
 /**
@@ -173,11 +198,22 @@ export function readTechFile(pdk: Pick<LoadedPdk, "id" | "dataDir" | "sources">,
  * `symbols` (core/model/pdk-symbol.ts); an entry pdk.json gives itself wins.
  */
 export function withSymbolFiles<T extends Pdk>(pdk: T, packageDir: string): T {
-  const dir = join(packageDir, "symbols");
+  return withSymbolDir(pdk, join(packageDir, "symbols"));
+}
+
+/** A folder's `<name>.json` and `<name>.sym` symbol files read into the package's `symbols`; an entry it already has wins. */
+export function withSymbolDir<T extends Pdk>(pdk: T, dir: string): T {
   if (!existsSync(dir)) return pdk;
   const files: Record<string, string> = {};
   for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isFile() && /\.(json|sym)$/.test(e.name)) files[e.name] = readFileSync(join(dir, e.name), "utf8");
   return Object.keys(files).length ? { ...pdk, symbols: symbolsFromFiles(files, pdk.symbols) } : pdk;
+}
+
+/** The symbols folders of enabled plug-ins for this package read in after the package's own (core/plugins-installed.ts). */
+function withPluginSymbols<T extends Pdk>(pdk: T): T {
+  let out = pdk;
+  for (const dir of pluginSymbolDirs(pdk.id)) out = withSymbolDir(out, dir);
+  return out;
 }
 
 /** Lets the GDS exporter read the package's foundry cells (`layout.cells`) from its installed tech folder. */
@@ -188,13 +224,20 @@ function withFoundryCells(pdk: LoadedPdk): LoadedPdk {
 
 export function loadPdk(id: string): LoadedPdk {
   assertSafePdkId(id);
+  // An enabled plug-in's package first: installing one of a bundled id is how it is updated.
+  const fromPlugin = pluginPdkPackages().find((p) => p.id === id);
+  if (fromPlugin) {
+    const checked = validateCustomPdk(readFileSync(fromPlugin.file, "utf8"));
+    if (!checked.ok) throw new Error(`The plug-in ${fromPlugin.plugin}'s PDK "${id}" is invalid: ${checked.errors.join("; ")}`);
+    return withFoundryCells(withPluginSymbols(withSymbolFiles({ ...checked.pdk, packageDir: fromPlugin.dir, dataDir: pluginPdkDataDir(fromPlugin) }, fromPlugin.dir)));
+  }
   const bundledDir = safeChildDir(pdksDir(), id);
   const bundledFile = join(bundledDir, "pdk.json");
   if (existsSync(bundledFile)) {
     const pdk = JSON.parse(readFileSync(bundledFile, "utf8")) as Pdk;
     if (pdk.id !== id) throw new Error(`PDK package folder "${id}" declares id "${pdk.id}"`);
     const res = resourcesRoot();
-    return withFoundryCells(withSymbolFiles({ ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) }, bundledDir));
+    return withFoundryCells(withPluginSymbols(withSymbolFiles({ ...pdk, packageDir: bundledDir, dataDir: res ? join(res, "pdk-data", pdk.id) : join(cacheRoot(), "pdks", pdk.id, pdk.version) }, bundledDir)));
   }
   const customDir = safeChildDir(customPdksDir(), id);
   const customFile = join(customDir, "pdk.json");
@@ -202,9 +245,21 @@ export function loadPdk(id: string): LoadedPdk {
     const checked = validateCustomPdk(readFileSync(customFile, "utf8"));
     if (!checked.ok) throw new Error(`Custom PDK "${id}" is invalid: ${checked.errors.join("; ")}`);
     if (checked.pdk.id !== id) throw new Error(`Custom PDK folder "${id}" declares id "${checked.pdk.id}"`);
-    return withFoundryCells(withSymbolFiles({ ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) }, customDir));
+    return withFoundryCells(withPluginSymbols(withSymbolFiles({ ...checked.pdk, packageDir: customDir, dataDir: join(cacheRoot(), "pdks", checked.pdk.id, checked.pdk.version) }, customDir)));
   }
-  throw new Error(`No PDK package named "${id}" (looked for ${bundledFile} and ${customFile})`);
+  throw new Error(`No PDK package named "${id}" (looked for ${bundledFile}, ${customFile} and the installed plug-ins)`);
+}
+
+/**
+ * A package read from a pdk.json outside the installed ones (a plug-in being tested), as `loadPdk`
+ * reads a plug-in's: validated, its symbols read in, its data in its own data/ folder, else where
+ * `pluginPdkDataDir` finds it.
+ */
+export function loadPdkFile(file: string): LoadedPdk {
+  const checked = validateCustomPdk(readFileSync(file, "utf8"));
+  if (!checked.ok) throw new Error(`${file} is not a valid PDK package: ${checked.errors.join("; ")}`);
+  const dir = dirname(resolve(file));
+  return withFoundryCells(withPluginSymbols(withSymbolFiles({ ...checked.pdk, packageDir: dir, dataDir: pluginPdkDataDir({ id: checked.pdk.id, dir, version: checked.pdk.version }) }, dir)));
 }
 
 /** Validates and persists a custom pdk.json into the custom PDKs directory so it survives reload. */

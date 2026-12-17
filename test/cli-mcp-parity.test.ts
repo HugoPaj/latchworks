@@ -18,7 +18,7 @@ const EVERY = new Set(["help", "json"]);
 const PARITY: Record<string, Command> = {
   new: { why: "An MCP server works on one project, opened with --project or the app's: the folder is made with cli new or the app." },
   check: { tool: "describe_circuit", flags: {} },
-  sim: { tool: "run_sim", flags: { "post-layout": "postLayout", pex: "pexMode" } },
+  sim: { tool: "run_sim", flags: { "post-layout": "postLayout", pex: "pexMode", raw: { why: "run_sim returns the measurements and figures as JSON and keeps the waveforms for read_waveform; a raw file is for scripts (the Python package) reading the CLI's output." } } },
   verify: { tool: "run_specs_matrix", flags: {} },
   signoff: { tool: "signoff", flags: { check: "checks", die: "dieUm", timeout: "timeoutMinutes", "no-cache": "cache", macro: { tool: "signoff_macro", arg: "cell" } } },
   density: { tool: "check_density", flags: { die: "dieUm", fill: { tool: "add_fill" }, save: { tool: "add_fill", arg: "save" }, out: { tool: "export_design", arg: "outDir" } } },
@@ -100,6 +100,14 @@ const PARITY: Record<string, Command> = {
   },
   pins: { tool: "pin_versions", flags: { freeze: "action", clear: "action" } },
   pdk: { why: "pdk check reads a package's files before it is installed; get_pdk_devices lists an installed package's devices." },
+  plugins: { tool: "plugins", flags: { marketplace: "marketplace", offline: "offline" } },
+  plugin: {
+    tool: "plugins",
+    flags: {
+      devices: { why: "plugin test lays out and simulates every device of a plug-in's PDKs, minutes of work its author runs in CI (the marketplace's workflow); an agent checks a plug-in with plugins action=check." },
+      "no-sim": { why: "A flag of plugin test, which an agent does not run (see devices)." },
+    },
+  },
 };
 
 const schemaOf = (tool: string) => (TOOL_SCHEMAS as Record<string, { description: string; inputSchema: { properties?: Record<string, { items?: { properties?: Record<string, unknown> } }> } }>)[tool];

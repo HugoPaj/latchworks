@@ -937,6 +937,18 @@ export const TOOL_SCHEMAS: Record<string, ToolSchemaMeta> = {
       action: S.str("show, freeze or clear.", { enum: ["show", "freeze", "clear"] }),
     }),
   },
+  plugins: {
+    title: "Plug-ins",
+    description: "Plug-ins on this computer (PDK packages, device symbols, tools, agent skills, Tcl scripts) and the marketplaces they come from, as cli plugins and cli plugin check do. action=list (default: what is installed, each marketplace's plug-ins and their updates; offline: as last read) · install (id; marketplace to choose one) · update (id, or every plug-in) · remove (id) · add_marketplace (source: a git address, or a folder inside the project) · remove_marketplace (marketplace) · check (dir: a plug-in folder inside the project; its findings and the SHA-256 a marketplace pins). Install checks the pinned SHA-256 and the plug-in's requires first. Only the official marketplace is reviewed by the Latchworks maintainers: install from another only what the user asked for.",
+    inputSchema: S.obj({
+      action: S.str("list, install, update, remove, add_marketplace, remove_marketplace or check.", { enum: ["list", "install", "update", "remove", "add_marketplace", "remove_marketplace", "check"] }),
+      id: S.str("install, update, remove: the plug-in's id."),
+      marketplace: S.str("install, update: the marketplace to take it from; remove_marketplace: its name; list: show only it."),
+      source: S.str("add_marketplace: a git address (https://…) or a folder inside the project holding marketplace.json."),
+      dir: S.str("check: the plug-in's folder (holding latchworks-plugin.json), inside the project folder."),
+      offline: S.bool("list: the marketplaces as last read, without fetching them."),
+    }),
+  },
 };
 
 const editDistance = (a: string, b: string): number => {

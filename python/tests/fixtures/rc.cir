@@ -1,0 +1,14 @@
+* rc
+V1 in 0 dc 1 ac 1 pulse(0 1 0 1n 1n 5u 10u)
+R1 in out 1k
+C1 out 0 1n
+.control
+set filetype=ascii
+op
+ac dec 5 1k 1meg
+tran 0.1u 2u
+write rc-ascii.raw op1.all ac1.all tran1.all
+set filetype=binary
+write rc-bin.raw op1.all ac1.all tran1.all
+.endc
+.end
