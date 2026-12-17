@@ -189,6 +189,19 @@ test("plugin check reads every kind and names what is wrong, with a fix", () => 
   for (const f of r.findings) assert.ok(f.fix, JSON.stringify(f));
 });
 
+test("a tool whose tool.json comes in its archive (the Xyce plug-in) checks clean before install, and not when installed without it", () => {
+  const dir = join(root, "check-archived-tool");
+  mkdirSync(dir, { recursive: true });
+  const archive = { url: "https://example.invalid/solver-linux-x64.tar.gz", sha256: sha(Buffer.from("solver archive")), size: 1 };
+  writeFileSync(join(dir, "latchworks-plugin.json"), JSON.stringify({ format: "latchworks.plugin/0", id: "solver", name: "Solver", version: "1.0", publisher: "Example", license: "MIT", requires: { latchworks: ">=0.3.0", api: 1 }, provides: { tools: ["solver/tool.json"] }, archives: { "linux-x64": archive } }));
+  const before = checkPlugin(dir);
+  assert.equal(before.ok, true, JSON.stringify(before.findings));
+  assert.ok(before.findings.some((f) => f.severity === "warning" && /should come from the plug-in's archive/.test(f.message)));
+  const installed = checkPlugin(dir, { installing: true });
+  assert.equal(installed.ok, false);
+  assert.ok(installed.findings.some((f) => f.severity === "error" && /solver\/tool\.json is missing/.test(f.message)));
+});
+
 // ---------- a third party's marketplace, a local git repository ----------
 
 test("a test PDK plug-in installs from its own git marketplace, is used everywhere, updates, turns off when it no longer fits, and is removed", { skip: !hasGit ? "git is not installed" : unixOnly }, async () => {

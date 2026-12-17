@@ -73,7 +73,12 @@ function symbolFiles(dir: string): Record<string, string> {
 
 function toolFindings(dir: string, rel: string, at: string, m: PluginManifest, installing: boolean): PluginFinding[] {
   const file = insidePlugin(dir, rel);
-  if (!file || !existsSync(file)) return [err(at, `${rel} is missing.`, "Add the tool.json, or remove it from provides.tools.")];
+  if (!file) return [err(at, `${rel} is outside the plug-in.`, "Give a path inside the plug-in's folder.")];
+  if (!existsSync(file)) {
+    // A tool.json may come in the platform's archive with its program (the Xyce plug-in's does).
+    if (m.archives && Object.keys(m.archives).length && !installing) return [warn(at, `${rel} is not in the folder; it should come from the plug-in's archive.`, "Check that every archive unpacks it at that path.")];
+    return [err(at, `${rel} is missing.`, "Add the tool.json, or remove it from provides.tools.")];
+  }
   let spec: Record<string, unknown>;
   try {
     spec = JSON.parse(readFileSync(file, "utf8"));
