@@ -357,6 +357,31 @@ The answer to "devices you did not even think of": the foundry's own generator d
 Done when: an IHP device drawn by IHP's PCell passes Magic DRC, KLayout DRC and both LVS decks
 beside one of ours, in `npm run test:engine`.
 
+Spike result (2026-12-17, Linux, Python 3.12, pip `klayout` 0.30.14, the bundled KLayout's version):
+
+- IHP SG13G2 (`sg13g2_pycell_lib` at the package's pinned IHP-Open-PDK commit `266cbed`): runs on the
+  pip module with `pya` made of `klayout.tl`, `klayout.db` and `klayout.rdb`. Its two submodules
+  are needed (`pycell4klayout-api` at `9373e63`, which holds the `cni` package under
+  `source/python`, and `pypreprocessor` at `cf1ff9b`); nothing else (it warns once per cell that
+  `psutil` is missing, which only reads the process tree for `#ifdef`s). Importing it registers
+  `SG13_dev` (bound to technology `sg13g2`, so the layout needs `technology_name = "sg13g2"`) with
+  38 PCells in 0.2 s; a device takes 2 to 300 ms. Parameters are strings with units (`w: "1u"`,
+  `ng: "2"`). The application-only `pya` it touches (`QProcess`, `FileDialog`) is on paths a
+  headless run does not take.
+- GF180MCU (`globalfoundries-pdk-libs-gf180mcu_fd_pr` at `ad8d90a`): two libraries. The
+  gdsfactory one needs `gdsfactory~=7.9.4` (46 packages, 540 MB with pandas and numpy). The
+  `klayout_api_cells` one (`gf180mcu_klayoutapi`, 31 PCells) needs only the pip module and draws a
+  device in about 1 ms: use it. Parameters are numbers in µm (`w: 1.0`), the voltage and MIM
+  options are choices (`volt: "3.3V"`, `mim_option: "MIM-B"`, `metal_level: "M5"`).
+- The foundries' own KLayout DRC decks, run by the bundled KLayout on each flattened GDS: IHP's
+  nmos (1 µm, 2 fingers), pmos, rsil, cmim and npn13G2, and GF180MCU's nfet, pfet,
+  ppolyf_u_resistor, cap_mim (MIM-B on M5) and npn, are clean but for one context finding: the
+  bare IHP nmos has no substrate tap within reach (LU.b), which a layout's ties give it. (An
+  unknown choice value draws something else or nothing: MIM-A without its metal drew an empty cell.)
+- Not yet spiked: Magic DRC and both LVS decks (they need the device placed in a layout with its
+  schematic, which is the integration), macOS and Windows (the pip wheel exists for both), and
+  SKY130, whose package has no KLayout PCell library upstream.
+
 ## D. Simulator and tool adapters (D1 cut, D2 later)
 
 ### D1. Simulator description (cut)
