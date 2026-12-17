@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -272,8 +272,8 @@ test("parseLyt: hostile inputs", () => {
 
 test("parseLayerMap: hostile inputs", () => {
   const r = parseLayerMap("# comment\r\nNAME Metal1/PIN 8 25\r\nMetal1 NET,SPNET 8 0\n\nNAME Metal2/PIN 99999999 0\nshort line\nname metal3/pin 30 25\n");
-  assert.deepEqual(r.labels.Metal1, [8, 25]);
-  assert.equal(r.labels.Metal2, undefined, "a number past GDS's range is refused");
+  assert.deepEqual(r.labels.metal1, [8, 25]);
+  assert.equal(r.labels.metal2, undefined, "a number past GDS's range is refused");
   assert.ok(r.problems.length >= 2);
   assert.doesNotThrow(() => parseLayerMap(""));
 });
@@ -286,6 +286,23 @@ test("mapLayers: names alone, no connectivity", () => {
   assert.deepEqual(m.layers.MET1?.gds, [67, 20], "li1 is the first metal");
   assert.deepEqual(m.layers.MET2?.gds, [68, 20]);
   assert.deepEqual(m.layers.MET2?.pin, [68, 16]);
+});
+
+test("mapLayers: a tap beside the diffusion, a cycle and a side branch in the connectivity", () => {
+  const props = (names: string[]) => parseLyp(names.map((n) => `<properties><name>${n}</name><source>${n.split(" - ")[1]}@1</source></properties>`).join("")).layers;
+  const lyp = props(["poly.drawing - 1/0", "tap.drawing - 2/0", "diff.drawing - 3/0", "cont.drawing - 4/0", "met1.drawing - 5/0", "via1.drawing - 6/0", "met2.drawing - 7/0", "via2.drawing - 8/0", "met3.drawing - 9/0", "vmim.drawing - 10/0", "mim.drawing - 11/0", "met1.pin - 5/2", "met2.pin - 7/2"]);
+  const lyt = (conns: string[]) => parseLyt(`<technology><connectivity>${conns.map((c) => `<connection>${c}</connection>`).join("")}</connectivity></technology>`);
+  // A tap through the same contact, listed before the diffusion: the diffusion is still DIFF.
+  const tapFirst = mapLayers(lyp, lyt(["poly,cont,met1", "tap,cont,met1", "diff,cont,met1", "met1,via1,met2", "met2,via2,met3"]));
+  assert.deepEqual(tapFirst.layers.DIFF?.gds, [3, 0]);
+  // A connection back down, and a branch to the MIM before the next metal: the stack goes up once, metals only.
+  const loop = mapLayers(lyp, lyt(["poly,cont,met1", "diff,cont,met1", "met1,via1,met2", "met2,via1,met1", "met2,vmim,mim", "met2,via2,met3"]));
+  assert.deepEqual([loop.layers.MET1?.gds, loop.layers.MET2?.gds, loop.layers.MET3?.gds], [[5, 0], [7, 0], [9, 0]]);
+  assert.deepEqual(loop.layers.VIA2?.gds, [8, 0]);
+  assert.equal(loop.layers.MET4, undefined, "no metal is mapped twice");
+  // A .map's label layer is found whatever the case of its layer name.
+  const labelled = mapLayers(lyp, undefined, parseLayerMap("NAME MET1/PIN 5 25\n"));
+  assert.deepEqual(labelled.layers.MET1?.label, [5, 25]);
 });
 
 test("xschemAttrs and readXschemDeviceSymbol: hostile inputs", () => {
@@ -352,6 +369,28 @@ test("parseSpiceLibrary: hostile inputs", () => {
   assert.doesNotThrow(() => parseSpiceLibrary({ "e.lib": "" }));
 });
 
+test("parseSpiceLibrary and importDevices: spaces round =, a corner file of .model cards, quoted pin names, corner names", () => {
+  const sub = parseSpiceLibrary({ "m.lib": ".subckt mymos d g s b w = 1u l = 0.15u\n.ends\n" }).subckts.get("mymos");
+  assert.deepEqual(sub?.ports, ["d", "g", "s", "b"]);
+  assert.equal(sub?.params.w, "1u");
+  // A corner file whose sections hold the .model cards themselves reads its own file.
+  const cards = parseSpiceLibrary({ "mos.lib": ".lib tt\n.model nch nmos level=54\n.endl\n.lib ff\n.model nch nmos level=54\n.endl\n" });
+  assert.ok(cornerLibraries(cards)[0]?.reads.has("mos.lib"));
+  const nmos = `K {type=nmos\nformat="@name @pinlist nch w=@w"\ntemplate="name=M1 model=nch w=1u"}\nB 5 0 0 1 1 {name=d}\nB 5 0 0 1 1 {name=g}\nB 5 0 0 1 1 {name=s}\nB 5 0 0 1 1 {name=b}`;
+  const r = importPdk({ id: "cards", symbols: { nch: nmos }, symbolLibrary: "lib", models: { "mos.lib": ".lib tt\n.model nch nmos level=54\n.endl\n.lib ff\n.model nch nmos level=54\n.endl\n.lib ss\n.model nch nmos level=54\n.endl\n" } });
+  assert.deepEqual(Object.keys(r.pdk.simulator?.ngspice?.corners ?? {}).sort(), ["ff", "ss", "tt"], "the corners of a .model-card corner file");
+  // A quoted pin name in the symbol is renamed after the subcircuit's port, its quotes kept.
+  const caps = parseSpiceLibrary({ "c.lib": ".subckt cap1 PLUS MINUS\nC1 PLUS MINUS 1p\n.ends\n" });
+  const cap = importDevices({ cap1: `K {type=capacitor\nformat="@spiceprefix@name @pinlist cap1"\ntemplate="name=C1 model=cap1 spiceprefix=X"}\nB 5 0 0 1 1 {name="c0" dir=inout}\nB 5 0 0 1 1 {name="c1" dir=inout}` }, caps);
+  const text = cap.devices[0]?.symbolText ?? "";
+  assert.match(text, /name="plus"/);
+  assert.match(text, /name="minus"/);
+  // The xschem corner line only when every section is named prefix + corner id.
+  const corner = (secs: string[]) => importPdk({ id: "c", symbols: { nch: nmos }, symbolLibrary: "lib", models: { "mos.lib": secs.map((n) => `.lib ${n}\n.model nch nmos level=54\n.endl\n`).join("") } }).pdk.xschem?.cornerCode;
+  assert.equal(corner(["mos_tt", "mos_ff", "mos_ss"]), ".lib mos.lib mos_{corner}");
+  assert.equal(corner(["mos_typ", "mos_bcs", "mos_wcs"]), undefined, "sections named otherwise than their corner id");
+});
+
 // ---------- CLI ----------
 
 test("CLI pdk import: the package written, exit 1 until what is left is written, 2 on bad usage", async () => {
@@ -389,6 +428,18 @@ test("CLI pdk import: the package written, exit 1 until what is left is written,
       const bad = await runCli(argv);
       assert.equal(bad.code, 2, `${argv.join(" ")}: ${bad.stdout}${bad.stderr}`);
       assert.ok(!existsSync(join(empty, "pdk.json")), argv.join(" "));
+    }
+    // A symbol that is a link (broken, or to a file outside the folder) is not read.
+    const syms = join(root, "syms");
+    mkdirSync(syms);
+    writeFileSync(join(syms, "real.sym"), readFileSync(join(SYMS, "sg13_lv_nmos.sym")));
+    writeFileSync(join(root, "outside.sym"), readFileSync(join(SYMS, "sg13_lv_pmos.sym")));
+    if (process.platform !== "win32") {
+      symlinkSync(join(syms, "nowhere.sym"), join(syms, "broken.sym"));
+      symlinkSync(join(root, "outside.sym"), join(syms, "linked.sym"));
+      const linked = await runCli(["pdk", "import", join(root, "linked-pkg"), "--symbols", syms, "--models", MODELS, "--json"]);
+      assert.equal(linked.code, 1, linked.stderr);
+      assert.deepEqual(JSON.parse(linked.stdout).written.filter((f: string) => f.startsWith("symbols/")), ["symbols/real.sym"]);
     }
     // A project folder is never written into.
     mkdirSync(join(root, "proj"));

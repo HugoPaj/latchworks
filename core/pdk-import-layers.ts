@@ -198,7 +198,7 @@ export function parseLayerMap(text: string): { entries: MapEntry[]; labels: Reco
     }
     if (w[0].toUpperCase() === "NAME") {
       const of = /^([^/]+)\//.exec(w[1])?.[1];
-      if (of && !(of in labels)) labels[of] = gds;
+      if (of && !(of.toLowerCase() in labels)) labels[of.toLowerCase()] = gds;
       return;
     }
     entries.push({ name: w[0], uses: w.slice(1, -2).join(",").toUpperCase().split(",").filter(Boolean), gds });
@@ -246,6 +246,7 @@ const NAMED: [LayerName | "tap", RegExp][] = [
 const POLY_NAME = /^(gat)?poly\d*$/i;
 const DIFF_NAME = /^(activ|active|diff|comp|od|oxide)$/i;
 const CONTACT_NAME = /^(cont|contact|co|licon\d*)$/i;
+const TAP_NAME = /tap/i;
 
 /** A metal's place in a stack read from names: li* below metal 1, top metals above every plain metal. */
 function metalRank(name: string): number | null {
@@ -322,7 +323,7 @@ export function mapLayers(lyp: LypLayer[], lyt?: LytInfo, map?: { labels: Record
     if (PINNED.has(layer)) {
       const all = bases.get(l.name.toLowerCase()) ?? [];
       const pin = all.find((x) => x.purpose === "pin");
-      const label = map?.labels[l.name] ?? all.find((x) => x.purpose === "text")?.gds ?? all.find((x) => x.purpose === "label")?.gds;
+      const label = map?.labels[l.name.toLowerCase()] ?? all.find((x) => x.purpose === "text")?.gds ?? all.find((x) => x.purpose === "label")?.gds;
       if (pin) mask.pin = pin.gds;
       if (label) mask.label = label;
     }
@@ -348,13 +349,19 @@ export function mapLayers(lyp: LypLayer[], lyt?: LytInfo, map?: { labels: Record
     if (!polyLink) problems.push("the connectivity has no poly or contact at its bottom, so the stack is read from the layers' names");
     else {
       take(POLY_NAME.test(polyLink.lower.name) ? "POLY" : "DIFF", polyLink.lower, "connectivity");
-      const diffLink = bottom.find((k) => k !== polyLink && same(k.cut, polyLink.cut));
+      const throughContact = bottom.filter((k) => k !== polyLink && same(k.cut, polyLink.cut));
+      const diffLink = throughContact.find((k) => DIFF_NAME.test(k.lower.name)) ?? throughContact.find((k) => !TAP_NAME.test(k.lower.name));
       if (diffLink) take("DIFF", diffLink.lower, "connectivity");
       take("CONT", polyLink.cut, "connectivity");
       let metal: LypLayer | undefined = polyLink.upper;
+      const visited: LypLayer[] = [];
+      const seen = (l: LypLayer) => visited.some((v) => same(v, l)) || same(l, polyLink.lower);
       for (let i = 0; metal && i < METALS.length; i++) {
         take(METALS[i], metal, "connectivity");
-        const up = links.find((k) => same(k.lower, metal!) && !same(k.upper, metal!));
+        visited.push(metal);
+        const ups = links.filter((k) => same(k.lower, metal!) && !seen(k.upper));
+        const goesOn = (k: (typeof links)[number]) => links.some((n) => same(n.lower, k.upper) && !same(n.upper, k.lower) && !seen(n.upper));
+        const up = ups.find((k) => metalRank(k.upper.name) !== null && goesOn(k)) ?? ups.find(goesOn) ?? ups.find((k) => metalRank(k.upper.name) !== null) ?? ups[0];
         if (!up) break;
         if (i + 1 < CUTS.length) take(CUTS[i + 1], up.cut, "connectivity");
         metal = up.upper;

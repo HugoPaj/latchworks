@@ -102,7 +102,11 @@ export function runPdkImport(o: PdkImportOptions): PdkImportRun {
   const symbolsDir = o.symbols ? folder(o.symbols, "symbols") : undefined;
   const symbols: Record<string, string> = {};
   if (symbolsDir) {
-    for (const f of readdirSync(symbolsDir).sort()) if (f.endsWith(".sym") && statSync(join(symbolsDir, f)).isFile()) symbols[f.slice(0, -4)] = readFileSync(join(symbolsDir, f), "utf8");
+    // Plain files only, as for the models: a link (broken, or out of the folder) is not followed.
+    for (const e of readdirSync(symbolsDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = join(symbolsDir, e.name);
+      if (e.isFile() && e.name.endsWith(".sym") && statSync(p).size <= MAX_FILE) symbols[e.name.slice(0, -4)] = readFileSync(p, "utf8");
+    }
     if (!Object.keys(symbols).length) throw new PdkImportError(`${o.symbols} holds no .sym files. Give the xschem symbol library's folder.`);
   }
   const modelsDir = o.models ? folder(o.models, "models") : undefined;

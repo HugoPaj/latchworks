@@ -176,7 +176,8 @@ export function parseSpiceLibrary(files: Record<string, string>): SpiceLibrary {
           lib.problems.push(`${file}: a .subckt has no name`);
           continue;
         }
-        const rest = w.slice(2);
+        // Spaces round "=" (`w = 1u`) are a parameter, not ports.
+        const rest = line.replace(/\s*=\s*/g, "=").split(/\s+/).slice(2);
         const firstParam = rest.findIndex((x) => x.includes("=") || x.toLowerCase() === "params:");
         const ports = (firstParam < 0 ? rest : rest.slice(0, firstParam)).filter((p) => p.toLowerCase() !== "params:");
         sub = { name: w[1], ports, params: cardParams(firstParam < 0 ? "" : rest.slice(firstParam).join(" ")), file, body: [] };
@@ -262,7 +263,7 @@ export function cornerLibraries(lib: SpiceLibrary): CornerLibrary[] {
     cl.corners[c] ??= s.name;
     for (const f of sectionFiles(lib, s)) cl.reads.add(f);
     // A corner section that defines its models in place reads its own file.
-    if (lib.subckts.size && [...lib.subckts.values()].some((x) => x.file === s.file)) cl.reads.add(s.file);
+    if ([...lib.subckts.values()].some((x) => x.file === s.file) || lib.modelTypes.some((x) => x.file === s.file)) cl.reads.add(s.file);
     by.set(s.file, cl);
   }
   return [...by.values()].sort((a, b) => (a.file < b.file ? -1 : 1));
@@ -545,9 +546,12 @@ export function importDevices(symbols: Record<string, string>, lib: SpiceLibrary
     else if (drawn.problems.length) notes.push(`its symbol is not used: ${drawn.problems.join("; ")}`);
     else {
       const rename = new Map(pins.map((p) => [p.from.toLowerCase(), p.id]));
-      symbolText = text.replace(/^(B\s+5\s[^{\n]*\{[^}]*?\bname=)([^\s}]+)/gm, (all, head: string, name: string) => {
+      // The name as xschem writes it, bare (`name=c0`) or quoted (`name="c0"`); the quotes are kept.
+      symbolText = text.replace(/^(B\s+5\s[^{\n]*\{[^}]*?\bname=)(?:"([^"]*)"|([^\s}"]+))/gm, (all, head: string, quoted: string | undefined, bare: string | undefined) => {
+        const name = quoted ?? bare ?? "";
         const to = rename.get(name.toLowerCase());
-        return to && to !== name.toLowerCase() ? `${head}${to}` : all;
+        if (!to || to === name.toLowerCase()) return all;
+        return quoted !== undefined ? `${head}"${to}"` : `${head}${to}`;
       });
     }
     const netAttrs = Object.fromEntries(pins.filter((p) => p.body).map((p) => [p.from, p.id]));

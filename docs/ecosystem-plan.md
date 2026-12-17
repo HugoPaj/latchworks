@@ -338,8 +338,9 @@ SPICE lines. The differences are listed in the test, each with why:
 - Device pin names: IHP's numbered subcircuit ports, PLUS/MINUS, bn. The roles always agree.
 - Model sets: the ESD diodes' own set.
 - `inductor2`: upstream it is `inductor.sym`.
-- 19 devices IHP has and the package does not offer yet: RF transistors, MOM and RF MIM
-  capacitors, MOS capacitors, tap resistors, the isolation box and the Schottky diode.
+- 16 symbols IHP has that the package does not offer: RF transistors, MOM and RF MIM capacitors,
+  MOS capacitors, tap resistors, the isolation box, the Schottky diode, and a parasitic
+  capacitance for annotation (not a device to lay out).
 
 SKY130's and GF180MCU's `.lyp` and `.lyt` (open_pdks builds) were checked by hand while the layer
 reader was written. SKY130 gives the package's layers except the N-well's pin and label. On

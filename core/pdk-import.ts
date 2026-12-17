@@ -180,7 +180,10 @@ export function importPdk(input: PdkImportInput): PdkImportResult {
   }
   if (Object.keys(symbols).length) filled.push(`${Object.keys(symbols).length} symbols`);
   const tt = base?.corners.tt;
-  const cornerCode = base && tt && Object.values(base.corners).every((s) => s.replace(/[^_]*$/, "") === tt.replace(/[^_]*$/, "")) ? `.lib ${base.file.split("/").pop()} ${tt.replace(/[^_]*$/, "")}{corner}` : undefined;
+  // `{corner}` stands for the corner's id (tt, ff, ss…), so every section must be named prefix + id
+  // (`mos_tt`, `mos_ff`); a library whose sections say it otherwise (`mos_typ`) gets no such line.
+  const prefix = tt && /tt$/i.test(tt) ? tt.slice(0, -2) : undefined;
+  const cornerCode = base && prefix !== undefined && Object.entries(base.corners).every(([c, s]) => s.toLowerCase() === `${prefix}${c}`.toLowerCase()) ? `.lib ${base.file.split("/").pop()} ${prefix}{corner}` : undefined;
 
   // ---- What only the author can write ----
   left.push(
