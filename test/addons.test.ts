@@ -298,12 +298,18 @@ test("the yosys catalog entry: the YoWASP WebAssembly build, ISC, one archive fo
   assert.equal(y.license, "ISC");
   assert.equal(y.homepage, "https://codeberg.org/YoWASP/yosys");
   assert.equal(y.env, "LATCHWORKS_YOSYS");
-  assert.deepEqual(y.archives, { any: { file: "yosys-wasm-any.tar.gz", sha256: null, size: null } });
+  assert.deepEqual(Object.keys(y.archives), ["any"]);
+  assert.equal(y.archives.any!.file, "yosys-wasm-any.tar.gz");
+  assert.ok(isPinnedSha256(y.archives.any!.sha256), "published: pinned by its SHA-256");
+  assert.ok(typeof y.archives.any!.size === "number" && y.archives.any!.size > 0);
 });
+
+/** The catalog with yosys's `any` archive not published, as before its release. */
+const yosysUnpublished: AddonCatalog = { ...ADDON_CATALOG, addons: ADDON_CATALOG.addons.map((a) => (a.id === "yosys" ? { ...a, archives: { any: { file: "yosys-wasm-any.tar.gz", sha256: null, size: null } } } : a)) };
 
 test("addonSource takes an `any` archive first, even on a computer the catalog has no platform name for", () => {
   for (const platform of ["linux-x64", "win32-x64", null] as const) {
-    const un = addonSource("yosys", platform);
+    const un = addonSource("yosys", platform, yosysUnpublished);
     assert.equal(un.ok, false);
     assert.match(!un.ok ? un.reason : "", /for every computer is not published yet/, String(platform));
     assert.match(!un.ok ? un.fix : "", /LATCHWORKS_YOSYS/);
@@ -345,13 +351,14 @@ test("a WebAssembly add-on installs with its module and no program, and wasmAddo
   assert.equal(wasmAddonInfo("openems", root), null);
   await withEnv({ LATCHWORKS_YOSYS: undefined, PATH: "/nonexistent" }, () => {
     const st = listAddons({ root, platform: null }).find((s) => s.id === "yosys")!;
-    assert.deepEqual([st.installed, st.source, st.program, st.available], [true, "addon", info.wasm, false]);
+    assert.deepEqual([st.installed, st.source, st.program, st.available], [true, "addon", info.wasm, true], "published for every computer");
+    assert.equal(listAddons({ root, platform: null, catalog: yosysUnpublished }).find((s) => s.id === "yosys")!.available, false);
   });
 
   // While the `any` pin is unpublished a local build stands in, on any computer.
   const file = join(tmp("latchworks-addon-wasm-file-"), "yosys-wasm-any.tar.gz");
   writeFileSync(file, good);
-  assert.equal((await installAddon("yosys", { root, platform: "linux-x64", archive: file })).ok, true);
+  assert.equal((await installAddon("yosys", { root, platform: "linux-x64", archive: file, catalog: yosysUnpublished })).ok, true);
   assert.equal(removeAddon("yosys", root).ok, true);
   assert.equal(wasmAddonInfo("yosys", root), null);
 });

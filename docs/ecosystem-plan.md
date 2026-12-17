@@ -510,6 +510,14 @@ Left out:
 
 ### Publishing the add-ons
 
+Published 2026-12-17 as the `addons-v1` prerelease (openEMS on Linux, macOS and Windows, Xyce on
+Linux and macOS, Yosys for every computer), pinned in `core/addons.json`; each archive was
+installed from the release with `cli addons install` and its engine test passed from it. What
+the first runs found: Homebrew no longer has TinyXML 1 (built from pinned source), macOS's bash
+3.2 and an empty array, Trilinos 14.4's kokkos-kernels under Apple clang 17 (one declaration
+added), `macos-relocate.sh` not following a copied library's `@rpath` libraries, and a test that
+took openEMS for absent with its add-on installed.
+
 Reviewed 2026-12-16. Read end to end; actionlint is not installed here, so the YAML was parsed and
 its scripts checked with `bash -n`.
 

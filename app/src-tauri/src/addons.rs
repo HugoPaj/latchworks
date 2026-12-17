@@ -865,6 +865,17 @@ mod tests {
         c
     }
 
+    /// The catalog with `id`'s `any` archive not published, as before its release.
+    fn unpublished_any(id: &str) -> Value {
+        let mut c = catalog();
+        for a in c["addons"].as_array_mut().unwrap() {
+            if a["id"] == id {
+                a["archives"]["any"] = json!({ "file": format!("{id}-wasm-any.tar.gz"), "sha256": null, "size": null });
+            }
+        }
+        c
+    }
+
     #[test]
     fn an_any_archive_is_offered_on_every_computer_even_an_unknown_one() {
         let y = catalog()["addons"].as_array().unwrap().iter().find(|a| a["id"] == "yosys").cloned().unwrap();
@@ -873,9 +884,13 @@ mod tests {
         assert_eq!(y["env"], json!("LATCHWORKS_YOSYS"));
         assert_eq!(y["capabilities"], json!(["synthesis", "equiv"]));
         assert_eq!(y["archives"]["any"]["file"], json!("yosys-wasm-any.tar.gz"));
+        assert_eq!(y["archives"]["any"]["sha256"].as_str().map(|h| h.len()), Some(64), "published: pinned by its SHA-256");
+        for p in [Some("linux-x64"), Some("darwin-arm64"), None] {
+            assert!(source(&catalog(), "yosys", p).is_ok(), "{p:?}");
+        }
         // Unpublished: the same answer on a known platform and on none, never "not offered".
         for p in [Some("linux-x64"), Some("win32-x64"), None] {
-            let e = source(&catalog(), "yosys", p).unwrap_err();
+            let e = source(&unpublished_any("yosys"), "yosys", p).unwrap_err();
             assert!(e.0.contains("for every computer is not published yet") && e.1.contains("LATCHWORKS_YOSYS"), "{p:?}: {e:?}");
         }
         let c = pinned_any("yosys", b"x");
@@ -916,7 +931,7 @@ mod tests {
         // An unpublished `any` pin lets a local build stand in.
         let file = root.join("yosys-local.tar.gz");
         fs::write(&file, &good).unwrap();
-        let r = install_in(&root, Some("linux-x64"), &catalog(), "yosys", Some(&file), &no_fetch);
+        let r = install_in(&root, Some("linux-x64"), &unpublished_any("yosys"), "yosys", Some(&file), &no_fetch);
         assert_eq!(r["ok"], json!(true), "{r}");
         assert_eq!(remove_in(&root, "yosys")["ok"], json!(true));
         assert!(wasm_addon_in(&root, "yosys").is_none());

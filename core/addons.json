@@ -13,9 +13,9 @@
       "program": "openEMS",
       "env": "LATCHWORKS_OPENEMS",
       "archives": {
-        "linux-x64": { "file": "openems-linux-x64.tar.gz", "sha256": null, "size": null },
-        "darwin-arm64": { "file": "openems-darwin-arm64.tar.gz", "sha256": null, "size": null },
-        "win32-x64": { "file": "openems-win32-x64.tar.gz", "sha256": null, "size": null }
+        "linux-x64": { "file": "openems-linux-x64.tar.gz", "sha256": "94094a0bcf06a1ab3fa26e8c43a0f597325d546e60f95af209993a1c7bac8c5d", "size": 13137953 },
+        "darwin-arm64": { "file": "openems-darwin-arm64.tar.gz", "sha256": "4920db5ecd795ccaf24cfee3e0a2fbb2b6fdd6a3fa468b0f4876196a3217fdbf", "size": 4898505 },
+        "win32-x64": { "file": "openems-win32-x64.tar.gz", "sha256": "36bbb384a1d50999906ee3b72230d5d2e60d6f8e6e8d59cfa102d6b6cfb92475", "size": 5413844 }
       }
     },
     {
@@ -29,8 +29,8 @@
       "program": "Xyce",
       "env": "LATCHWORKS_XYCE",
       "archives": {
-        "linux-x64": { "file": "xyce-linux-x64.tar.gz", "sha256": null, "size": null },
-        "darwin-arm64": { "file": "xyce-darwin-arm64.tar.gz", "sha256": null, "size": null }
+        "linux-x64": { "file": "xyce-linux-x64.tar.gz", "sha256": "00a07f8e37a61ae67f96759707ef2f64ef584b51b5ebb5d3e73cead9824705e0", "size": 30931697 },
+        "darwin-arm64": { "file": "xyce-darwin-arm64.tar.gz", "sha256": "73bafc1afc484f80e2b60db809260e34e31608952ae06cf47570823ba5a4cb9b", "size": 25338780 }
       }
     },
     {
@@ -45,7 +45,7 @@
       "program": "yosys",
       "env": "LATCHWORKS_YOSYS",
       "archives": {
-        "any": { "file": "yosys-wasm-any.tar.gz", "sha256": null, "size": null }
+        "any": { "file": "yosys-wasm-any.tar.gz", "sha256": "0e8e72b9367cb5ec9d02fd5b24f598fcb323fcaa796f61ee2015cc338b6c3721", "size": 17970995 }
       }
     }
   ]
